@@ -12,10 +12,10 @@
  * half would show RED or YELLOW. Read back before that frame's Present; FAIL lines for each pixel that
  * differs. Then the frames the harness hashes have one scene each.
  *
- * DSL_MRT (code_ds_discard_late_mrt.c): the second scene first binds another render target as target 0
- * (a framebuffer change) and its first use of the depth-stencil is a Clear of a small rectangle on the
- * right, which binds the framebuffer and so ends the scene's pass: the take-back has to come before
- * that bind. Then the back buffer is target 0 again. */
+ * DSL_MRT (code_ds_discard_late_mrt.c): the second scene first turns sRGB writes on (the render
+ * target's view changes, a framebuffer change that sends no flush hint) and its first use of the
+ * depth-stencil is a Clear of a small rectangle on the right, which binds the framebuffer and so ends
+ * the scene's pass: the take-back has to come before that bind. Then sRGB writes are off again. */
 #include "t_common.h"
 
 #ifndef DSL_NAME
@@ -80,9 +80,9 @@ static void frame(int n) {
 #ifdef DSL_MRT
     {
       const D3DRECT corner = { W - 40, 0, W, 40 };
-      IDirect3DDevice9_SetRenderTarget(t_dev, 0, copyS);
+      rs(D3DRS_SRGBWRITEENABLE, TRUE);
       IDirect3DDevice9_Clear(t_dev, 1, &corner, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 1.0f, 0);
-      IDirect3DDevice9_SetRenderTarget(t_dev, 0, backBuffer);
+      rs(D3DRS_SRGBWRITEENABLE, FALSE);
     }
 #endif
     colour(CYAN);
