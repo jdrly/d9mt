@@ -101,4 +101,7 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   off. The device's `D3D9Options` reads the field;
 - `discardDepthAtPresent` (C7): the implicit depth-stencil is discarded at EndScene and Present while
   every frame starts with a full clear of it (`DsDiscardGuard`, `driver/d3d9/d3d9_ds_discard.h`); its override
-  `D9MT_DISCARD_DEPTH_AT_PRESENT`.
+  `D9MT_DISCARD_DEPTH_AT_PRESENT`;
+- `dropUnusedDepthAttachment` (C8): a pass none of whose draws uses depth or stencil leaves its
+  depth-stencil out (createPassEncoder, decided at the pass's end); its override
+  `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`.

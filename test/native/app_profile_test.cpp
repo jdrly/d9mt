@@ -158,10 +158,13 @@ int main() {
     CHECK(r.psIrPrefetch);
     CHECK(r.flushCap == (r.id == S));
     CHECK(r.discardDepthAtPresent == (r.id == S));
+    CHECK(r.dropUnusedDepthAttachment == (r.id == S));
   }
   CHECK(appProfileFor(S).flushCap && !appProfileFor(G).flushCap && !AppProfile().flushCap);
   CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(G).discardDepthAtPresent
         && !AppProfile().discardDepthAtPresent);
+  CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(G).dropUnusedDepthAttachment
+        && !AppProfile().dropUnusedDepthAttachment);
   // C5's two fields are the first whose generic value is on; psIrPrefetch keeps it in swtor.
   CHECK(!appProfileFor(S).psPrefetch && appProfileFor(G).psPrefetch && AppProfile().psPrefetch);
   CHECK(appProfileFor(S).psIrPrefetch && appProfileFor(G).psIrPrefetch && AppProfile().psIrPrefetch);
@@ -246,54 +249,67 @@ int main() {
       CHECK(f.flushCap == appProfileFor(id).flushCap);
       CHECK(f.keepPassOverClearVisit == appProfileFor(id).keepPassOverClearVisit);
     }
+    // D9MT_DROP_UNUSED_DEPTH_ATTACHMENT is new: the plain 0|1 switch.
+    const bool defDrop = appProfileFor(id).dropUnusedDepthAttachment;
+    for (const auto& s : sw) {
+      AppProfile f = appProfileFor(id);
+      CHECK(applyAppProfileSwitch(s.v, f.dropUnusedDepthAttachment) == s.how);
+      CHECK(f.dropUnusedDepthAttachment == (s.how == Used ? s.want : defDrop));
+      CHECK(f.discardDepthAtPresent == appProfileFor(id).discardDepthAtPresent);
+    }
   }
 
   // The fields' log line.
   AppProfile f = appProfileFor(S);
   CHECK(appProfileFieldsLine(f, Unset)
         == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"
-           " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on");
+           " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on");
   applyAppProfileSwitch("0", f.staticBuffersDirect);
   CHECK(appProfileFieldsLine(f, Used)
         == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear on,"
-           " keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on");
+           " keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on");
   applyAppProfileSwitch("0", f.inpassClear);
   CHECK(appProfileFieldsLine(f, Used, Used)
         == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear off"
-           " (D9MT_INPASS_CLEAR), keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on");
+           " (D9MT_INPASS_CLEAR), keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on");
   applyAppProfileSwitch("0", f.keepPassOverClearVisit);
   CHECK(appProfileFieldsLine(f, Used, Used, Used)
         == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear off"
            " (D9MT_INPASS_CLEAR), keepPassOverClearVisit off (D9MT_KEEP_PASS_OVER_CLEAR_VISIT),"
-           " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on");
+           " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on");
   applyAppProfileLegacySwitch("yes", f.psPrefetch);
   CHECK(appProfileFieldsLine(f, Used, Used, Used, Legacy)
         == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear off"
            " (D9MT_INPASS_CLEAR), keepPassOverClearVisit off (D9MT_KEEP_PASS_OVER_CLEAR_VISIT),"
-           " psPrefetch on (D9MT_PS_PREFETCH), psIrPrefetch on, flushCap on, discardDepthAtPresent on");
+           " psPrefetch on (D9MT_PS_PREFETCH), psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on");
   applyAppProfileSwitch("0", f.psIrPrefetch);
   CHECK(appProfileFieldsLine(f, Unset, Unset, Unset, Used, Used)
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on (D9MT_PS_PREFETCH), psIrPrefetch off (D9MT_PS_IR_PREFETCH), flushCap on, discardDepthAtPresent on");
+           " psPrefetch on (D9MT_PS_PREFETCH), psIrPrefetch off (D9MT_PS_IR_PREFETCH), flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on");
   applyAppProfileLegacySwitch("off", f.flushCap, false);
   CHECK(appProfileFieldsLine(f, Unset, Unset, Unset, Unset, Unset, Legacy)
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch off, flushCap off (D9MT_FLUSH_CAP), discardDepthAtPresent on");
+           " psPrefetch on, psIrPrefetch off, flushCap off (D9MT_FLUSH_CAP), discardDepthAtPresent on, dropUnusedDepthAttachment on");
   CHECK(appProfileFieldsLine(appProfileFor(G), Unknown)
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off");
+           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off, dropUnusedDepthAttachment off");
   CHECK(appProfileFieldsLine(appProfileFor(G), Unset, Unset, Unset, Unknown, Unknown)
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off");
+           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off, dropUnusedDepthAttachment off");
   AppProfile g = appProfileFor(G);
   applyAppProfileLegacySwitch("1", g.flushCap, false);
   CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Used)
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap on (D9MT_FLUSH_CAP), discardDepthAtPresent off");
+           " psPrefetch on, psIrPrefetch on, flushCap on (D9MT_FLUSH_CAP), discardDepthAtPresent off, dropUnusedDepthAttachment off");
   applyAppProfileSwitch("1", g.discardDepthAtPresent);
   CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Unset, Used)
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent on (D9MT_DISCARD_DEPTH_AT_PRESENT)");
+           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent on (D9MT_DISCARD_DEPTH_AT_PRESENT), dropUnusedDepthAttachment off");
+  applyAppProfileSwitch("1", g.dropUnusedDepthAttachment);
+  CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Used)
+        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
+           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on"
+           " (D9MT_DROP_UNUSED_DEPTH_ATTACHMENT)");
 
   if (g_fail)
     return 1;

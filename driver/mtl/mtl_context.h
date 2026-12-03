@@ -26,6 +26,10 @@ namespace dxvk {
 
     std::array<int8_t, 8> cbvSlotMap = { { -1, -1, -1, -1, -1, -1, -1, -1 } };
 
+    // A pixel shader that writes depth (oDepth, texdepth, texm3x2depth): a pass that draws with it
+    // keeps its depth-stencil attachment (the app profile's dropUnusedDepthAttachment).
+    bool writesDepth = false;
+
     enum class AbWordKind : uint8_t { Cbv = 0, Texture = 1, Sampler = 2 };
     struct AbWord {
       AbWordKind kind;
