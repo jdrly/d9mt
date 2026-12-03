@@ -1937,6 +1937,11 @@ namespace dxvk {
     if (unlikely(!m_inScene))
       return D3DERR_INVALIDCALL;
 
+    // discardDepthAtPresent: before EndScene's flush, which can end the frame's last pass (and decide its
+    // stores) before Present
+    if (unlikely(m_dsGuard.enabled()))
+      DiscardAutoDepthStencilGuarded("EndScene");
+
     ConsiderFlush(GpuFlushType::ImplicitStrongHint, stats::FlushOrigin::EndScene, true);
 
     m_inScene = false;
@@ -6062,7 +6067,6 @@ namespace dxvk {
 
     D3D9CommonTexture* tex = m_autoDepthStencil->GetCommonTexture();
     const bool discard = tex->Desc()->Discard;
-    m_dsPresents++;
 
     if (!m_discardLogged) {
       m_discardLogged = true;
@@ -6072,25 +6076,37 @@ namespace dxvk {
         : "off (flag not set)"));
     }
 
-    if (!discard) {
-      switch (m_dsGuard.present(m_state.depthStencil.ptr() == m_autoDepthStencil.ptr())) {
-        case DsDiscardGuard::AtPresent::Keep:
-          return;
-        case DsDiscardGuard::AtPresent::FellBack:
-          Logger::warn(str::format("D9MT: discardDepthAtPresent off for this session: the frame before Present ",
-            m_dsPresents, " used the auto depth-stencil before a full clear of it"));
-          return;
-        case DsDiscardGuard::AtPresent::Discard:
-          if (!m_dsDiscardLogged) {
-            m_dsDiscardLogged = true;
-            Logger::warn(str::format("D9MT: discardDepthAtPresent: the auto depth-stencil is discarded at Present from Present ",
-              m_dsPresents, " (", DsDiscardGuard::kFramesBeforeDiscard, " frames began with a full clear of it)"));
-          }
-          break;
-      }
+    if (discard) {
+      EmitCs([cImage = tex->GetImage()] (MtlContext* ctx) {
+        ctx->discardImage(cImage);
+      });
+      return;
     }
+    DiscardAutoDepthStencilGuarded("Present");
+  }
 
-    EmitCs([cImage = tex->GetImage()] (MtlContext* ctx) {
+
+  void D3D9DeviceEx::DiscardAutoDepthStencilGuarded(const char* where) {
+    if (m_autoDepthStencil == nullptr || !m_dsGuard.enabled())
+      return;
+    m_dsWindows++;
+    switch (m_dsGuard.windowEnd(m_state.depthStencil.ptr() == m_autoDepthStencil.ptr())) {
+      case DsDiscardGuard::AtPresent::Keep:
+        return;
+      case DsDiscardGuard::AtPresent::FellBack:
+        Logger::warn(str::format("D9MT: discardDepthAtPresent off for this session: the window ending at ", where,
+          " (discard point ", m_dsWindows, ") used the auto depth-stencil before a full clear of it"));
+        return;
+      case DsDiscardGuard::AtPresent::Discard:
+        if (!m_dsDiscardLogged) {
+          m_dsDiscardLogged = true;
+          Logger::warn(str::format("D9MT: discardDepthAtPresent: the auto depth-stencil is discarded at EndScene and Present"
+            " from ", where, " (discard point ", m_dsWindows, "; ", DsDiscardGuard::kFramesBeforeDiscard,
+            " windows began with a full clear of it)"));
+        }
+        break;
+    }
+    EmitCs([cImage = m_autoDepthStencil->GetCommonTexture()->GetImage()] (MtlContext* ctx) {
       ctx->discardImage(cImage);
     });
   }

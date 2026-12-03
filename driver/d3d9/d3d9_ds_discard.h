@@ -5,18 +5,23 @@
 namespace dxvk {
 
   // The app profile's discardDepthAtPresent (C7): the implicit depth-stencil is treated as discarded at
-  // Present, as D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL would make it, for a game that clears all of it at the
-  // start of every frame without setting the flag. Guarded: the discard applies only after
-  // kFramesBeforeDiscard frames in a row whose first use of the surface was a full clear of every aspect
-  // it has, and only while it is the depth-stencil bound at Present. The first frame that uses it any other
-  // way first (a draw, a partial clear, a copy, a lock) turns the guard off for the session. That frame
-  // itself is wrong: it reads depth and stencil the last Present discarded.
+  // EndScene and at Present, as D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL makes it at Present, for a game that
+  // clears all of it at the start of every frame without setting the flag. EndScene is a discard point
+  // because its flush can end the frame's last pass before Present (the store is decided then).
+  //
+  // The guard watches windows: each EndScene and each Present ends one, and a window's first use of the
+  // surface is a full clear of every aspect it has, another use (a draw, a partial clear, a copy, a
+  // lock), or none. The discard applies only after kFramesBeforeDiscard windows that began with a full
+  // clear and none that began with another use, and only while the surface is the bound depth-stencil.
+  // The first window that begins with another use turns the guard off for the session: a game that draws
+  // a second scene without clearing never gets the discard. If that window comes after the discard
+  // started, it is wrong: it reads depth and stencil the last discard point dropped.
   //
   // Header-only and dependency-free for test/native/ds_discard_test.cpp.
   class DsDiscardGuard {
   public:
-    // One second at 60 fps: the game's own start-up frames and the frames after a Reset pass
-    // before the first discard.
+    // Windows that began with a full clear: with one scene per frame, one second at 60 fps. The game's
+    // own start-up frames and the frames after a Reset pass before the first discard.
     static constexpr uint32_t kFramesBeforeDiscard = 60u;
 
     enum class Use : uint8_t { None, FullClear, Other };
@@ -25,11 +30,11 @@ namespace dxvk {
     explicit DsDiscardGuard(bool enabled = false)
     : m_enabled(enabled), m_watching(enabled) { }
 
-    // True while this frame's first use of the implicit depth-stencil isn't known yet: the only check
+    // True while this window's first use of the implicit depth-stencil isn't known yet: the only check
     // on the draw path.
     bool watching() const { return m_watching; }
 
-    // The frame's first use of the implicit depth-stencil (later ones don't matter).
+    // The window's first use of the implicit depth-stencil (later ones don't matter).
     void noteUse(Use use) {
       if (m_watching) {
         m_first = use;
@@ -37,8 +42,9 @@ namespace dxvk {
       }
     }
 
-    // At Present: what to do with the implicit depth-stencil. `autoBound`: it is the bound depth-stencil.
-    AtPresent present(bool autoBound) {
+    // At a discard point (EndScene, Present): what to do with the implicit depth-stencil. `autoBound`: it
+    // is the bound depth-stencil.
+    AtPresent windowEnd(bool autoBound) {
       if (!m_enabled)
         return AtPresent::Keep;
       const Use first = m_first;
@@ -67,7 +73,7 @@ namespace dxvk {
     bool     m_enabled  = false;
     bool     m_watching = false;
     Use      m_first    = Use::None;
-    uint32_t m_cleared  = 0u;   // frames whose first use was a full clear, up to kFramesBeforeDiscard
+    uint32_t m_cleared  = 0u;   // windows whose first use was a full clear, up to kFramesBeforeDiscard
   };
 
   // Whether a Clear of the implicit depth-stencil clears all of it: every aspect its format has (depth,

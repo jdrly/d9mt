@@ -23,7 +23,7 @@ static At run(DsDiscardGuard& g, uint32_t frames, Use use, bool autoBound = true
       CHECK(!g.watching());           // later uses in the frame cost the draw path nothing
       g.noteUse(Use::Other);          // and don't change the frame's first use
     }
-    r = g.present(autoBound);
+    r = g.windowEnd(autoBound);
   }
   return r;
 }
@@ -32,7 +32,7 @@ static void testOff() {
   DsDiscardGuard g;                   // the generic app profile
   CHECK(!g.watching());
   g.noteUse(Use::Other);
-  CHECK(g.present(true) == At::Keep);
+  CHECK(g.windowEnd(true) == At::Keep);
   CHECK(run(g, 200, Use::FullClear) == At::Keep);
   CHECK(!g.watching());
 }
@@ -93,6 +93,27 @@ static void testReset() {
   CHECK(run(h, N, Use::FullClear) == At::Discard);
 }
 
+// Two discard points per frame, EndScene then Present: the window before EndScene begins with the
+// clear, the one from EndScene to Present uses nothing.
+static void testSceneAndPresent() {
+  DsDiscardGuard g(true);
+  for (uint32_t i = 0; i + 1 < N; i++) {
+    CHECK(run(g, 1, Use::FullClear) == At::Keep);   // EndScene
+    CHECK(run(g, 1, Use::None) == At::Keep);        // Present
+  }
+  CHECK(run(g, 1, Use::FullClear) == At::Discard);  // the N-th frame's EndScene
+  CHECK(run(g, 1, Use::None) == At::Discard);       // and its Present
+  // a second scene that draws without clearing: off for the session
+  CHECK(run(g, 1, Use::FullClear) == At::Discard);
+  CHECK(run(g, 1, Use::Other) == At::FellBack);
+  CHECK(run(g, 100, Use::FullClear) == At::Keep);
+  // the same game from the start never gets the discard
+  DsDiscardGuard h(true);
+  CHECK(run(h, 1, Use::FullClear) == At::Keep);
+  CHECK(run(h, 1, Use::Other) == At::FellBack);
+  CHECK(run(h, 2 * N, Use::FullClear) == At::Keep);
+}
+
 static void testFullClear() {
   const uint32_t W = 3840, H = 2160;
   // D24S8: depth and stencil, no rectangles, the whole surface
@@ -120,6 +141,7 @@ int main() {
   testMissBeforeEngaging();
   testMissAfterEngaging();
   testReset();
+  testSceneAndPresent();
   testFullClear();
   if (g_fail)
     return 1;

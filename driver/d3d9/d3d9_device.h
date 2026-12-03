@@ -1040,6 +1040,8 @@ namespace dxvk {
     // contents are undefined afterwards (as wined3d does), so the pass still
     // rendering into it needn't store them.
     void DiscardAutoDepthStencilAtPresent();
+    // discardDepthAtPresent's discard point (`where`: EndScene or Present), behind DsDiscardGuard
+    void DiscardAutoDepthStencilGuarded(const char* where);
 
     const D3D9Options* GetOptions() const {
       return &m_d3d9Options;
@@ -1566,7 +1568,7 @@ namespace dxvk {
     rstore::Api                     m_profApi = rstore::Api::Unknown;
     bool                            m_discardLogged = false;
     DsDiscardGuard                  m_dsGuard;         // the app profile's discardDepthAtPresent (C7)
-    uint64_t                        m_dsPresents = 0u; // Presents seen by DiscardAutoDepthStencilAtPresent
+    uint64_t                        m_dsWindows = 0u;  // discard points seen by the guard (EndScene, Present)
     bool                            m_dsDiscardLogged = false;
 
     D3D9Cursor                      m_cursor;
