@@ -34,12 +34,16 @@ namespace dxvk {
     // on the draw path.
     bool watching() const { return m_watching; }
 
-    // The window's first use of the implicit depth-stencil (later ones don't matter).
-    void noteUse(Use use) {
-      if (m_watching) {
-        m_first = use;
-        m_watching = false;
-      }
+    // The window's first use of the implicit depth-stencil (later ones don't matter). True: a use that
+    // isn't a full clear, in a window that follows a discard. The caller takes that discard back first
+    // (keepDepthStencil): if the pass the discard hit is still open, it keeps its contents and stores
+    // them; if it already ended, this window reads what the discard dropped.
+    bool noteUse(Use use) {
+      if (!m_watching || use == Use::None)
+        return false;
+      m_first = use;
+      m_watching = false;
+      return use == Use::Other && m_discarded;
     }
 
     // At a discard point (EndScene, Present): what to do with the implicit depth-stencil. `autoBound`: it
@@ -53,16 +57,19 @@ namespace dxvk {
       if (first == Use::Other) {
         m_enabled = false;
         m_watching = false;
+        m_discarded = false;
         return AtPresent::FellBack;
       }
       if (first == Use::FullClear && m_cleared < kFramesBeforeDiscard)
         m_cleared++;
-      return autoBound && m_cleared >= kFramesBeforeDiscard ? AtPresent::Discard : AtPresent::Keep;
+      m_discarded = autoBound && m_cleared >= kFramesBeforeDiscard;
+      return m_discarded ? AtPresent::Discard : AtPresent::Keep;
     }
 
     // Reset recreates the implicit depth-stencil: count again. A guard that fell back stays off.
     void reset() {
       m_cleared = 0u;
+      m_discarded = false;
       m_first = Use::None;
       m_watching = m_enabled;
     }
@@ -73,6 +80,7 @@ namespace dxvk {
     bool     m_enabled  = false;
     bool     m_watching = false;
     Use      m_first    = Use::None;
+    bool     m_discarded = false; // the last window end discarded
     uint32_t m_cleared  = 0u;   // windows whose first use was a full clear, up to kFramesBeforeDiscard
   };
 
@@ -82,7 +90,7 @@ namespace dxvk {
   inline bool dsClearIsFull(bool clearsDepth, bool clearsStencil, bool hasStencil, bool rects,
                             int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t surfaceW, uint32_t surfaceH) {
     return clearsDepth && (clearsStencil || !hasStencil) && !rects
-        && x <= 0 && y <= 0 && int64_t(x) + w >= surfaceW && int64_t(y) + h >= surfaceH;
+        && x == 0 && y == 0 && w >= surfaceW && h >= surfaceH;
   }
 
 }

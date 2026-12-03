@@ -1041,7 +1041,11 @@ namespace dxvk {
     // rendering into it needn't store them.
     void DiscardAutoDepthStencilAtPresent();
     // discardDepthAtPresent's discard point (`where`: EndScene or Present), behind DsDiscardGuard
-    void DiscardAutoDepthStencilGuarded(const char* where);
+    // `discarded`: the flag's discard already ran at this Present
+    void DiscardAutoDepthStencilGuarded(const char* where, bool discarded = false);
+    // a first use of the implicit depth-stencil in the guard's window; takes back the last discard
+    // when the use isn't a full clear (keepDepthStencil)
+    void NoteDsUse(DsDiscardGuard::Use use);
 
     const D3D9Options* GetOptions() const {
       return &m_d3d9Options;

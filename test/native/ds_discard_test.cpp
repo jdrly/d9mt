@@ -114,6 +114,32 @@ static void testSceneAndPresent() {
   CHECK(run(h, 2 * N, Use::FullClear) == At::Keep);
 }
 
+// A use that isn't a full clear after a discard asks to take that discard back; nothing else does.
+static void testTakeBack() {
+  DsDiscardGuard g(true);
+  CHECK(run(g, N - 1, Use::FullClear) == At::Keep);
+  CHECK(!g.noteUse(Use::Other));                     // no discard yet: nothing to take back
+  DsDiscardGuard h(true);
+  CHECK(run(h, N, Use::FullClear) == At::Discard);
+  CHECK(!h.noteUse(Use::FullClear));                 // the expected clear
+  CHECK(h.windowEnd(true) == At::Discard);
+  CHECK(!h.noteUse(Use::None) && h.watching());      // None isn't a use
+  CHECK(h.noteUse(Use::Other));                      // a draw first: take the discard back
+  CHECK(!h.noteUse(Use::Other));                     // once
+  CHECK(h.windowEnd(true) == At::FellBack);
+  CHECK(!h.noteUse(Use::Other));                     // off: nothing more
+  // a discard point that kept the surface (not bound) leaves nothing to take back
+  DsDiscardGuard k(true);
+  CHECK(run(k, N, Use::FullClear) == At::Discard);
+  CHECK(k.windowEnd(false) == At::Keep);
+  CHECK(!k.noteUse(Use::Other));
+  // nor does a reset
+  DsDiscardGuard r(true);
+  CHECK(run(r, N, Use::FullClear) == At::Discard);
+  r.reset();
+  CHECK(!r.noteUse(Use::Other));
+}
+
 static void testFullClear() {
   const uint32_t W = 3840, H = 2160;
   // D24S8: depth and stencil, no rectangles, the whole surface
@@ -132,6 +158,9 @@ static void testFullClear() {
   CHECK(!dsClearIsFull(true, true, true, false, 0, 0, W, H - 1, W, H));
   // a viewport larger than the surface still covers it
   CHECK(dsClearIsFull(true, true, true, false, 0, 0, W + 64, H + 64, W, H));
+  // a clear starting left of or above the surface is one the encoder skips
+  CHECK(!dsClearIsFull(true, true, true, false, -1, 0, W + 1, H, W, H));
+  CHECK(!dsClearIsFull(true, true, true, false, 0, -1, W, H + 1, W, H));
 }
 
 int main() {
@@ -142,6 +171,7 @@ int main() {
   testMissAfterEngaging();
   testReset();
   testSceneAndPresent();
+  testTakeBack();
   testFullClear();
   if (g_fail)
     return 1;

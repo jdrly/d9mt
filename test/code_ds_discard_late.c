@@ -1,0 +1,99 @@
+/* C7: a second scene after discardDepthAtPresent's guard engaged. Frame 1 first runs 64 frames of
+ * its own (one scene each, a full clear first; the discard is on after 60), then one frame with two
+ * scenes and nothing between them: the first clears and draws GREEN over the left half at z 0.4, the
+ * second doesn't clear and draws over everything RED at z 0.6 with ZFUNC LESS and YELLOW at z 0.2
+ * with ZFUNC GREATER. The first EndScene discards the depth-stencil while the scene's render pass is
+ * still open; the second scene's draw takes that discard back before it draws (the guard then turns
+ * off), so the open pass keeps its depth: the left half must stay GREEN, the right half (depth 1)
+ * becomes RED. Read back before that frame's Present; FAIL lines for each pixel that differs. Then the
+ * frames the harness hashes have one scene each. */
+#include "t_common.h"
+
+#define W 640
+#define H 480
+#define RED    0xff0000u
+#define GREEN  0x00ff00u
+#define YELLOW 0xffff00u
+#define BG     0x181828u
+#define WARMUP 64
+
+static IDirect3DSurface9 *backBuffer, *sys;
+static int failed;
+
+static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
+
+static void colour(unsigned rgb) {
+  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
+}
+
+static void rect(int x, int y, int w, int h, float z) {
+  t_quad((float)x / (W / 2) - 1.0f, 1.0f - (float)(y + h) / (H / 2),
+         (float)(x + w) / (W / 2) - 1.0f, 1.0f - (float)y / (H / 2), z);
+}
+
+static void firstScene(void) {
+  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xff000000u | BG, 1.0f, 0);
+  IDirect3DDevice9_BeginScene(t_dev);
+  IDirect3DDevice9_SetVertexShader(t_dev, t_vs_pos);
+  IDirect3DDevice9_SetPixelShader(t_dev, t_ps_color);
+  rs(D3DRS_ZENABLE, D3DZB_TRUE);
+  rs(D3DRS_ZWRITEENABLE, TRUE);
+  rs(D3DRS_ZFUNC, D3DCMP_LESS);
+  rs(D3DRS_STENCILENABLE, FALSE);
+  colour(GREEN);
+  rect(0, 0, W / 2, H, 0.4f);
+  colour(RED);
+  rect(0, 0, W, H, 0.6f);
+  IDirect3DDevice9_EndScene(t_dev);
+}
+
+static void frame(int n) {
+  if (n == 1) {
+    for (int i = 0; i < WARMUP; i++) {
+      firstScene();
+      t_dev->lpVtbl->Present(t_dev, NULL, NULL, NULL, NULL);   /* not hashed */
+    }
+
+    firstScene();
+    IDirect3DDevice9_BeginScene(t_dev);
+    rs(D3DRS_ZWRITEENABLE, FALSE);
+    colour(RED);
+    rect(0, 0, W, H, 0.6f);
+    rs(D3DRS_ZFUNC, D3DCMP_GREATER);
+    colour(YELLOW);
+    rect(0, 0, W, H, 0.2f);
+    IDirect3DDevice9_EndScene(t_dev);
+    {
+      static const struct { int x, y; unsigned rgb; const char *what; } px[] = {
+        {  40,  40, GREEN, "left: the second scene behind the first scene's depth" },
+        { 160, 240, GREEN, "left: the second scene behind the first scene's depth" },
+        { 280, 440, GREEN, "left: the second scene behind the first scene's depth" },
+        { 480, 240, RED,   "right: the cleared depth" },
+      };
+      D3DLOCKED_RECT lr;
+      T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
+      T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
+      for (size_t i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
+        const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
+        printf("DSL pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
+        if (got != px[i].rgb) {
+          printf("FAIL pixel %d,%d: %06x, want %06x (%s; RED or YELLOW on the left means the open pass "
+                 "dropped its depth at the first EndScene)\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
+          failed++;
+        }
+      }
+      IDirect3DSurface9_UnlockRect(sys);
+    }
+    t_dev->lpVtbl->Present(t_dev, NULL, NULL, NULL, NULL);
+    printf("DSL d9mt_ds_discard_late: %d failed\n", failed);
+    fflush(stdout);
+  }
+  firstScene();
+}
+
+int main(void) {
+  t_init("d9mt_ds_discard_late", W, H);
+  T_CHECK(IDirect3DDevice9_GetBackBuffer(t_dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer));
+  T_CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(t_dev, W, H, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, NULL));
+  return t_loop(frame);
+}
