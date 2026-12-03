@@ -1,5 +1,6 @@
 /* C7: a second scene after discardDepthAtPresent's guard engaged. Frame 1 first runs 64 frames of
- * its own (one scene each, a full clear first; the discard is on after 60), then one frame with two
+ * its own (one scene each, a full clear first, depth 0.9 on the left; the discard is on after 60), then
+ * one frame with two
  * scenes and nothing between them: the first clears and draws GREEN over the left half at z 0.4; the
  * second doesn't clear, draws a CYAN cell at z 0.6 with ZFUNC LESS (its first use of the depth-stencil),
  * copies the back buffer with StretchRect (which ends the render pass: the depth-stencil is stored or
@@ -49,7 +50,8 @@ static void rect(int x, int y, int w, int h, float z) {
          (float)(x + w) / (W / 2) - 1.0f, 1.0f - (float)y / (H / 2), z);
 }
 
-static void firstScene(void) {
+/* the first scene: GREEN over the left half at depth z */
+static void firstScene(float z) {
   IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xff000000u | BG, 1.0f, 0);
   IDirect3DDevice9_BeginScene(t_dev);
   IDirect3DDevice9_SetVertexShader(t_dev, t_vs_pos);
@@ -59,7 +61,7 @@ static void firstScene(void) {
   rs(D3DRS_ZFUNC, D3DCMP_LESS);
   rs(D3DRS_STENCILENABLE, FALSE);
   colour(GREEN);
-  rect(0, 0, W / 2, H, 0.4f);
+  rect(0, 0, W / 2, H, z);
   colour(RED);
   rect(0, 0, W, H, 0.6f);
   IDirect3DDevice9_EndScene(t_dev);
@@ -67,12 +69,14 @@ static void firstScene(void) {
 
 static void frame(int n) {
   if (n == 1) {
+    /* the warm-up frames leave depth 0.9 on the left: a depth the frame below loses would come back
+     * from memory as 0.9, not as its own 0.4, and RED would show */
     for (int i = 0; i < WARMUP; i++) {
-      firstScene();
+      firstScene(0.9f);
       t_dev->lpVtbl->Present(t_dev, NULL, NULL, NULL, NULL);   /* not hashed */
     }
 
-    firstScene();
+    firstScene(0.4f);
     IDirect3DDevice9_BeginScene(t_dev);
     rs(D3DRS_ZWRITEENABLE, FALSE);
 #ifdef DSL_MRT
@@ -118,7 +122,7 @@ static void frame(int n) {
     printf("DSL %s: %d failed\n", DSL_NAME, failed);
     fflush(stdout);
   }
-  firstScene();
+  firstScene(0.4f);
 }
 
 int main(void) {
