@@ -9,8 +9,16 @@
  * so that pass stores its depth and the next one loads it: the left half must stay GREEN, the right half
  * (depth 1) becomes RED. Without the take-back the pass would end with the depth unstored and the left
  * half would show RED or YELLOW. Read back before that frame's Present; FAIL lines for each pixel that
- * differs. Then the frames the harness hashes have one scene each. */
+ * differs. Then the frames the harness hashes have one scene each.
+ *
+ * DSL_MRT (code_ds_discard_late_mrt.c): the second scene first binds a second render target (a
+ * framebuffer change) and its first use of the depth-stencil is a Clear of a small rectangle on the
+ * right, which binds the framebuffer and ends the pass: the take-back has to come before that. */
 #include "t_common.h"
+
+#ifndef DSL_NAME
+#define DSL_NAME "d9mt_ds_discard_late"
+#endif
 
 #define W 640
 #define H 480
@@ -24,6 +32,10 @@
 
 static IDirect3DSurface9 *backBuffer, *sys, *copyS;
 static IDirect3DTexture9 *copyTex;
+#ifdef DSL_MRT
+static IDirect3DSurface9 *rt1S;
+static IDirect3DTexture9 *rt1Tex;
+#endif
 static int failed;
 
 static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
@@ -63,6 +75,14 @@ static void frame(int n) {
     firstScene();
     IDirect3DDevice9_BeginScene(t_dev);
     rs(D3DRS_ZWRITEENABLE, FALSE);
+#ifdef DSL_MRT
+    {
+      const D3DRECT corner = { W - 40, 0, W, 40 };
+      IDirect3DDevice9_SetRenderTarget(t_dev, 1, rt1S);
+      IDirect3DDevice9_Clear(t_dev, 1, &corner, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 1.0f, 0);
+      IDirect3DDevice9_SetRenderTarget(t_dev, 1, NULL);
+    }
+#endif
     colour(CYAN);
     rect(W / 2 + 40, 20, 40, 40, 0.6f);
     T_CHECK(IDirect3DDevice9_StretchRect(t_dev, backBuffer, NULL, copyS, NULL, D3DTEXF_NONE));
@@ -95,17 +115,21 @@ static void frame(int n) {
       IDirect3DSurface9_UnlockRect(sys);
     }
     t_dev->lpVtbl->Present(t_dev, NULL, NULL, NULL, NULL);
-    printf("DSL d9mt_ds_discard_late: %d failed\n", failed);
+    printf("DSL %s: %d failed\n", DSL_NAME, failed);
     fflush(stdout);
   }
   firstScene();
 }
 
 int main(void) {
-  t_init("d9mt_ds_discard_late", W, H);
+  t_init(DSL_NAME, W, H);
   T_CHECK(IDirect3DDevice9_GetBackBuffer(t_dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer));
   T_CHECK(IDirect3DDevice9_CreateTexture(t_dev, W, H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &copyTex, NULL));
   copyS = t_level0(copyTex);
+#ifdef DSL_MRT
+  T_CHECK(IDirect3DDevice9_CreateTexture(t_dev, W, H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &rt1Tex, NULL));
+  rt1S = t_level0(rt1Tex);
+#endif
   T_CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(t_dev, W, H, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, NULL));
   return t_loop(frame);
 }

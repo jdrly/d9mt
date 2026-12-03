@@ -128,11 +128,20 @@ static void testTakeBack() {
   CHECK(!h.noteUse(Use::Other));                     // once
   CHECK(h.windowEnd(true) == At::FellBack);
   CHECK(!h.noteUse(Use::Other));                     // off: nothing more
-  // a discard point that kept the surface (not bound) leaves nothing to take back
+  // a discard point that kept the surface (not bound), or a window without a use, doesn't forget a
+  // discard that an open pass may still carry
   DsDiscardGuard k(true);
   CHECK(run(k, N, Use::FullClear) == At::Discard);
   CHECK(k.windowEnd(false) == At::Keep);
-  CHECK(!k.noteUse(Use::Other));
+  CHECK(k.windowEnd(true) == At::Discard);
+  CHECK(k.windowEnd(false) == At::Keep);
+  CHECK(k.noteUse(Use::Other));
+  // a window that began with a full clear does: nothing dropped is needed after it
+  DsDiscardGuard c(true);
+  CHECK(run(c, N, Use::FullClear) == At::Discard);
+  CHECK(!c.noteUse(Use::FullClear));
+  CHECK(c.windowEnd(false) == At::Keep);
+  CHECK(!c.noteUse(Use::Other));
   // nor does a reset
   DsDiscardGuard r(true);
   CHECK(run(r, N, Use::FullClear) == At::Discard);
