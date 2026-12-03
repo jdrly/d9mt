@@ -1,12 +1,15 @@
 /* C7: a second scene after discardDepthAtPresent's guard engaged. Frame 1 first runs 64 frames of
  * its own (one scene each, a full clear first; the discard is on after 60), then one frame with two
- * scenes and nothing between them: the first clears and draws GREEN over the left half at z 0.4, the
- * second doesn't clear and draws over everything RED at z 0.6 with ZFUNC LESS and YELLOW at z 0.2
- * with ZFUNC GREATER. The first EndScene discards the depth-stencil while the scene's render pass is
- * still open; the second scene's draw takes that discard back before it draws (the guard then turns
- * off), so the open pass keeps its depth: the left half must stay GREEN, the right half (depth 1)
- * becomes RED. Read back before that frame's Present; FAIL lines for each pixel that differs. Then the
- * frames the harness hashes have one scene each. */
+ * scenes and nothing between them: the first clears and draws GREEN over the left half at z 0.4; the
+ * second doesn't clear, draws a CYAN cell at z 0.6 with ZFUNC LESS (its first use of the depth-stencil),
+ * copies the back buffer with StretchRect (which ends the render pass: the depth-stencil is stored or
+ * not, and the next pass loads it), then draws over everything RED at z 0.6 with ZFUNC LESS and YELLOW
+ * at z 0.2 with ZFUNC GREATER. The first EndScene discards the depth-stencil while the scene's render
+ * pass is still open; the CYAN draw takes that discard back before it draws (the guard then turns off),
+ * so that pass stores its depth and the next one loads it: the left half must stay GREEN, the right half
+ * (depth 1) becomes RED. Without the take-back the pass would end with the depth unstored and the left
+ * half would show RED or YELLOW. Read back before that frame's Present; FAIL lines for each pixel that
+ * differs. Then the frames the harness hashes have one scene each. */
 #include "t_common.h"
 
 #define W 640
@@ -17,7 +20,10 @@
 #define BG     0x181828u
 #define WARMUP 64
 
-static IDirect3DSurface9 *backBuffer, *sys;
+#define CYAN   0x00ffffu
+
+static IDirect3DSurface9 *backBuffer, *sys, *copyS;
+static IDirect3DTexture9 *copyTex;
 static int failed;
 
 static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
@@ -57,6 +63,9 @@ static void frame(int n) {
     firstScene();
     IDirect3DDevice9_BeginScene(t_dev);
     rs(D3DRS_ZWRITEENABLE, FALSE);
+    colour(CYAN);
+    rect(W / 2 + 40, 20, 40, 40, 0.6f);
+    T_CHECK(IDirect3DDevice9_StretchRect(t_dev, backBuffer, NULL, copyS, NULL, D3DTEXF_NONE));
     colour(RED);
     rect(0, 0, W, H, 0.6f);
     rs(D3DRS_ZFUNC, D3DCMP_GREATER);
@@ -69,6 +78,7 @@ static void frame(int n) {
         { 160, 240, GREEN, "left: the second scene behind the first scene's depth" },
         { 280, 440, GREEN, "left: the second scene behind the first scene's depth" },
         { 480, 240, RED,   "right: the cleared depth" },
+        { 540,  40, RED,   "right: CYAN, then RED over it" },
       };
       D3DLOCKED_RECT lr;
       T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
@@ -94,6 +104,8 @@ static void frame(int n) {
 int main(void) {
   t_init("d9mt_ds_discard_late", W, H);
   T_CHECK(IDirect3DDevice9_GetBackBuffer(t_dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer));
+  T_CHECK(IDirect3DDevice9_CreateTexture(t_dev, W, H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &copyTex, NULL));
+  copyS = t_level0(copyTex);
   T_CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(t_dev, W, H, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, NULL));
   return t_loop(frame);
 }
