@@ -60,6 +60,7 @@ static void firstScene(float z) {
   rs(D3DRS_STENCILENABLE, FALSE);
   colour(GREEN);
   rect(0, 0, W / 2, H, z);
+  rs(D3DRS_ZWRITEENABLE, FALSE);   /* RED leaves the depth as GREEN wrote it */
   colour(RED);
   rect(0, 0, W, H, 0.6f);
   IDirect3DDevice9_EndScene(t_dev);
