@@ -32,6 +32,7 @@ struct TVertex {
 
 static IDirect3DDevice9 *t_dev;
 static UINT t_present_interval = D3DPRESENT_INTERVAL_ONE;  /* set before t_init */
+static D3DFORMAT t_auto_ds_format = D3DFMT_D24S8;           /* set before t_init */
 static IDirect3DVertexDeclaration9 *t_decl;
 static IDirect3DVertexShader9 *t_vs_pos, *t_vs_vtf;
 static IDirect3DPixelShader9 *t_ps_color, *t_ps_sample, *t_ps_heavy;
@@ -47,7 +48,7 @@ static LRESULT CALLBACK t_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-/* Window + device with a D24S8 auto depth-stencil, shaders, vertex declaration. */
+/* Window + device with a D24S8 auto depth-stencil (t_auto_ds_format), shaders, vertex declaration. */
 static inline void t_init(const char *name, UINT w, UINT h) {
   WNDCLASSA wc = {0};
   wc.lpfnWndProc = t_wnd_proc;
@@ -72,7 +73,7 @@ static inline void t_init(const char *name, UINT w, UINT h) {
   pp.hDeviceWindow = hwnd;
   pp.Windowed = TRUE;
   pp.EnableAutoDepthStencil = TRUE;
-  pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+  pp.AutoDepthStencilFormat = t_auto_ds_format;
   pp.PresentationInterval = t_present_interval;
   T_CHECK(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
                                   D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &t_dev));

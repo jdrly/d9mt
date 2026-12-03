@@ -3,6 +3,7 @@
 #include "../mtl/mtl_device.h"
 #include "../cs/dxvk_cs.h"
 
+#include "d3d9_ds_discard.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
 #include "d3d9_format.h"
@@ -1564,6 +1565,9 @@ namespace dxvk {
     stats::LockWaitCounts           m_lockWaits;       // D9MT_PROFILE: lock waits and demotions (STATS)
     rstore::Api                     m_profApi = rstore::Api::Unknown;
     bool                            m_discardLogged = false;
+    DsDiscardGuard                  m_dsGuard;         // the app profile's discardDepthAtPresent (C7)
+    uint64_t                        m_dsPresents = 0u; // Presents seen by DiscardAutoDepthStencilAtPresent
+    bool                            m_dsDiscardLogged = false;
 
     D3D9Cursor                      m_cursor;
 

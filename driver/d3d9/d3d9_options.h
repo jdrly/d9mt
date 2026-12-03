@@ -131,6 +131,10 @@ namespace dxvk {
     /// its padding.
     bool flushCapStrong;
 
+    /// The app profile's discardDepthAtPresent (swtor: on; D9MT_DISCARD_DEPTH_AT_PRESENT=0|1): the
+    /// implicit depth-stencil is discarded at Present behind DsDiscardGuard (d3d9_ds_discard.h).
+    bool discardDepthAtPresent;
+
     int32_t drefScaling;
 
     bool extraFrontbuffer;

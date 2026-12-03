@@ -121,6 +121,8 @@ namespace dxvk {
       Logger::info("D9MT: flush cap ImplicitStrongHint (app profile flushCap): weak flush hints don't submit");
     else if (this->flushCapStrong)
       Logger::info("D9MT: flush cap off (d3d9.reproducibleCommandStream caps every heuristic flush instead)");
+
+    this->discardDepthAtPresent = device != nullptr && device->appProfile().discardDepthAtPresent;
   }
 
 }

@@ -77,7 +77,7 @@ target other GPUs and other games than SWTOR on Apple's GPUs.
   profiles hold the same values, so no game behaves differently.
 - Whether SWGL gets an app profile of its own once something is tuned for it.
 
-## Implementation status as of 2026-11-28
+## Implementation status as of 2026-12-03
 
 `driver/mtl/mtl_app_profile.h` (the struct, the exe match, the override), read once by
 `MtlInstance` at Direct3DCreate9 (`driver/mtl/mtl_device_stub.cpp`), which logs
@@ -98,4 +98,7 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   `swtor` turns off `psPrefetch` only, and `psIrPrefetch` stays for A/Bs;
 - `flushCap` (#143): weak flush hints no longer submit a command buffer mid-frame. Its override
   `D9MT_FLUSH_CAP` predates the app profile and keeps reading a non-empty value other than `1` as
-  off. The device's `D3D9Options` reads the field.
+  off. The device's `D3D9Options` reads the field;
+- `discardDepthAtPresent` (C7): the implicit depth-stencil is discarded at Present while every frame
+  starts with a full clear of it (`DsDiscardGuard`, `driver/d3d9/d3d9_ds_discard.h`); its override
+  `D9MT_DISCARD_DEPTH_AT_PRESENT`.
