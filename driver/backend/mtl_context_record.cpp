@@ -2096,6 +2096,13 @@ namespace dxvk::backend {
   }
 
 
+  void MtlContextImpl::keepDepthStencil(const Rc<MtlTexture>& image) {
+    const Rc<MtlTextureView>& dsv = m_pass.targets.depthStencil;
+    if (m_pass.active && dsv != nullptr && image != nullptr && dsv->image.ptr() == image.ptr())
+      m_pass.discardDs = false;
+  }
+
+
   void MtlContextImpl::bindShader(MtlShaderStage stage, Rc<MtlShaderFunction>&& fn) {
     Rc<MtlShaderFunction>& slot = (stage == MtlShaderStage::Vertex ? m_vs : m_fs);
     if (slot == fn)

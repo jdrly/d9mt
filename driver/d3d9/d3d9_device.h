@@ -3,6 +3,7 @@
 #include "../mtl/mtl_device.h"
 #include "../cs/dxvk_cs.h"
 
+#include "d3d9_ds_discard.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
 #include "d3d9_format.h"
@@ -1039,6 +1040,16 @@ namespace dxvk {
     // contents are undefined afterwards (as wined3d does), so the pass still
     // rendering into it needn't store them.
     void DiscardAutoDepthStencilAtPresent();
+    // discardDepthAtPresent's discard point (`where`: EndScene or Present), behind DsDiscardGuard
+    // `discarded`: the flag's discard already ran at this Present
+    void DiscardAutoDepthStencilGuarded(const char* where, bool discarded = false);
+    // a first use of the implicit depth-stencil in the guard's window; takes back the last discard
+    // when the use isn't a full clear (keepDepthStencil)
+    void NoteDsUse(DsDiscardGuard::Use use);
+    // the implicit depth-stencil exists and is the bound one
+    bool AutoDsBound() const {
+      return m_autoDepthStencil != nullptr && m_state.depthStencil.ptr() == m_autoDepthStencil.ptr();
+    }
 
     const D3D9Options* GetOptions() const {
       return &m_d3d9Options;
@@ -1564,6 +1575,9 @@ namespace dxvk {
     stats::LockWaitCounts           m_lockWaits;       // D9MT_PROFILE: lock waits and demotions (STATS)
     rstore::Api                     m_profApi = rstore::Api::Unknown;
     bool                            m_discardLogged = false;
+    DsDiscardGuard                  m_dsGuard;         // the app profile's discardDepthAtPresent (C7)
+    uint64_t                        m_dsWindows = 0u;  // discard points seen by the guard (EndScene, Present)
+    bool                            m_dsDiscardLogged = false;
 
     D3D9Cursor                      m_cursor;
 

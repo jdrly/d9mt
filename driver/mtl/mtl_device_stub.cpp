@@ -235,7 +235,12 @@ namespace dxvk {
       env::getEnvVar("D9MT_FLUSH_CAP"), m_appProfile.flushCap, false);
     if (flushCapHow == AppProfileOverride::Legacy)
       Logger::warn("d9mt: D9MT_FLUSH_CAP is neither 0 nor 1, read as 0 (as before)");
-    Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow));
+    const AppProfileOverride discardDsHow = applyAppProfileSwitch(
+      env::getEnvVar("D9MT_DISCARD_DEPTH_AT_PRESENT"), m_appProfile.discardDepthAtPresent);
+    if (discardDsHow == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_DISCARD_DEPTH_AT_PRESENT is neither 0 nor 1, ignored");
+    Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
+      discardDsHow));
 
     // after the app profile: its staticBuffersDirect is one of the memory profile's inputs
     m_memProfile = resolveMemoryProfile(m_config, m_appProfile.staticBuffersDirect);

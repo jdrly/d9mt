@@ -67,6 +67,8 @@ namespace dxvk {
     , m_d3d9On12Args       ( pAdapter->Get9On12Args() )
     , m_d3d8Bridge         ( this ) {
 
+    m_dsGuard = DsDiscardGuard(m_d3d9Options.discardDepthAtPresent);
+
     InitShaderOptions();
 
     m_ffModules.Initialize(m_dxvkDevice);
@@ -919,6 +921,10 @@ namespace dxvk {
     if (unlikely(srcTextureInfo->Desc()->Pool != D3DPOOL_SYSTEMMEM || dstTextureInfo->Desc()->Pool != D3DPOOL_DEFAULT))
       return D3DERR_INVALIDCALL;
 
+    // discardDepthAtPresent: an upload into part of the implicit depth-stencil keeps the rest of it
+    if (unlikely(m_dsGuard.watching()) && dst == m_autoDepthStencil.ptr())
+      NoteDsUse(DsDiscardGuard::Use::Other);
+
     if (unlikely(srcTextureInfo->Desc()->Format != dstTextureInfo->Desc()->Format))
       return D3DERR_INVALIDCALL;
 
@@ -1086,6 +1092,10 @@ namespace dxvk {
     if (pRenderTarget == pDestSurface)
       return D3D_OK;
 
+    // discardDepthAtPresent: a readback of the implicit depth-stencil reads it
+    if (unlikely(m_dsGuard.watching()) && src == m_autoDepthStencil.ptr())
+      NoteDsUse(DsDiscardGuard::Use::Other);
+
     D3D9CommonTexture* dstTexInfo = GetCommonTexture(dst);
     D3D9CommonTexture* srcTexInfo = GetCommonTexture(src);
 
@@ -1162,6 +1172,11 @@ namespace dxvk {
 
     if (unlikely(src == dst))
       return D3DERR_INVALIDCALL;
+
+    // discardDepthAtPresent: a copy from or into the implicit depth-stencil uses it
+    if (unlikely(m_dsGuard.watching())
+     && (src == m_autoDepthStencil.ptr() || dst == m_autoDepthStencil.ptr()))
+      NoteDsUse(DsDiscardGuard::Use::Other);
 
     bool fastPath = true;
 
@@ -1930,6 +1945,11 @@ namespace dxvk {
     if (unlikely(!m_inScene))
       return D3DERR_INVALIDCALL;
 
+    // discardDepthAtPresent: before EndScene's flush, which can end the frame's last pass (and decide its
+    // stores) before Present
+    if (unlikely(m_dsGuard.enabled()))
+      DiscardAutoDepthStencilGuarded("EndScene");
+
     ConsiderFlush(GpuFlushType::ImplicitStrongHint, stats::FlushOrigin::EndScene, true);
 
     m_inScene = false;
@@ -1970,21 +1990,7 @@ namespace dxvk {
 
     D3D9DeviceLock lock = LockDevice();
     ProfApi(rstore::Api::Clear);
-    BindFramebuffer();
-
-    if (unlikely(m_dbg.dumping)) {
-      DebugEvent(str::format("CLEAR ",
-        (Flags & D3DCLEAR_TARGET) ? "T" : "", (Flags & D3DCLEAR_ZBUFFER) ? "Z" : "",
-        (Flags & D3DCLEAR_STENCIL) ? "S" : "",
-        " color=0x", std::hex, Color, std::dec, " z=", Z, " s=", Stencil, " rects=", Count,
-        " sc=", m_state.renderStates[D3DRS_SCISSORTESTENABLE] ? 1 : 0,
-        " rt0=", DebugSurfaceDesc(GetCommonTexture(m_state.renderTargets[0].ptr())),
-        " ds=", DebugSurfaceDesc(GetCommonTexture(m_state.depthStencil.ptr()))));
-    }
-
-    if (unlikely(m_state.depthStencil == nullptr
-            && (Flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))))
-      return D3DERR_INVALIDCALL;
+    const DWORD rawCount = Count;
 
     const auto& vp = m_state.viewport;
     const auto& sc = m_state.scissorRect;
@@ -2031,6 +2037,37 @@ namespace dxvk {
 
       depthAspectMask &= lookupFormatInfo(m_state.depthStencil->GetCommonTexture()->GetFormatMapping().FormatColor)->aspects;
     }
+
+    // discardDepthAtPresent: the window's first use of the implicit depth-stencil, a full clear of every
+    // aspect it has or a use (d3d9_ds_discard.h). Before BindFramebuffer: a target change there can end
+    // the pass a pending discard would leave unstored, so a take-back has to come first.
+    if (unlikely(m_dsGuard.watching()) && depthAspectMask != 0 && extent.width != 0 && extent.height != 0
+     && AutoDsBound()) {
+      const D3D9_COMMON_TEXTURE_DESC* dsDesc = m_autoDepthStencil->GetCommonTexture()->Desc();
+      const MtlAspectMask dsAspects = lookupFormatInfo(
+        m_autoDepthStencil->GetCommonTexture()->GetFormatMapping().FormatColor)->aspects;
+      const bool full = dsClearIsFull((depthAspectMask & MtlAspectDepth) != 0,
+        (depthAspectMask & MtlAspectStencil) != 0, (dsAspects & MtlAspectStencil) != 0, Count != 0,
+        offset.x, offset.y, extent.width, extent.height, dsDesc->Width, dsDesc->Height);
+      NoteDsUse(full ? DsDiscardGuard::Use::FullClear : DsDiscardGuard::Use::Other);
+    }
+
+    BindFramebuffer();
+
+    if (unlikely(m_dbg.dumping)) {
+      DebugEvent(str::format("CLEAR ",
+        (Flags & D3DCLEAR_TARGET) ? "T" : "", (Flags & D3DCLEAR_ZBUFFER) ? "Z" : "",
+        (Flags & D3DCLEAR_STENCIL) ? "S" : "",
+        " color=0x", std::hex, Color, std::dec, " z=", Z, " s=", Stencil, " rects=", rawCount,
+        " sc=", m_state.renderStates[D3DRS_SCISSORTESTENABLE] ? 1 : 0,
+        " rt0=", DebugSurfaceDesc(GetCommonTexture(m_state.renderTargets[0].ptr())),
+        " ds=", DebugSurfaceDesc(GetCommonTexture(m_state.depthStencil.ptr()))));
+    }
+
+    if (unlikely(m_state.depthStencil == nullptr
+            && (Flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))))
+      return D3DERR_INVALIDCALL;
+
 
     auto ClearImageView = [this](
       uint32_t                 alignment,
@@ -4995,6 +5032,12 @@ namespace dxvk {
     // tag goes in below, where the readback emits commands anyway.
     hitch::Scope hs(m_hitch, hitch::TexLock);
 
+    // discardDepthAtPresent: a lock of the implicit depth-stencil uses it. The resource's own usage is
+    // checked first: streaming threads lock other textures without the device lock, and never get past it.
+    if (unlikely(pResource->Desc()->Usage & D3DUSAGE_DEPTHSTENCIL)
+     && m_dsGuard.watching() && m_autoDepthStencil != nullptr && pResource == m_autoDepthStencil->GetCommonTexture())
+      NoteDsUse(DsDiscardGuard::Use::Other);
+
     UINT Subresource = pResource->CalcSubresource(Face, MipLevel);
 
     if (unlikely(pResource->GetLocked(Subresource)))
@@ -6040,13 +6083,52 @@ namespace dxvk {
     if (!m_discardLogged) {
       m_discardLogged = true;
       Logger::warn(str::format("D9MT: auto depth-stencil discard at Present ",
-        discard ? "on (D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL)" : "off (flag not set)"));
+        discard ? "on (D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL)"
+        : m_dsGuard.enabled() ? "off (flag not set); the app profile's discardDepthAtPresent watches the frames"
+        : "off (flag not set)"));
     }
 
-    if (!discard)
-      return;
+    if (discard) {
+      EmitCs([cImage = tex->GetImage()] (MtlContext* ctx) {
+        ctx->discardImage(cImage);
+      });
+    }
+    DiscardAutoDepthStencilGuarded("Present", discard);
+  }
 
-    EmitCs([cImage = tex->GetImage()] (MtlContext* ctx) {
+
+  void D3D9DeviceEx::NoteDsUse(DsDiscardGuard::Use use) {
+    if (m_dsGuard.noteUse(use) && m_autoDepthStencil != nullptr) {
+      EmitCs([cImage = m_autoDepthStencil->GetCommonTexture()->GetImage()] (MtlContext* ctx) {
+        ctx->keepDepthStencil(cImage);
+      });
+    }
+  }
+
+
+  void D3D9DeviceEx::DiscardAutoDepthStencilGuarded(const char* where, bool discarded) {
+    if (m_autoDepthStencil == nullptr || !m_dsGuard.enabled())
+      return;
+    m_dsWindows++;
+    switch (m_dsGuard.windowEnd(AutoDsBound())) {
+      case DsDiscardGuard::AtPresent::Keep:
+        return;
+      case DsDiscardGuard::AtPresent::FellBack:
+        Logger::warn(str::format("D9MT: discardDepthAtPresent off for this session: the window ending at ", where,
+          " (discard point ", m_dsWindows, ") used the auto depth-stencil before a full clear of it"));
+        return;
+      case DsDiscardGuard::AtPresent::Discard:
+        if (!m_dsDiscardLogged) {
+          m_dsDiscardLogged = true;
+          Logger::warn(str::format("D9MT: discardDepthAtPresent: the auto depth-stencil is discarded at EndScene and Present"
+            " from ", where, " (discard point ", m_dsWindows, "; ", DsDiscardGuard::kFramesBeforeDiscard,
+            " windows began with a full clear of it)"));
+        }
+        break;
+    }
+    if (discarded)
+      return;
+    EmitCs([cImage = m_autoDepthStencil->GetCommonTexture()->GetImage()] (MtlContext* ctx) {
       ctx->discardImage(cImage);
     });
   }
@@ -7502,6 +7584,10 @@ namespace dxvk {
 
   void D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO, bool Indexed) {
     ProfApi(rstore::Api::Draw);
+    // discardDepthAtPresent: a draw with the implicit depth-stencil bound uses it (false in every frame
+    // once its first use is known, and always without the field)
+    if (unlikely(m_dsGuard.watching()) && AutoDsBound())
+      NoteDsUse(DsDiscardGuard::Use::Other);
     if (unlikely(!UseProgrammablePS()) && m_dirty.test(D3D9DeviceDirtyFlag::FFPixelShader))
       UpdateFixedFunctionPS();
 
@@ -8652,6 +8738,10 @@ namespace dxvk {
     D3D9CommonTexture* srcTextureInfo = GetCommonTexture(src);
     D3D9CommonTexture* dstTextureInfo = GetCommonTexture(dst);
 
+    // discardDepthAtPresent: a RESZ resolve reads the implicit depth-stencil
+    if (unlikely(m_dsGuard.watching()) && src == m_autoDepthStencil.ptr())
+      NoteDsUse(DsDiscardGuard::Use::Other);
+
     if (unlikely(m_dbg.dumping))
       DebugEvent(str::format("RESZ ", DebugSurfaceDesc(srcTextureInfo), " -> ", DebugSurfaceDesc(dstTextureInfo)));
 
@@ -9107,6 +9197,7 @@ namespace dxvk {
       m_mostRecentlyUsedSwapchain = m_implicitSwapchain.ptr();
     }
 
+    m_dsGuard.reset();   // a reset: count the windows again (also when it keeps no implicit depth-stencil)
     if (pPresentationParameters->EnableAutoDepthStencil) {
       D3D9_COMMON_TEXTURE_DESC desc;
       desc.Width              = pPresentationParameters->BackBufferWidth;
@@ -9131,6 +9222,10 @@ namespace dxvk {
       m_initializer->InitTexture(m_autoDepthStencil->GetCommonTexture());
       SetDepthStencilSurface(m_autoDepthStencil.ptr());
       m_losableResourceCounter++;
+    } else {
+      // no implicit depth-stencil after this reset: the old one is the app's surface now (as Reset's
+      // non-Ex path drops it), so neither the flag's discard nor discardDepthAtPresent applies to it
+      m_autoDepthStencil = nullptr;
     }
 
     if (!IsExtended()) {

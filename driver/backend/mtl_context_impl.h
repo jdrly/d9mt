@@ -132,6 +132,7 @@ namespace dxvk::backend {
     void initBuffer(const Rc<MtlBuffer>& buffer) override;
     void initImage(const Rc<MtlTexture>& image) override;
     void discardImage(const Rc<MtlTexture>& image) override;
+    void keepDepthStencil(const Rc<MtlTexture>& image) override;
     void invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& slice) override;
     void uploadBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
                       const Rc<MtlBuffer>& staging, MtlDeviceSize srcOff, MtlDeviceSize size) override;
