@@ -65,9 +65,12 @@ namespace dxvk {
         defMask[defData[i].index / 32u] |= 1u << (defData[i].index % 32u);
     }
 
+    // The upload must cover the highest register the shader reads without relative addressing
+    // (its highest set bit + 1): the compiler emits those loads unclamped, so a shorter upload
+    // lets them read past it, into whatever the ring holds there (the next draw's constants).
     for (uint32_t i = useLength; i; i--) {
       if (useMask[i - 1u]) {
-        m_minCount = std::min(32u * i + bit::tzcnt(useMask[i - 1u]) - 31u, maxCount);
+        m_minCount = std::min(32u * i - bit::lzcnt(useMask[i - 1u]), maxCount);
         break;
       }
     }
