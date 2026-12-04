@@ -7,8 +7,10 @@
  * Every frame, with one depth-stencil surface bound throughout:
  *  A. the scene: clear everything, then GREEN over the left half at z 0.4 with depth writes and
  *     stencil REPLACE 1;
- *  B. target B: a target-only clear, then YELLOW over everything with depth and stencil off. No draw
- *     uses the depth-stencil: with the field it is left out;
+ *  B. target B: MAGENTA with the depth test on (ALWAYS, no writes), so that pass keeps the
+ *     depth-stencil. Then a target-only clear starts a second pass on the same targets, and YELLOW goes
+ *     over everything with depth and stencil off. No draw in it uses the depth-stencil: with the field it
+ *     is left out (att_trace shows ds-left-out for it, and not for the first);
  *  S. target S: a target-only clear, then CYAN over everything with depth off and stencil EQUAL 1.
  *     Only the stencil is used, so the pass keeps it: CYAN on the left half only;
  *  Q. target Q: a target-only clear, then an occlusion query around MAGENTA over everything with depth
@@ -92,8 +94,14 @@ static void frame(int n) {
   colour(GREEN);
   rect(0, 0, W / 2, H, 0.4f);
 
-  /* B: no draw uses the depth-stencil */
+  /* B: a draw with the depth test on (always passing, no writes) keeps the first pass's depth-stencil.
+   * The target-only clear after it starts a second pass on the same targets, where no draw uses it. */
   target(0);
+  depthOff();
+  rs(D3DRS_ZENABLE, D3DZB_TRUE);
+  rs(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+  colour(MAGENTA);
+  rect(0, 0, W, H, 0.5f);
   IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET, 0xff000000u | BLACK, 1.0f, 0);
   depthOff();
   colour(YELLOW);

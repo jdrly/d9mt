@@ -1162,6 +1162,7 @@ namespace dxvk::backend {
       m_pass.pending      = false;
       m_pass.encodedDraws = 0u;
       m_pass.writtenMask  = 0u;
+      m_pass.dsUsed       = false;
       m_pass.discardDs    = false;
       m_pass.discardMask  = 0u;
       m_pass.epoch        = ++m_attEpoch;
@@ -1813,9 +1814,18 @@ namespace dxvk::backend {
       return true;
 
     if (unlikely(prof::g_profEnabled)) {
-      if (dropDs)
-        m_rs[rstats::DsDropped]++;
       int64_t saved = 0;
+      if (dropDs) {
+        // What the left-out depth-stencil would have cost at Load/Store (no clear was folded in).
+        const MtlTexture* ds = m_pass.targets.depthStencil->image.ptr();
+        const bool hasStencil = (lookupFormatInfo(m_pass.targets.depthStencil->key.format)->flags
+          & MtlFormatFlagStencil) != 0u;
+        saved += attopt::bytesSaved(attopt::SlotInput(), attopt::SlotDecision(), attBytes(ds, kAttDepth), true);
+        if (hasStencil)
+          saved += attopt::bytesSaved(attopt::SlotInput(), attopt::SlotDecision(), attBytes(ds, kAttStencil), true);
+        if (!skip)
+          m_rs[rstats::DsDropped]++;
+      }
       for (uint32_t s = 0u; s < m_pass.att.size(); s++) {
         const AttSlot& a = m_pass.att[s];
         if (!a.used)
