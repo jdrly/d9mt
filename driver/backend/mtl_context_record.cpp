@@ -64,6 +64,7 @@ namespace dxvk::backend {
 
     m_inpassClear = m_device->appProfile().inpassClear && !deferredPassesEnabled();
     m_keepPassOverVisit = m_device->appProfile().keepPassOverClearVisit && m_attOpt;
+    m_dropUnusedDs = m_device->appProfile().dropUnusedDepthAttachment && m_attOpt;
 
     const char* clearDiscard = std::getenv("D9MT_CLEAR_DISCARD");
     m_clearDiscard = m_attOpt && !(clearDiscard && std::strcmp(clearDiscard, "0") == 0);
@@ -1053,6 +1054,7 @@ namespace dxvk::backend {
     if (!pso)
       return false;
 
+    m_pass.dsUsed = true;   // the clear's draw writes the depth-stencil
     if (unlikely(prof::g_profEnabled))
       m_rs[rstats::ClearsRectDsIn]++;
     static std::atomic<bool> s_logged = { false };   // devices record on threads of their own
@@ -1160,6 +1162,7 @@ namespace dxvk::backend {
       m_pass.pending      = false;
       m_pass.encodedDraws = 0u;
       m_pass.writtenMask  = 0u;
+      m_pass.dsUsed       = false;
       m_pass.discardDs    = false;
       m_pass.discardMask  = 0u;
       m_pass.epoch        = ++m_attEpoch;
@@ -1682,7 +1685,19 @@ namespace dxvk::backend {
     const bool     optOn = !(dbg & d9mtdbg::NoAttachOpt);
     const bool     full  = !early;
 
-    const Rc<MtlTextureView>& dsv = m_pass.targets.depthStencil;
+    // dropUnusedDepthAttachment: a pass that never touched its depth-stencil leaves it out, decided with
+    // full knowledge only (an early encoder doesn't know the pass's later draws). No load, no store and
+    // no state change: memory keeps what the last pass stored, and the next pass that attaches it loads
+    // that. Only beside a colour attachment (a pass needs one to have a size), and not with a clear of
+    // depth or stencil folded into it.
+    bool anyColor = false;
+    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++)
+      anyColor = anyColor || m_pass.targets.color[i] != nullptr;
+    const bool dropDs = m_dropUnusedDs && full && optOn && !dryRun && anyColor
+      && m_pass.targets.depthStencil != nullptr && !m_pass.dsUsed
+      && !m_pass.clearDepth && !m_pass.clearStencil;
+    static const Rc<MtlTextureView> s_noDs;
+    const Rc<MtlTextureView>& dsv = dropDs ? s_noDs : m_pass.targets.depthStencil;
     const MtlTexture* imgs[5] = { };
     for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++)
       imgs[i] = m_pass.targets.color[i] != nullptr ? m_pass.targets.color[i]->image.ptr() : nullptr;
@@ -1800,6 +1815,17 @@ namespace dxvk::backend {
 
     if (unlikely(prof::g_profEnabled)) {
       int64_t saved = 0;
+      if (dropDs) {
+        // What the left-out depth-stencil would have cost at Load/Store (no clear was folded in).
+        const MtlTexture* ds = m_pass.targets.depthStencil->image.ptr();
+        const bool hasStencil = (lookupFormatInfo(m_pass.targets.depthStencil->key.format)->flags
+          & MtlFormatFlagStencil) != 0u;
+        saved += attopt::bytesSaved(attopt::SlotInput(), attopt::SlotDecision(), attBytes(ds, kAttDepth), true);
+        if (hasStencil)
+          saved += attopt::bytesSaved(attopt::SlotInput(), attopt::SlotDecision(), attBytes(ds, kAttStencil), true);
+        if (!skip)
+          m_rs[rstats::DsDropped]++;
+      }
       for (uint32_t s = 0u; s < m_pass.att.size(); s++) {
         const AttSlot& a = m_pass.att[s];
         if (!a.used)
@@ -1835,6 +1861,7 @@ namespace dxvk::backend {
         m_attTraceBudget--;
         std::string line = str::format("D9MT-ATT pass=", m_pass.epoch,
           skip ? " skipped" : early ? " early" : "", " draws=", m_pass.encodedDraws,
+          dropDs ? " ds-left-out" : "",
           optOn ? "" : " (no_attach_opt)");
         static const char* kSlot[6] = { "c0", "c1", "c2", "c3", "d", "s" };
         for (uint32_t s = 0u; s < m_pass.att.size(); s++) {
@@ -2496,6 +2523,11 @@ namespace dxvk::backend {
                  | DirtyStencilRef | DirtyDepthBias | DirtyRasterizer))
       flushDynamicState();
     m_pass.encodedDraws++;
+    // dropUnusedDepthAttachment: what makes the pass keep its depth-stencil (createPassEncoder)
+    if (unlikely(m_dropUnusedDs) && !m_pass.dsUsed
+     && (m_depthStencil.depthTest || m_depthStencil.depthWrite || m_depthStencil.stencilEnable
+      || !m_activeOcclusion.empty() || (m_fs != nullptr && m_fs->writesDepth)))
+      m_pass.dsUsed = true;
 
     if (unlikely(m_currentSerial != m_lastStampSerial)) {
       for (auto& stream : m_vertexStreams) {

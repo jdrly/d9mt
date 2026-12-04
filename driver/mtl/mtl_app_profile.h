@@ -53,6 +53,11 @@ namespace dxvk {
     // makes it at Present, while the game clears all of it first in every frame (DsDiscardGuard,
     // d3d9_ds_discard.h; C7). swtor: on. D9MT_DISCARD_DEPTH_AT_PRESENT.
     bool discardDepthAtPresent = false;
+    // A render pass none of whose draws tests or writes depth or stencil (and that clears neither,
+    // counts no occlusion query and has no pixel shader writing depth) leaves its depth-stencil out:
+    // no load, no store, memory keeps what the last pass stored (C8). swtor: on.
+    // D9MT_DROP_UNUSED_DEPTH_ATTACHMENT.
+    bool dropUnusedDepthAttachment = false;
   };
 
   // The fields' values of an app profile.
@@ -66,6 +71,7 @@ namespace dxvk {
     p.psIrPrefetch        = true;
     p.flushCap            = id == AppProfileId::Swtor;
     p.discardDepthAtPresent = id == AppProfileId::Swtor;
+    p.dropUnusedDepthAttachment = id == AppProfileId::Swtor;
     return p;
   }
 
@@ -147,7 +153,8 @@ namespace dxvk {
   }
 
   // The fields' log line: `d9mt: app profile fields: staticBuffersDirect on, inpassClear on,
-  // keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on`,
+  // keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on,
+  // dropUnusedDepthAttachment on`,
   // with ` (D9MT_<FIELD>)`
   // after a value its override set.
   inline std::string appProfileFieldsLine(const AppProfile& p, AppProfileOverride staticBuffersDirect,
@@ -156,7 +163,8 @@ namespace dxvk {
                                           AppProfileOverride psPrefetch = AppProfileOverride::Unset,
                                           AppProfileOverride psIrPrefetch = AppProfileOverride::Unset,
                                           AppProfileOverride flushCap = AppProfileOverride::Unset,
-                                          AppProfileOverride discardDepthAtPresent = AppProfileOverride::Unset) {
+                                          AppProfileOverride discardDepthAtPresent = AppProfileOverride::Unset,
+                                          AppProfileOverride dropUnusedDepthAttachment = AppProfileOverride::Unset) {
     auto set = [] (AppProfileOverride how) {
       return how == AppProfileOverride::Used || how == AppProfileOverride::Legacy;
     };
@@ -174,7 +182,9 @@ namespace dxvk {
       + ", flushCap " + (p.flushCap ? "on" : "off")
       + (set(flushCap) ? " (D9MT_FLUSH_CAP)" : "")
       + ", discardDepthAtPresent " + (p.discardDepthAtPresent ? "on" : "off")
-      + (set(discardDepthAtPresent) ? " (D9MT_DISCARD_DEPTH_AT_PRESENT)" : "");
+      + (set(discardDepthAtPresent) ? " (D9MT_DISCARD_DEPTH_AT_PRESENT)" : "")
+      + ", dropUnusedDepthAttachment " + (p.dropUnusedDepthAttachment ? "on" : "off")
+      + (set(dropUnusedDepthAttachment) ? " (D9MT_DROP_UNUSED_DEPTH_ATTACHMENT)" : "");
   }
 
 }

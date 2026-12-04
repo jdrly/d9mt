@@ -235,6 +235,8 @@ namespace dxvk::backend {
       float depthClear = 1.f; uint32_t stencilClear = 0;
       obj_handle_t encoder = 0;
       uint64_t encodedDraws = 0;
+      bool     dsUsed = false;   // a draw tested or wrote depth or stencil, wrote depth from the
+                                 // pixel shader, or counted an occlusion query (dropUnusedDepthAttachment)
       // m_attOpt only: the encoder is created when the pass ends (or its
       // commands must be encoded before), once its load/store actions are known.
       std::array<AttSlot, 6> att = { };
@@ -486,7 +488,8 @@ namespace dxvk::backend {
     // D9MT_DEFERRED (deferred passes decide their own load/store actions).
     bool         m_attOpt = false;
     bool         m_inpassClear = false;   // the app profile's inpassClear, without D9MT_DEFERRED
-    bool         m_keepPassOverVisit = false;   // the app profile's keepPassOverClearVisit, with the attachment optimization
+    bool         m_keepPassOverVisit = false;
+    bool         m_dropUnusedDs = false;       // the app profile's dropUnusedDepthAttachment, with the attachment optimization   // the app profile's keepPassOverClearVisit, with the attachment optimization
     bool         m_clearDiscard = false;  // a clear that ends a pass discards what it clears (D9MT_CLEAR_DISCARD=0: off)
     uint64_t     m_attEpoch = 0u;
     uint8_t      m_attWriteMask = 0u;   // aspects the current blend/depth-stencil state writes

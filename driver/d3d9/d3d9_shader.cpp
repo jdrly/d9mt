@@ -233,6 +233,7 @@ namespace dxvk {
     Rc<MtlShaderFunction> fn = new MtlShaderFunction();
     fn->stage   = m_stage;
     fn->flat    = Flat;
+    fn->writesDepth = m_stage == MtlShaderStage::Fragment && m_analysis.WritesDepth();
     fn->task    = new D3D9ShaderFunctionTask(this, pPrev, fn.ptr());
     fn->stateId = m_stateId;
     fn->stateId.linked = pPrev != nullptr ? 1u : 0u;
