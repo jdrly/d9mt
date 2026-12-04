@@ -17,7 +17,7 @@ namespace dxvk {
   , m_size      (DetermineSize(CbvType))
   , m_usage     (DetermineUsage(pDevice, CbvType, m_size))
   , m_stages    (DetermineStages(CbvType))
-  , m_align     (DetermineAlignment(pDevice, m_usage))
+  , m_align     (DetermineAlignment(pDevice, CbvType))
   , m_memType   (DetermineMemoryType(CbvType))
   , m_useDma    (DetermineDmaUsage(pDevice, CbvType)) {
 
@@ -36,6 +36,7 @@ namespace dxvk {
     size = align(size, m_align);
 
     if (m_offset + size > m_size) {
+      m_wraps++;
       m_cpuSlice = m_cpuBuffer->allocateStorage();
 
       m_device->EmitCs([
@@ -191,7 +192,24 @@ namespace dxvk {
 
   MtlDeviceSize D3D9ConstantBuffer::DetermineAlignment(
           D3D9DeviceEx*       pDevice,
-          MtlUsage            Usage) {
+          Kind                CbvType) {
+    // The app profile's constUploadAlign16 (C10): the shader constants and the spec data pack at
+    // the float4 alignment the shaders declare and load at (air.arg_type_align_size 16; the spec
+    // data's fixed-function readers load uints). Metal's own floor is 4 bytes on every Apple
+    // family (Metal Feature Set Tables), but its validation doesn't check a GPU address set in a
+    // Metal 4 argument table or written into an argument buffer, so the 16 is kept here.
+    static_assert(Align16 >= 16u && Align16 % 16u == 0u,
+      "a constant buffer's address must keep the float4 alignment the shaders load at");
+    static_assert(sizeof(D3D9SpecData) % Align16 == 0u);
+
+    const bool packed = CbvType == Kind::VSStaticConstants
+                     || CbvType == Kind::PSStaticConstants
+                     || CbvType == Kind::VSDynamicConstants
+                     || CbvType == Kind::SpecData;
+
+    if (packed && pDevice->GetOptions()->constUploadAlign16)
+      return Align16;
+
     return std::max<MtlDeviceSize>(CACHE_LINE_SIZE, 256u);
   }
 

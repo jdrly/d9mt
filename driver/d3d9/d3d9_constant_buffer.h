@@ -14,6 +14,8 @@ namespace dxvk {
   class D3D9ConstantBuffer {
     static constexpr MtlDeviceSize ShaderConstSize = 1024ull << 10;
     static constexpr MtlDeviceSize MiscSize        = 1024ull << 10;
+    // constUploadAlign16's alignment (DetermineAlignment)
+    static constexpr MtlDeviceSize Align16         = 16ull;
 
     using Kind = D3D9ShaderResourceMapping::CbvIndex;
   public:
@@ -46,6 +48,12 @@ namespace dxvk {
       m_streamCmd = nullptr;
     }
 
+    // Allocations that didn't fit in the rest of the ring and renamed it (D9MT_PROFILE's upWrap=).
+    // Written and read under the device lock.
+    uint64_t GetWrapCount() const {
+      return m_wraps;
+    }
+
   private:
 
     D3D9DeviceEx*         m_device  = nullptr;
@@ -58,6 +66,7 @@ namespace dxvk {
     MtlCpuAccess          m_memType = MtlCpuAccess::None;
     MtlDeviceSize         m_offset  = 0ull;
     bool                  m_useDma  = false;
+    uint64_t              m_wraps   = 0ull;
 
     Rc<MtlBuffer>        m_cpuBuffer = nullptr;
     Rc<MtlBuffer>        m_gpuBuffer = nullptr;
@@ -86,7 +95,7 @@ namespace dxvk {
 
     static MtlDeviceSize DetermineAlignment(
             D3D9DeviceEx*       pDevice,
-            MtlUsage            Usage);
+            Kind                CbvType);
 
     static MtlCpuAccess DetermineMemoryType(
             Kind                CbvType);

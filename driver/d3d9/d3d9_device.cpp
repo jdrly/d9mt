@@ -6057,6 +6057,10 @@ namespace dxvk {
       { D3D9DeviceLock lock = m_multithread.AcquireLock();
         fc = m_flushCounts;
         cc = m_constCounts;
+        cc.wraps = GetConstantBuffer(CbvIndex::VSStaticConstants).GetWrapCount()
+                 + GetConstantBuffer(CbvIndex::VSDynamicConstants).GetWrapCount()
+                 + GetConstantBuffer(CbvIndex::PSStaticConstants).GetWrapCount()
+                 + GetConstantBuffer(CbvIndex::SpecData).GetWrapCount();
         lw = m_lockWaits;
       }
       const double t = m_statsWindow.seconds(nowNs);
@@ -9402,8 +9406,11 @@ namespace dxvk {
   void D3D9DeviceEx::BindSpecConstants() {
     m_dirty.clr(D3D9DeviceDirtyFlag::SpecializationEntries);
 
-    auto specCbv = GetConstantBuffer(CbvIndex::SpecData).AllocTyped<D3D9SpecData>(1u);
+    auto& buffer = GetConstantBuffer(CbvIndex::SpecData);
+    auto specCbv = buffer.AllocTyped<D3D9SpecData>(1u);
     *specCbv = m_specData;
+    if (unlikely(hitch::g_enabled))
+      m_constCounts.noteSpecUpload(align(sizeof(D3D9SpecData), buffer.GetAlignment()));
   }
 
 

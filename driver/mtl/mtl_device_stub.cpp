@@ -243,8 +243,12 @@ namespace dxvk {
       env::getEnvVar("D9MT_DROP_UNUSED_DEPTH_ATTACHMENT"), m_appProfile.dropUnusedDepthAttachment);
     if (dropDsHow == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_DROP_UNUSED_DEPTH_ATTACHMENT is neither 0 nor 1, ignored");
+    const AppProfileOverride align16How = applyAppProfileSwitch(
+      env::getEnvVar("D9MT_CONST_UPLOAD_ALIGN16"), m_appProfile.constUploadAlign16);
+    if (align16How == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_CONST_UPLOAD_ALIGN16 is neither 0 nor 1, ignored");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
-      discardDsHow, dropDsHow));
+      discardDsHow, dropDsHow, align16How));
 
     // after the app profile: its staticBuffersDirect is one of the memory profile's inputs
     m_memProfile = resolveMemoryProfile(m_config, m_appProfile.staticBuffersDirect);

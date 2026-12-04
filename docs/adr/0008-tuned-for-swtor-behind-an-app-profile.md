@@ -104,4 +104,7 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   `D9MT_DISCARD_DEPTH_AT_PRESENT`;
 - `dropUnusedDepthAttachment` (C8): a pass none of whose draws uses depth or stencil leaves its
   depth-stencil out (createPassEncoder, decided at the pass's end); its override
-  `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`.
+  `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`;
+- `constUploadAlign16` (C10): shader constant and spec data uploads are packed at 16 bytes in their
+  rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`); its override
+  `D9MT_CONST_UPLOAD_ALIGN16`.
