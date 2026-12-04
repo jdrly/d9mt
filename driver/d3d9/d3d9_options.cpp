@@ -123,6 +123,7 @@ namespace dxvk {
       Logger::info("D9MT: flush cap off (d3d9.reproducibleCommandStream caps every heuristic flush instead)");
 
     this->discardDepthAtPresent = device != nullptr && device->appProfile().discardDepthAtPresent;
+    this->constUploadAlign16    = device != nullptr && device->appProfile().constUploadAlign16;
   }
 
 }

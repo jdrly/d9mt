@@ -11,7 +11,7 @@
 //     flushDs=0.0/1.0 flushEndScene=1.0/0.0 flushTex=0.0/2.0 flushBuf=0.0/5.0 flushThrottle=0.0/0.0
 //     flushWait=0.0/0.0 flushQuery=0.0/0.0 flushPresent=1.0/0.0 flushOther=0.0/0.0 flushCapped=0.0
 //     | constVs=3100.0/2900.0 constPs=1500.0/1400.0 upVs=1500.0 upVsKiB=270.0 upVsPadKiB=6.0
-//     upPs=1500.0 upPsKiB=94.0 upPsPadKiB=12.0 | splitMiBSubmit=315.0 splitMiBXfer=0.0
+//     upPs=1500.0 upPsKiB=94.0 upPsPadKiB=12.0 upSpec=400.0 upSpecKiB=100.0 upWrap=0.40 | splitMiBSubmit=315.0 splitMiBXfer=0.0
 //     splitMiBClear=105.1 splitMiBOther=0.0 | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0
 //     clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0 | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
 //     demoted=0 readWait=0/0.00ms
@@ -72,6 +72,13 @@
 //   upVs/Ps     constant uploads at draw per Present, into the stage's static and dynamically
 //               indexed constant buffers (each counts); upVs/PsKiB: the bytes they took;
 //               upVs/PsPadKiB: of those, padding (alignment, the dynamic buffer's spare vec4).
+//               Each upload's bytes are aligned to 256, or to 16 with the app profile's
+//               constUploadAlign16 (D9MT_CONST_UPLOAD_ALIGN16).
+//   upSpec      spec data uploads per Present (alpha test, fog, sampler and bool state: one
+//               80-byte block both stages read; aligned as above); upSpecKiB: the bytes they took
+//   upWrap      per Present, allocations that found the rest of their 1 MiB ring too small and
+//               renamed it, over the static, dynamic and pixel shader constant rings and the
+//               spec data's
 //   splitMiBSubmit/Xfer/Clear/Other   per frame (#80): splitMiB by the reason the split's
 //               previous pass ended, as split= is classified (splitSubmit, splitXfer,
 //               splitClear, else Other: a view change or a vertex fence). The four add up to
@@ -187,6 +194,9 @@ namespace dxvk::stats {
     uint64_t uploads[2]     = { };
     uint64_t uploadBytes[2] = { };
     uint64_t padBytes[2]    = { };
+    uint64_t specUploads    = 0u;   // spec data (BindSpecConstants), both stages share it
+    uint64_t specBytes      = 0u;
+    uint64_t wraps          = 0u;   // ring wraps of the shader constant and spec data buffers
 
     void noteWrite(uint32_t stage, bool changedValue) {
       writes[stage]++;
@@ -197,6 +207,11 @@ namespace dxvk::stats {
       uploads[stage]++;
       uploadBytes[stage] += allocatedBytes;
       padBytes[stage]    += allocatedBytes - dataBytes;
+    }
+
+    void noteSpecUpload(uint64_t allocatedBytes) {
+      specUploads++;
+      specBytes += allocatedBytes;
     }
   };
 
@@ -333,6 +348,11 @@ namespace dxvk::stats {
           kStages[s], double(cc.padBytes[s] - m_cc.padBytes[s]) / 1024.0 / pn);
         line += buf;
       }
+      std::snprintf(buf, sizeof(buf), " upSpec=%.1f upSpecKiB=%.1f upWrap=%.2f",
+        double(cc.specUploads - m_cc.specUploads) / pn,
+        double(cc.specBytes - m_cc.specBytes) / 1024.0 / pn,
+        double(cc.wraps - m_cc.wraps) / pn);
+      line += buf;
 
       // Split bytes by reason and the clear paths (#80, #127), per render-thread frame.
       constexpr double MiB = 1.0 / double(1u << 20);

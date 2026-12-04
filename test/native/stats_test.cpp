@@ -85,6 +85,11 @@ int main() {
   for (int i = 0; i < 59; i++)     cc.noteUpload(1u, 256u, 256u);         // PS: 1 upload, 0.25 KiB, no padding
   CHECK(cc.writes[0] == 59u * 4u && cc.changed[0] == 59u * 3u && cc.changed[1] == 59u * 2u);
   CHECK(cc.uploadBytes[0] == 59u * 8192u && cc.padBytes[0] == 59u * 1024u && cc.padBytes[1] == 0u);
+  // The spec data (C10): 4 uploads of 80 bytes a Present (constUploadAlign16), and 59 ring wraps
+  // in the window, which the device sums over its rings into `wraps` when it copies the counts.
+  for (int i = 0; i < 59 * 4; i++) cc.noteSpecUpload(80u);
+  cc.wraps = 59u;
+  CHECK(cc.specUploads == 59u * 4u && cc.specBytes == 59u * 320u);
 
   // Lock waits: window totals by what for and how; a Readback never counts as a buffer Lock.
   stats::LockWaitCounts lw;
@@ -111,7 +116,7 @@ int main() {
                   " flushQuery=0.0/0.0 flushPresent=1.0/0.0 flushOther=0.0/0.0 flushCapped=2.0"
                   " | constVs=4.0/3.0 constPs=2.0/2.0 upVs=2.0 upVsKiB=8.0 upVsPadKiB=1.0"
                   " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0"));
-  CHECK(has(line, " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0"
+  CHECK(has(line, " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0 upSpec=4.0 upSpecKiB=0.3 upWrap=1.00"
                   " | splitMiBSubmit=315.0 splitMiBXfer=0.0 splitMiBClear=105.0 splitMiBOther=0.0"
                   " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0"
                   " | lockCs=1/1.50ms lockGpu=2/4.25ms lockStatic=2 demoted=1 readWait=1/2.00ms"));
@@ -155,6 +160,7 @@ int main() {
   CHECK(has(line, " flushBuf=0.0/0.0 flushThrottle=0.0/0.0 flushWait=2.0/0.0 "));
   CHECK(has(line, " flushPresent=0.0/0.0 flushOther=0.0/0.0 flushCapped=0.0"));
   CHECK(has(line, " | constVs=0.0/0.0 constPs=1.0/0.0 upVs=0.0 upVsKiB=0.0 upVsPadKiB=0.0 upPs=0.0 "));
+  CHECK(has(line, " upSpec=0.0 upSpecKiB=0.0 upWrap=0.00 | "));
   CHECK(has(line, " splitMiB=1.0 "));
   CHECK(has(line, " | splitMiBSubmit=0.0 splitMiBXfer=0.0 splitMiBClear=0.0 splitMiBOther=1.0"
                   " | clrOpen=0.0 clrPending=0.0 clrViewFull=0.0 clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0"));

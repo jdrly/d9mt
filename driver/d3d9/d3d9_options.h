@@ -135,6 +135,11 @@ namespace dxvk {
     /// implicit depth-stencil is discarded at EndScene and Present behind DsDiscardGuard (d3d9_ds_discard.h).
     bool discardDepthAtPresent;
 
+    /// The app profile's constUploadAlign16 (swtor: on; D9MT_CONST_UPLOAD_ALIGN16=0|1): shader
+    /// constants and the spec data are packed at 16 bytes in their rings instead of 256
+    /// (D3D9ConstantBuffer::DetermineAlignment).
+    bool constUploadAlign16;
+
     int32_t drefScaling;
 
     bool extraFrontbuffer;

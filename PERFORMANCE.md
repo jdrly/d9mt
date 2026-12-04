@@ -389,7 +389,8 @@ them in `<game>_d3d9.log`.
 - shader constants per Present and stage (#127): `constVs`/`constPs` as `writes/changed`
   (SetShaderConstantF/I/B calls applied, and those that changed a value), `upVs`/`upPs` uploads into
   the constant buffers at draw, `upVsKiB`/`upPsKiB` their bytes, `upVsPadKiB`/`upPsPadKiB` the
-  padding in them;
+  padding in them; `upSpec`/`upSpecKiB` the spec data's uploads and bytes, and `upWrap` the wraps
+  of those rings (`D9MT_CONST_UPLOAD_ALIGN16` packs them at 16 bytes instead of 256);
 - `splitMiBSubmit`, `splitMiBXfer`, `splitMiBClear`, `splitMiBOther`: `splitMiB` by the reason the
   split's previous pass ended, as `split=` is classified (the four add up to `splitMiB`; #80);
 - the clear paths per frame (#127): `clrOpen` (full-surface clears that ended an open pass, the
