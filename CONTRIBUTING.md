@@ -93,7 +93,7 @@ app profile, and is judged on SWTOR captures under ADR-0007. A fix that every ga
 - Keep the PR a **draft** until it meets the Definition of Done.
 - One change per PR: don't mix a fix with unrelated refactoring, and don't bundle independent
   optimizations; each is measured on its own.
-- **Review and merge.** Every PR gets an **independent agent review** (preferably GPT-6.1-Sol)
+- **Review and merge.** Every PR gets an **independent agent review** (Claude Opus 5.5)
   by an agent that didn't write the change; its verdict goes into the PR, as a comment or in the
   description. The PR is **squash-merged**, with the PR title as the commit subject and the PR's
   description as its body, once that verdict has no open `Blocker` or `High` **and** the
@@ -173,7 +173,7 @@ A change is done only when all of these hold:
       a design that needs explaining has its document in `docs/`.
 - [ ] Terms follow `CONTEXT.md`; a new term is added in the same PR.
 - [ ] A changed decision has an ADR in the same PR, or links an existing `accepted` ADR.
-- [ ] The independent agent review (preferably GPT-6.1-Sol) has no open `Blocker` or `High`, and
+- [ ] The independent agent review (Claude Opus 5.5) has no open `Blocker` or `High`, and
       its verdict is in the PR.
 - [ ] The issue's UAT scenario has been played through and ticked off in the issue.
 
