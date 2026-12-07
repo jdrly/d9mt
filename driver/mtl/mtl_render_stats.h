@@ -52,6 +52,19 @@ namespace dxvk::rstats {
     ClearsRectDsIn,  //   ... of them drawn inside the open pass, which goes on (#129, inpassClear)
     VisitsKept,      // passes kept open across a visit to other targets that only cleared them (keepPassOverClearVisit)
     DsDropped,       // passes that left their unused depth-stencil out (dropUnusedDepthAttachment)
+    ShadowReordered, // drawing shadow visits reordered ahead of the open scene pass (reorderShadowVisits)
+    ShadowRenames,   // lazy shadow-map backing renames performed at first draw
+    // Per-frame fallbacks to normal D3D9 order under reorderShadowVisits, by reason:
+    ShadowFbPool,          // shadow-map backing pool exhausted
+    ShadowFbNotFresh,      // visit target not freshly cleared (cannot rename)
+    ShadowFbTargetSampled, // scene pass sampled the visit's target without a fresh rename
+    ShadowFbVisitSamples,  // visit samples a scene attachment or its own target
+    ShadowFbVisitColor,    // visit writes a colour attachment or clears a scene-sampled colour target
+    ShadowFbQuery,         // occlusion query active or begun
+    ShadowFbTransfer,      // copy, blit, resolve, partial clear, lock, discard, or barrier mid-window
+    ShadowFbRestore,       // attachment restore mid-window
+    ShadowFbEarlyEnc,      // early encoder (4 MiB command chunk)
+    ShadowFbOther,         // non-deferrable submit, Present, or switch to a third target mid-visit
     Count
   };
 

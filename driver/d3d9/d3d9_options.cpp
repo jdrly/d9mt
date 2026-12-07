@@ -124,6 +124,7 @@ namespace dxvk {
 
     this->discardDepthAtPresent = device != nullptr && device->appProfile().discardDepthAtPresent;
     this->constUploadAlign16    = device != nullptr && device->appProfile().constUploadAlign16;
+    this->reorderShadowVisits   = device != nullptr && device->appProfile().reorderShadowVisits;
   }
 
 }

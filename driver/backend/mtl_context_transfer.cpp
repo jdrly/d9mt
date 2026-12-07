@@ -569,6 +569,7 @@ namespace dxvk::backend {
                   if (likely(texkind::matches(e.dim, tv->kind))) {
                     v = tv->gpuResourceId;
                     lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
+                    noteTextureBackingSampled(tv->image.ptr());
                   } else {
                     noteTextureKindMismatch(*fn, e.reg, e.dim, *tv);
                   }
@@ -657,6 +658,7 @@ namespace dxvk::backend {
             if (tv->kind <= texkind::k3D) {
               ids[tv->kind] = tv->gpuResourceId;
               lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
+              noteTextureBackingSampled(tv->image.ptr());
             }
           }
           appendTableTexture(shadow, table, ids[texkind::k2D], s);
@@ -687,6 +689,7 @@ namespace dxvk::backend {
             continue;
           }
           lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
+          noteTextureBackingSampled(tv->image.ptr());
           appendTableTexture(shadow, table, tv->gpuResourceId, slot);
         }
       }
@@ -885,7 +888,10 @@ namespace dxvk::backend {
 
   void MtlContextImpl::emitGraphicsBarrier(MtlStageMask, MtlBarrierScope,
                                            MtlStageMask, MtlBarrierScope) {
-    realizeVisit();
+    if (unlikely(m_visitDrawing))
+      abortDrawingVisit(ShadowFallbackReason::Transfer);
+    else
+      realizeVisit();
     if (m_pass.active) {
       if (deferredPassesEnabled()) {
         auto* cmd = m_cmdChunk.append<wmtcmd_mtl4_barrier>(
@@ -999,6 +1005,8 @@ namespace dxvk::backend {
     }
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(d);
+    noteTextureBackingUsed(s);
     noteTransferRead(s);
     WMTOrigin srcOrigin = { uint64_t(srcOff.x), uint64_t(srcOff.y), uint64_t(srcOff.z) };
     WMTSize   srcSize   = { extent.width, extent.height, extent.depth };
@@ -1143,6 +1151,7 @@ namespace dxvk::backend {
       attWrite(d, rstore::Reason::Upload);
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(d);
     WMTSize   size   = { extent.width, extent.height, extent.depth };
     WMTOrigin origin = { uint64_t(dstOff.x), uint64_t(dstOff.y), uint64_t(dstOff.z) };
     MtlDeviceSize bytesPerRow = 0u, bytesPerImage = 0u;
@@ -1176,6 +1185,7 @@ namespace dxvk::backend {
       attRead(s, rstore::Reason::Readback);
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(s);
     noteTransferRead(s);
     WMTOrigin origin = { uint64_t(srcOff.x), uint64_t(srcOff.y), uint64_t(srcOff.z) };
     WMTSize   size   = { extent.width, extent.height, extent.depth };
@@ -1202,7 +1212,12 @@ namespace dxvk::backend {
                                       MtlResolveRegion region, MtlFormat format,
                                       MtlResolveMode color, MtlResolveMode stencil) {
     (void)stencil;
-    realizeVisit();   // never fold into an open pass a visit has left: its later draws would be resolved too
+    if (unlikely(m_visitDrawing))
+      abortDrawingVisit(ShadowFallbackReason::Transfer);
+    else
+      realizeVisit();   // never fold into an open pass a visit has left: its later draws would be resolved too
+    if (m_pass.active && m_pass.hasReorderedVisits)
+      noteReorderFallback(ShadowFallbackReason::Transfer);
     auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
     if (!d || !s)
@@ -1362,6 +1377,8 @@ namespace dxvk::backend {
 
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(d);
+    noteTextureBackingUsed(s);
     noteTransferRead(s);
 
     WMTRenderPassInfo info = {};
@@ -1466,8 +1483,13 @@ namespace dxvk::backend {
       /* End an active pass in either mode (a second encoder can't be opened
        * while it is live) and execute pending clears first, so an older
        * folded clear on this image can't land after this one. */
-      realizeVisit();
+      if (unlikely(m_visitDrawing))
+        abortDrawingVisit(ShadowFallbackReason::Transfer);
+      else
+        realizeVisit();
       if (m_pass.active) {
+        if (unlikely(m_pass.hasReorderedVisits))
+          noteReorderFallback(ShadowFallbackReason::Transfer);
         prof::bump(prof::CntPassCloseClear);
         if (unlikely(prof::g_profEnabled))
           m_rs[rstats::ClearsOpen]++;
@@ -1637,6 +1659,7 @@ namespace dxvk::backend {
 
     auto* tv = static_cast<MtlTextureViewImpl*>(view.ptr());
     view->image->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(view->image.ptr());
     m_keepAlive.push_back(view);
 
     WMTRenderPassInfo info = {};
@@ -1785,6 +1808,8 @@ namespace dxvk::backend {
     auto* srcTv = static_cast<MtlTextureViewImpl*>(srcView.ptr());
     dstView->image->setTrackingSerial(m_currentSerial);
     srcView->image->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(dstView->image.ptr());
+    noteTextureBackingUsed(srcView->image.ptr());
     noteTransferRead(srcView->image.ptr());
     m_keepAlive.push_back(dstView);
     m_keepAlive.push_back(srcView);
@@ -1900,12 +1925,17 @@ namespace dxvk::backend {
     if (!renderable)
       return;
 
+    if (unlikely(m_visitDrawing))
+      abortDrawingVisit(ShadowFallbackReason::Transfer);
     if (m_pass.active) {
+      if (unlikely(m_pass.hasReorderedVisits))
+        noteReorderFallback(ShadowFallbackReason::Transfer);
       prof::bump(prof::CntPassCloseBlit);
       closePass();
     }
     ensureCommandBuffer();
     t->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(t);
 
     const MtlFormatInfo* fi = lookupFormatInfo(t->format);
     const bool depthStencil = (fi->flags & (MtlFormatFlagDepth | MtlFormatFlagStencil)) != 0u;
@@ -2014,7 +2044,16 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q || q->type != MtlQueryType::Occlusion)
       return;
-    realizeVisit();
+    if (unlikely(m_visitDrawing)) {
+      abortDrawingVisit(ShadowFallbackReason::Query);
+    } else {
+      realizeVisit();
+      if (m_pass.active && m_pass.hasReorderedVisits) {
+        noteReorderFallback(ShadowFallbackReason::Query);
+        prof::bump(prof::CntPassCloseSubmit);
+        closePass();
+      }
+    }
     ensureVisBuffer();
     q->visCpu  = m_visCpu;
     q->tracker = &m_device->submissions();
@@ -2085,7 +2124,10 @@ namespace dxvk::backend {
     if (q->type != MtlQueryType::Occlusion)
       return;
 
-    realizeVisit();
+    if (unlikely(m_visitDrawing))
+      abortDrawingVisit(ShadowFallbackReason::Query);
+    else
+      realizeVisit();
     if (removeActiveOcclusion(q))
       newVisSegment();
   }

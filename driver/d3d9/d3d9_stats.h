@@ -13,7 +13,8 @@
 //     | constVs=3100.0/2900.0 constPs=1500.0/1400.0 upVs=1500.0 upVsKiB=270.0 upVsPadKiB=6.0
 //     upPs=1500.0 upPsKiB=94.0 upPsPadKiB=12.0 upSpec=400.0 upSpecKiB=100.0 upWrap=0.40 | splitMiBSubmit=315.0 splitMiBXfer=0.0
 //     splitMiBClear=105.1 splitMiBOther=0.0 | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0
-//     clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0 | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
+//     clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0 shReord=0.0 shRen=0.0
+//     shFb=0/0/0/0/0/0/0/0/0/0 | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
 //     demoted=0 readWait=0/0.00ms
 //
 //   t           seconds since the first Present
@@ -99,6 +100,10 @@
 //               (keepPassOverClearVisit). A restore later in the same pass can still end it
 //   dsDrop      per frame: passes that left their depth-stencil out because none of their draws
 //               used it (dropUnusedDepthAttachment): no load, no store
+//   shReord     per frame: drawing shadow visits reordered ahead of the open scene pass
+//               (reorderShadowVisits); shRen: lazy shadow-map backing renames performed at first draw;
+//               shFb: per-frame fallbacks (window totals) by reason:
+//               pool/notFresh/targetSampled/visitSamples/visitColor/query/xfer/restore/earlyEnc/other
 //   lockCs=n/ms   the window's totals, not per frame: buffer Locks that found the CS thread
 //               behind the buffer's last use (the GPU no longer had it) and synced it, and the
 //               time of those Locks' waits
@@ -358,11 +363,23 @@ namespace dxvk::stats {
       constexpr double MiB = 1.0 / double(1u << 20);
       std::snprintf(buf, sizeof(buf),
         " | splitMiBSubmit=%.1f splitMiBXfer=%.1f splitMiBClear=%.1f splitMiBOther=%.1f"
-        " | clrOpen=%.1f clrPending=%.1f clrViewFull=%.1f clrRect=%.1f clrRectDs=%.1f clrRectDsIn=%.1f visitKept=%.1f dsDrop=%.1f",
+        " | clrOpen=%.1f clrPending=%.1f clrViewFull=%.1f clrRect=%.1f clrRectDs=%.1f clrRectDsIn=%.1f visitKept=%.1f dsDrop=%.1f"
+        " shReord=%.1f shRen=%.1f shFb=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
         double(d[rstats::SplitBytesSubmit]) / rf * MiB, double(d[rstats::SplitBytesXfer]) / rf * MiB,
         double(d[rstats::SplitBytesClear]) / rf * MiB, double(d[rstats::SplitBytesOther]) / rf * MiB,
         pf(rstats::ClearsOpen), pf(rstats::ClearsPending), pf(rstats::ClearsViewFull),
-        pf(rstats::ClearsRect), pf(rstats::ClearsRectDs), pf(rstats::ClearsRectDsIn), pf(rstats::VisitsKept), pf(rstats::DsDropped));
+        pf(rstats::ClearsRect), pf(rstats::ClearsRectDs), pf(rstats::ClearsRectDsIn), pf(rstats::VisitsKept), pf(rstats::DsDropped),
+        pf(rstats::ShadowReordered), pf(rstats::ShadowRenames),
+        (unsigned long long)d[rstats::ShadowFbPool],
+        (unsigned long long)d[rstats::ShadowFbNotFresh],
+        (unsigned long long)d[rstats::ShadowFbTargetSampled],
+        (unsigned long long)d[rstats::ShadowFbVisitSamples],
+        (unsigned long long)d[rstats::ShadowFbVisitColor],
+        (unsigned long long)d[rstats::ShadowFbQuery],
+        (unsigned long long)d[rstats::ShadowFbTransfer],
+        (unsigned long long)d[rstats::ShadowFbRestore],
+        (unsigned long long)d[rstats::ShadowFbEarlyEnc],
+        (unsigned long long)d[rstats::ShadowFbOther]);
       line += buf;
 
       // Lock waits: the window's totals, not per frame (a few in a second are worth seeing).

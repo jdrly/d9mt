@@ -63,8 +63,19 @@ namespace dxvk::backend {
         deferredPassesEnabled() ? "D9MT_DEFERRED" : "D9MT_NO_ATTACHMENT_OPT / d9mt.attachmentOpt", ")"));
 
     m_inpassClear = m_device->appProfile().inpassClear && !deferredPassesEnabled();
-    m_keepPassOverVisit = m_device->appProfile().keepPassOverClearVisit && m_attOpt;
+    m_reorderShadowVisits = m_device->appProfile().reorderShadowVisits && m_attOpt;
+    m_keepPassOverVisit = (m_device->appProfile().keepPassOverClearVisit || m_reorderShadowVisits) && m_attOpt;
     m_dropUnusedDs = m_device->appProfile().dropUnusedDepthAttachment && m_attOpt;
+    if (const char* poolEnv = std::getenv("D9MT_SHADOW_POOL_SIZE"); poolEnv && *poolEnv) {
+      char* end = nullptr;
+      const unsigned long v = std::strtoul(poolEnv, &end, 10);
+      if (end != poolEnv && *end == '\0')
+        m_shadowPoolSize = uint32_t(std::min<unsigned long>(v, 64ul));
+      else
+        Logger::warn(str::format("D9MT: D9MT_SHADOW_POOL_SIZE=", poolEnv, " not understood, using ", m_shadowPoolSize));
+    }
+    if (m_reorderShadowVisits)
+      Logger::info(str::format("D9MT: reorderShadowVisits on (shadow pool size=", m_shadowPoolSize, ")"));
 
     const char* clearDiscard = std::getenv("D9MT_CLEAR_DISCARD");
     m_clearDiscard = m_attOpt && !(clearDiscard && std::strcmp(clearDiscard, "0") == 0);
@@ -186,6 +197,7 @@ namespace dxvk::backend {
     }
     // after G1's completing submit: what is left is a command buffer that is never submitted
     lifetime::beginTeardown();
+    realizeVisit();
     if (m_pass.active)
       closePass();
     // Recorded for a command buffer that is never submitted: the tracker runs it at the
@@ -649,7 +661,8 @@ namespace dxvk::backend {
   }
 
   void MtlContextImpl::flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable) {
-    if (deferrable && carryOpenPass()) {
+    const bool isRtFlush = reason != nullptr && std::strcmp(reason, "rt") == 0;
+    if (deferrable && carryOpenPass(isRtFlush)) {
       if (status) {
         status->submissionId = m_currentSerial;
         status->completed    = false;
@@ -668,6 +681,7 @@ namespace dxvk::backend {
   void MtlContextImpl::endFrame() {
     m_frameBoundaryFlush = true;
     m_frameEnding = true;
+    m_reorderFallback = false;
     m_attFrame++;
 
     uint64_t completed = m_device->submissions().completedSerial();
@@ -765,6 +779,20 @@ namespace dxvk::backend {
       return true;
     };
 
+    /* reorderShadowVisits: a drawing shadow visit returns to the parked open scene pass,
+     * stays on its own targets, or aborts to D3D9 order on a third target set. */
+    if (unlikely(m_visitDrawing)) {
+      if (!noSameViewSkip && sameViews(targets, m_pass.targets)
+       && uint32_t(feedbackLoop) == m_passFeedbackLoop)
+        return;
+      if (!noSameViewSkip && sameViews(targets, m_savedScene.pass.targets)
+       && uint32_t(feedbackLoop) == m_savedScene.feedbackLoop) {
+        finishDrawingVisit();
+        return;
+      }
+      abortDrawingVisit(ShadowFallbackReason::Other);
+    }
+
     /* keepPassOverClearVisit: the open pass's targets come back after a visit that drew
      * nothing. If the visit would be a skipped pass, the open pass goes on (resolveVisit).
      * Anything else ends the open pass, which turns the visit into its pending pass, and goes
@@ -812,7 +840,8 @@ namespace dxvk::backend {
        * with the open pass (a clear of one of its attachments must end it), and not while a
        * carried flush waits for this pass's end: ending it here completes that flush, and the
        * work stamped until the visit ends would get the next serial (queries, uploads). */
-      if (m_keepPassOverVisit && !rtSkipOn && !noSameViewSkip && !m_completePending) {
+      if (m_keepPassOverVisit && !rtSkipOn && !noSameViewSkip
+       && (!m_completePending || (m_reorderShadowVisits && !m_reorderFallback))) {
         bool disjoint = true;
         auto img = [] (const Rc<MtlTextureView>& v) { return v != nullptr ? v->image.ptr() : nullptr; };
         const Rc<MtlTextureView>* mine[5] = { &m_pass.targets.color[0], &m_pass.targets.color[1],
@@ -913,10 +942,454 @@ namespace dxvk::backend {
   }
 
   void MtlContextImpl::realizeVisit() {
+    if (unlikely(m_visitDrawing)) {
+      abortDrawingVisit(ShadowFallbackReason::Other);
+      return;
+    }
     if (unlikely(m_visitPending)) {
       prof::bump(prof::CntPassCloseRt);
       closePass();
     }
+  }
+
+  void MtlContextImpl::noteReorderFallback(ShadowFallbackReason reason) {
+    if (!m_reorderShadowVisits || m_reorderFallback)
+      return;
+    m_reorderFallback = true;
+    if (unlikely(prof::g_profEnabled)) {
+      switch (reason) {
+        case ShadowFallbackReason::Pool:          m_rs[rstats::ShadowFbPool]++;          break;
+        case ShadowFallbackReason::NotFresh:      m_rs[rstats::ShadowFbNotFresh]++;      break;
+        case ShadowFallbackReason::TargetSampled: m_rs[rstats::ShadowFbTargetSampled]++; break;
+        case ShadowFallbackReason::VisitSamples:  m_rs[rstats::ShadowFbVisitSamples]++;  break;
+        case ShadowFallbackReason::VisitColor:    m_rs[rstats::ShadowFbVisitColor]++;    break;
+        case ShadowFallbackReason::Query:         m_rs[rstats::ShadowFbQuery]++;         break;
+        case ShadowFallbackReason::Transfer:      m_rs[rstats::ShadowFbTransfer]++;      break;
+        case ShadowFallbackReason::Restore:       m_rs[rstats::ShadowFbRestore]++;       break;
+        case ShadowFallbackReason::EarlyEnc:      m_rs[rstats::ShadowFbEarlyEnc]++;      break;
+        case ShadowFallbackReason::Other:         m_rs[rstats::ShadowFbOther]++;         break;
+      }
+    }
+  }
+
+  bool MtlContextImpl::drawWritesAnyColor(const PendingPass& p) const {
+    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
+      if (p.targets.color[i] != nullptr && (m_blend[i].writeMask & 0xFu) != 0u)
+        return true;
+    }
+    return false;
+  }
+
+  bool MtlContextImpl::drawSamplesTarget(const PendingPass& scene, const MtlTexture* extraForbidden) const {
+    auto forbidden = [&] (const MtlTexture* img) {
+      if (img == nullptr)
+        return false;
+      if (img == extraForbidden)
+        return true;
+      for (const auto& c : scene.targets.color) {
+        if (c != nullptr && c->image.ptr() == img)
+          return true;
+      }
+      if (scene.targets.depthStencil != nullptr && scene.targets.depthStencil->image.ptr() == img)
+        return true;
+      return false;
+    };
+
+    const Rc<MtlShaderFunction>* fns[2] = { &m_vs, &m_fs };
+    for (uint32_t st = 0u; st < 2u; st++) {
+      const Rc<MtlShaderFunction>& fn = *fns[st];
+      if (fn == nullptr)
+        continue;
+      const StageBindings& b = m_bindings[st];
+      if (!fn->ready()) {
+        // Conservative while shader reflection is still compiling.
+        for (const auto& t : b.textures) {
+          if (t != nullptr && forbidden(t->image.ptr()))
+            return true;
+        }
+        continue;
+      }
+      if (!fn->abWords.empty()) {
+        for (const auto& e : fn->abWords) {
+          if (e.kind == MtlShaderFunction::AbWordKind::Texture && e.reg < b.textures.size()
+           && b.textures[e.reg] != nullptr && forbidden(b.textures[e.reg]->image.ptr()))
+            return true;
+        }
+      } else if (st == 1u && fn->ffStageTextures) {
+        for (uint32_t s = 0u; s < kFfTextureStages; s++) {
+          if (b.textures[s] != nullptr && forbidden(b.textures[s]->image.ptr()))
+            return true;
+        }
+      } else {
+        for (uint32_t s = 0u; s < b.textures.size(); s++) {
+          if (!fn->textureDim.empty() && s < fn->textureDim.size()
+           && fn->textureDim[s] == MtlShaderFunction::NoTextureDim)
+            continue;
+          if (b.textures[s] != nullptr && forbidden(b.textures[s]->image.ptr()))
+            return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void MtlContextImpl::noteTextureBackingSampled(MtlTexture* img) {
+    if (img == nullptr)
+      return;
+    auto* t = static_cast<MtlTextureImpl*>(img);
+    if (likely(!t->renameable))
+      return;
+    t->stampActiveBacking(m_currentSerial);
+    t->sampledSinceWrite = true;
+    if (m_pass.active && !m_visitDrawing)
+      t->sampledInPassEpoch = m_pass.epoch;
+  }
+
+  void MtlContextImpl::noteTextureBackingUsed(MtlTexture* img) {
+    if (img == nullptr)
+      return;
+    auto* t = static_cast<MtlTextureImpl*>(img);
+    if (likely(!t->renameable))
+      return;
+    t->stampActiveBacking(m_currentSerial);
+  }
+
+  bool MtlContextImpl::renameShadowTexture(MtlTextureImpl* img) {
+    if (img == nullptr || !img->renameable || m_shadowPoolSize <= 1u)
+      return false;
+
+    ensureCommandBuffer();
+
+    // Lazily initialize the backing pool on first rename: backing 0 is the texture's original
+    // Metal texture and its existing live views.
+    if (img->shadowPool == nullptr) {
+      std::lock_guard<std::mutex> lock(img->viewMutex);
+      auto pool = std::make_unique<ShadowBackingPool>();
+      ShadowBacking b0;
+      b0.owned         = WmtTexture::retain(img->owned.handle());
+      b0.gpuResourceId = img->gpuResourceId;
+      b0.lastUseSerial = std::max(img->trackingSerial(), m_currentSerial);
+      for (MtlTextureViewImpl* v : img->liveViews) {
+        b0.views.push_back({
+          v->key,
+          WmtTexture::retain(v->owned.handle()),
+          v->gpuResourceId,
+          v->kind
+        });
+      }
+      pool->backings.push_back(std::move(b0));
+      pool->activeIdx = 0u;
+      img->shadowPool = std::move(pool);
+    }
+
+    ShadowBackingPool& pool = *img->shadowPool;
+    // The currently active backing is still referenced by earlier draws/passes of m_currentSerial.
+    ShadowBacking& cur = pool.backings[pool.activeIdx];
+    if (m_currentSerial > cur.lastUseSerial)
+      cur.lastUseSerial = m_currentSerial;
+
+    // Pick a retired backing from the pool (ADR-0001: lastUseSerial <= completedSerial across
+    // all users, including any carried scene pass whose command buffer commits later).
+    uint32_t newIdx = ~0u;
+    for (int fresh = 0; fresh < 2 && newIdx == ~0u; fresh++) {
+      const uint64_t completed = fresh
+        ? m_device->submissions().completedSerial()
+        : m_device->submissions().completedSerialCached();
+      for (uint32_t i = 0u; i < uint32_t(pool.backings.size()); i++) {
+        if (i != pool.activeIdx && pool.backings[i].lastUseSerial <= completed) {
+          newIdx = i;
+          break;
+        }
+      }
+    }
+
+    // Grow the pool on demand up to m_shadowPoolSize.
+    if (newIdx == ~0u) {
+      if (pool.backings.size() >= m_shadowPoolSize)
+        return false;
+      uint64_t newGpuResId = 0u;
+      WmtTexture newTex = m_device->createRawTexture(img->info, img->bytes, &newGpuResId);
+      if (!newTex)
+        return false;
+      ShadowBacking nb;
+      nb.owned         = std::move(newTex);
+      nb.gpuResourceId = newGpuResId;
+      nb.lastUseSerial = 0u;
+      newIdx = uint32_t(pool.backings.size());
+      pool.backings.push_back(std::move(nb));
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(img->viewMutex);
+      ShadowBacking& nb = pool.backings[newIdx];
+      nb.lastUseSerial = m_currentSerial;
+      pool.activeIdx = newIdx;
+
+      img->owned = WmtTexture::retain(nb.owned.handle());
+      img->texture.tex = MtlObjectHandle(nb.owned.handle());
+      img->texture.generation++;
+      img->gpuResourceId = nb.gpuResourceId;
+
+      for (MtlTextureViewImpl* v : img->liveViews) {
+        ShadowBacking::CachedView* found = nullptr;
+        for (auto& cv : nb.views) {
+          if (cv.key == v->key) {
+            found = &cv;
+            break;
+          }
+        }
+        if (found == nullptr) {
+          uint64_t viewResId = 0u;
+          uint8_t  viewKind = 0xFEu;
+          WmtTexture viewOwned = m_device->createRawTextureView(
+            nb.owned.handle(), img->info, v->key, &viewResId, &viewKind);
+          if (!viewOwned)
+            continue;
+          nb.views.push_back({ v->key, std::move(viewOwned), viewResId, viewKind });
+          found = &nb.views.back();
+        }
+        v->owned = WmtTexture::retain(found->owned.handle());
+        v->view.tex = MtlObjectHandle(found->owned.handle());
+        v->gpuResourceId = found->gpuResourceId;
+        v->kind = found->kind;
+      }
+    }
+
+    // Refresh any stage texture slot currently holding a view of this texture so subsequent
+    // draws bind the new backing's resource ID even without a redundant SetTexture call.
+    for (uint32_t st = 0u; st < 2u; st++) {
+      StageBindings& b = m_bindings[st];
+      for (uint32_t slot = 0u; slot < b.textures.size(); slot++) {
+        if (b.textures[slot] != nullptr && b.textures[slot]->image.ptr() == img) {
+          b.dirtyTextures |= 1u << slot;
+          m_dirty |= DirtyResources;
+        }
+      }
+    }
+
+    m_keepAlive.push_back(Rc<MtlTexture>(img));
+    return true;
+  }
+
+  bool MtlContextImpl::tryBeginDrawingVisit() {
+    if (!m_visitPending || !m_reorderShadowVisits || m_reorderFallback
+     || !m_attOpt || deferredPassesEnabled() || (d9mtdbg::flags() & d9mtdbg::NoAttachOpt)
+     || !m_pass.active || m_pass.encoder != 0)
+      return false;
+
+    const Rc<MtlTextureView>& dsv = m_visit.targets.depthStencil;
+    if (dsv == nullptr || dsv->image == nullptr)
+      return false;
+    auto* dsImg = static_cast<MtlTextureImpl*>(dsv->image.ptr());
+    if (!dsImg->renameable || dsv->key.format != dsImg->info.format
+     || dsv->key.baseMip != 0u || dsv->key.baseLayer != 0u)
+      return false;
+
+    // A colour-writing pass (post-process, ordinary RTT) is not a depth-only shadow visit.
+    if (drawWritesAnyColor(m_visit)) {
+      if (m_pass.hasReorderedVisits)
+        noteReorderFallback(ShadowFallbackReason::VisitColor);
+      return false;
+    }
+
+    if (!m_activeOcclusion.empty()) {
+      noteReorderFallback(ShadowFallbackReason::Query);
+      return false;
+    }
+
+    // A cleared colour target on the visit must not conflict with a scene-pass sample of it.
+    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
+      const Rc<MtlTextureView>& cv = m_visit.targets.color[i];
+      if (cv != nullptr && cv->image != nullptr && m_visit.clearColor[i]) {
+        auto* cImg = static_cast<MtlTextureImpl*>(cv->image.ptr());
+        if (cImg->sampledInPassEpoch == m_pass.epoch || cImg->attSampledEpoch == m_pass.epoch) {
+          noteReorderFallback(ShadowFallbackReason::VisitColor);
+          return false;
+        }
+      }
+    }
+
+    // Guard: the visit samples neither any of the scene pass's attachments nor its own target.
+    if (drawSamplesTarget(m_pass, dsImg)) {
+      noteReorderFallback(ShadowFallbackReason::VisitSamples);
+      return false;
+    }
+
+    // Guard: the visit's depth-stencil target holds a known full clear (folded into this visit
+    // or carried from an earlier full clear such as frame start or a clear-only visit).
+    const MtlFormatInfo* fi = lookupFormatInfo(dsImg->format);
+    const bool hasDepth   = (fi->flags & MtlFormatFlagDepth) != 0u;
+    const bool hasStencil = (fi->flags & MtlFormatFlagStencil) != 0u;
+    const bool depthFresh = !hasDepth || m_visit.clearDepth
+      || dsImg->attDepth.content == attopt::Content::Cleared
+      || dsImg->attDepth.content == attopt::Content::Lazy;
+    const bool stencilFresh = !hasStencil || m_visit.clearStencil
+      || dsImg->attStencil.content == attopt::Content::Cleared
+      || dsImg->attStencil.content == attopt::Content::Lazy;
+
+    if (!depthFresh || !stencilFresh) {
+      noteReorderFallback(dsImg->sampledInPassEpoch == m_pass.epoch
+        ? ShadowFallbackReason::TargetSampled
+        : ShadowFallbackReason::NotFresh);
+      return false;
+    }
+
+    const float    clearDepthVal   = m_visit.clearDepth   ? m_visit.depthClear   : dsImg->attDepth.value.c[0];
+    const uint32_t clearStencilVal = m_visit.clearStencil ? m_visit.stencilClear : dsImg->attStencil.value.stencil;
+
+    // Lazy rename at first draw when the shadow texture was sampled since its last write (or
+    // sampled by the open scene pass). Clear-only visits never reach here.
+    const bool needsRename = dsImg->sampledSinceWrite || dsImg->sampledInPassEpoch == m_pass.epoch;
+    if (needsRename) {
+      if (!renameShadowTexture(dsImg)) {
+        noteReorderFallback(ShadowFallbackReason::Pool);
+        if (!m_shadowPoolWarned) {
+          m_shadowPoolWarned = true;
+          Logger::warn(str::format("D9MT: reorderShadowVisits: shadow-map backing pool exhausted (size=",
+            m_shadowPoolSize, "), falling back to D3D9 order for the rest of the frame"));
+        }
+        return false;
+      }
+      if (unlikely(prof::g_profEnabled))
+        m_rs[rstats::ShadowRenames]++;
+      dsImg->attDepth = attopt::AspectState();
+      dsImg->attDepth.content = attopt::Content::Cleared;
+      dsImg->attDepth.value.c[0] = clearDepthVal;
+      dsImg->attStencil = attopt::AspectState();
+      dsImg->attStencil.content = attopt::Content::Cleared;
+      dsImg->attStencil.value.stencil = clearStencilVal;
+      if (hasDepth)   { m_visit.clearDepth   = true; m_visit.depthClear   = clearDepthVal; }
+      if (hasStencil) { m_visit.clearStencil = true; m_visit.stencilClear = clearStencilVal; }
+      dsImg->sampledSinceWrite  = false;
+      dsImg->sampledInPassEpoch = 0u;
+      dsImg->attVisitEpoch      = 0u;
+    } else {
+      if (hasDepth)   { m_visit.clearDepth   = true; m_visit.depthClear   = clearDepthVal; }
+      if (hasStencil) { m_visit.clearStencil = true; m_visit.stencilClear = clearStencilVal; }
+      dsImg->attVisitEpoch = 0u;
+    }
+
+    // Park the open scene pass and its recording state while the visit draws into its own chunk.
+    m_savedScene.pass           = std::move(m_pass);
+    m_savedScene.feedbackLoop   = m_passFeedbackLoop;
+    m_savedScene.cmdChunk       = std::move(m_cmdChunk);
+    m_savedScene.psoPatches     = std::move(m_psoPatches);
+    m_savedScene.argTableIndex  = m_currentArgTable;
+    m_savedScene.argTablesBound = m_argTablesBound;
+    m_savedScene.lastEncodedPso = std::move(m_lastEncodedPso);
+    m_savedScene.dynValid       = m_dynValid;
+    m_savedScene.lastViewport   = m_lastViewport;
+    m_savedScene.lastScissor    = m_lastScissor;
+    m_savedScene.lastDsso       = m_lastDsso;
+    m_savedScene.lastStencilRef = m_lastStencilRef;
+    m_savedScene.lastBlendColor = m_lastBlendColor;
+    m_savedScene.lastCullMode   = m_lastCullMode;
+    m_savedScene.lastWinding    = m_lastWinding;
+    m_savedScene.lastDepthBias  = m_lastDepthBias;
+    m_savedScene.lastDepthClamp = m_lastDepthClamp;
+    m_savedScene.lastFillLines  = m_lastFillLines;
+    m_savedScene.attWriteMask   = m_attWriteMask;
+    for (uint32_t st = 0u; st < 2u; st++) {
+      m_savedScene.ffTex3DSlots[st] = m_bindings[st].ffTex3DSlots;
+      m_bindings[st].ffTex3DSlots   = 0u;
+      m_bindings[st].abFnId         = 0u;
+      m_bindings[st].abGpuAddress   = 0u;
+      m_bindings[st].tableFnId      = 0u;
+    }
+
+    m_cmdChunk = takeChunk();
+    m_psoPatches.clear();
+
+    m_pass             = std::move(m_visit);
+    m_visit            = PendingPass();
+    m_passFeedbackLoop = m_visitFeedback;
+    m_visitPending     = false;
+    m_visitClears      = 0u;
+    m_visitDrawing     = true;
+    m_dirty            = DirtyEverything;
+
+    ensureCommandBuffer();
+    dsImg->stampActiveBacking(m_currentSerial);
+    m_keepAlive.push_back(Rc<MtlTexture>(dsImg));
+    return true;
+  }
+
+  void MtlContextImpl::finishDrawingVisitPass() {
+    // Encode the drawing shadow visit into m_cmdbuf ahead of the parked open scene pass.
+    // closePass() sees m_visitDrawing == true and skips split tracking and completeCarry().
+    if (m_pass.active)
+      closePass();
+    m_cmdChunk.reset();
+    m_chunkPool.push_back(std::move(m_cmdChunk));
+    m_cmdChunk = CmdChunk();
+    m_psoPatches.clear();
+  }
+
+  void MtlContextImpl::restoreSavedScene() {
+    m_visitDrawing     = false;
+    m_pass             = std::move(m_savedScene.pass);
+    m_passFeedbackLoop = m_savedScene.feedbackLoop;
+    m_cmdChunk         = std::move(m_savedScene.cmdChunk);
+    m_psoPatches       = std::move(m_savedScene.psoPatches);
+    m_currentArgTable  = m_savedScene.argTableIndex;
+    m_argTablesBound   = m_savedScene.argTablesBound;
+    m_lastEncodedPso   = std::move(m_savedScene.lastEncodedPso);
+    m_dynValid         = m_savedScene.dynValid;
+    m_lastViewport     = m_savedScene.lastViewport;
+    m_lastScissor      = m_savedScene.lastScissor;
+    m_lastDsso         = m_savedScene.lastDsso;
+    m_lastStencilRef   = m_savedScene.lastStencilRef;
+    m_lastBlendColor   = m_savedScene.lastBlendColor;
+    m_lastCullMode     = m_savedScene.lastCullMode;
+    m_lastWinding      = m_savedScene.lastWinding;
+    m_lastDepthBias    = m_savedScene.lastDepthBias;
+    m_lastDepthClamp   = m_savedScene.lastDepthClamp;
+    m_lastFillLines    = m_savedScene.lastFillLines;
+    m_attWriteMask     = m_savedScene.attWriteMask;
+    const std::array<uint8_t, 2> savedFf3D = m_savedScene.ffTex3DSlots;
+    m_savedScene       = SavedSceneState();
+
+    // Mark D3D9 state dirty so the next scene draw diffs its current bindings/state against the
+    // restored scene argument-table shadows and encoder dynamic state.
+    m_dirty = DirtyEverything;
+    m_dirtyVertexStreams = ~0u;
+    for (uint32_t st = 0u; st < 2u; st++) {
+      m_bindings[st].ffTex3DSlots  = savedFf3D[st];
+      m_bindings[st].dirtyTextures = ~0u;
+      m_bindings[st].dirtySamplers = ~0u;
+      m_bindings[st].dirtyCbvs     = ~0u;
+      m_bindings[st].abFnId        = 0u;
+      m_bindings[st].abGpuAddress  = 0u;
+      m_bindings[st].tableFnId     = 0u;
+    }
+  }
+
+  void MtlContextImpl::finishDrawingVisit() {
+    finishDrawingVisitPass();
+    restoreSavedScene();
+    m_pass.hasReorderedVisits = true;
+    if (unlikely(prof::g_profEnabled))
+      m_rs[rstats::ShadowReordered]++;
+  }
+
+  void MtlContextImpl::abortDrawingVisit(ShadowFallbackReason reason) {
+    if (!m_visitDrawing)
+      return;
+    noteReorderFallback(reason);
+    MtlRenderTargets visitTargets = m_pass.targets;
+    uint32_t visitFeedback = m_passFeedbackLoop;
+    // The draws recorded in the visit so far touched only the freshly renamed backing and
+    // sampled no scene attachment, so encoding [visit so far] then [scene] is identical to
+    // D3D9 order in memory. Subsequent work runs in normal D3D9 order after the closed scene.
+    finishDrawingVisitPass();
+    restoreSavedScene();
+    prof::bump(prof::CntPassCloseRt);
+    closePass();
+    m_pass = PendingPass();
+    m_pass.targets = std::move(visitTargets);
+    m_pass.pending = true;
+    m_passFeedbackLoop = visitFeedback;
+    m_dirty = DirtyEverything;
   }
 
   // A clear of one of a pending pass's targets folds into its load action: the first colour
@@ -950,6 +1423,8 @@ namespace dxvk::backend {
       clear = MtlAspectMask(clear & ~MtlAspectColor);
       if (!clear) return;
     }
+    if (unlikely(m_visitDrawing))
+      abortDrawingVisit(ShadowFallbackReason::Transfer);
     // A clear of a visit's targets folds into the visit, as into any pending pass; a clear of
     // anything else realizes it first.
     if (unlikely(m_visitPending)) {
@@ -1029,7 +1504,7 @@ namespace dxvk::backend {
      * clear's would count), not for an image shaders can sample (an INTZ texture: a draw that
      * samples it in this pass reads memory, which holds the clear only once the pass ends), and
      * not in a pass with a feedback loop. Anything else takes the pass of its own. */
-    if (!m_pass.active || m_visitPending || deferredPassesEnabled() || !m_activeOcclusion.empty() || m_passFeedbackLoop != 0u
+    if (!m_pass.active || m_visitPending || m_visitDrawing || deferredPassesEnabled() || !m_activeOcclusion.empty() || m_passFeedbackLoop != 0u
      || m_pass.targets.depthStencil == nullptr || !sameAttachment(m_pass.targets.depthStencil, view)
      || m_pass.targets.depthStencil->key.format != view->key.format
      || (view->image->info().usage & MtlTextureUsageShaderRead) != 0u)
@@ -1165,6 +1640,7 @@ namespace dxvk::backend {
       m_pass.dsUsed       = false;
       m_pass.discardDs    = false;
       m_pass.discardMask  = 0u;
+      m_pass.hasReorderedVisits = false;
       m_pass.epoch        = ++m_attEpoch;
       if (unlikely(prof::g_profEnabled)) {
         m_pass.openSerial = m_currentSerial;
@@ -1358,7 +1834,7 @@ namespace dxvk::backend {
       if (encoded) {
         m_prefixWork = true;
         flushCmdChunk();
-        if (unlikely(prof::g_profEnabled))
+        if (unlikely(prof::g_profEnabled) && !m_visitDrawing)
           splitNoteClosed();
         if (m_narrowBarrier) {
           emitProducerBarrier(m_pass.encoder, uint64_t(WMTStageFragment),
@@ -1383,6 +1859,7 @@ namespace dxvk::backend {
       for (auto& r : m_pass.resolveTo) r = nullptr;
       m_pass.discardDs = false;
       m_pass.discardMask = 0u;
+      m_pass.hasReorderedVisits = false;
       if (unlikely(m_visitPending)) {
         // The visit doesn't end on this pass's targets: it is the pending pass it would have been.
         m_visitPending = false;
@@ -1394,7 +1871,7 @@ namespace dxvk::backend {
           m_splitClears += m_visitClears;
         m_visitClears = 0u;
       }
-      if (unlikely(m_completePending))
+      if (unlikely(m_completePending) && !m_visitDrawing)
         completeCarry();
       return;
     }
@@ -1595,41 +2072,57 @@ namespace dxvk::backend {
   }
 
 
-  bool MtlContextImpl::carryOpenPass() {
+  bool MtlContextImpl::carryOpenPass(bool isRtFlush) {
     /* G1, docs/g1-early-commit.md: a deferrable flush in the middle of a pass commits what is
      * recorded before the pass and leaves the pass open under the same serial, instead of
      * ending it (a store now and a load of every attachment when it resumes). The flush
      * itself completes when the pass closes (closePass -> completeCarry). */
-    if (!m_earlyCommit || !m_attOpt || deferredPassesEnabled() || m_visitPending
-     || !m_pass.active || m_pass.encoder || !m_cmdbuf)
+    if (!m_earlyCommit || !m_attOpt || deferredPassesEnabled() || !m_cmdbuf)
       return false;
 
-    uint64_t bytes = 0u;
-    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
-      if (m_pass.targets.color[i] != nullptr)
-        bytes += attBytes(m_pass.targets.color[i]->image.ptr(), i);
+    const bool reorderActive = m_reorderShadowVisits && !m_reorderFallback;
+    if (m_visitDrawing) {
+      if (!reorderActive || m_pass.encoder || m_savedScene.pass.encoder)
+        return false;
+    } else {
+      if (!m_pass.active || m_pass.encoder)
+        return false;
+      if (m_visitPending && !reorderActive)
+        return false;
     }
-    if (m_pass.targets.depthStencil != nullptr)
-      bytes += attBytes(m_pass.targets.depthStencil->image.ptr(), 4u);
-    if (bytes < m_earlyCommitMinBytes)
-      return false;
 
-    if (m_carries >= kMaxCarriesPerSerial) {
+    const PendingPass& scene = m_visitDrawing ? m_savedScene.pass : m_pass;
+    const bool rtCarry = isRtFlush && reorderActive;
+    if (!rtCarry) {
+      uint64_t bytes = 0u;
+      for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
+        if (scene.targets.color[i] != nullptr)
+          bytes += attBytes(scene.targets.color[i]->image.ptr(), i);
+      }
+      if (scene.targets.depthStencil != nullptr)
+        bytes += attBytes(scene.targets.depthStencil->image.ptr(), 4u);
+      if (bytes < m_earlyCommitMinBytes)
+        return false;
+    }
+
+    const uint32_t maxCarries = reorderActive ? kMaxCarriesPerSerialReorder : kMaxCarriesPerSerial;
+    if (m_carries >= maxCarries) {
       if (unlikely(prof::g_profEnabled))
         m_rs[rstats::CarryCapped]++;
       return false;
     }
 
-    /* Backlog gate: only while the GPU is still on an earlier frame. Then the pass's draws
-     * would queue behind that work anyway; once it has caught up, holding them back would
-     * leave it idle (what made perf/pass-splits slower), so the flush goes ahead as before.
-     * Re-checked at every carry. */
-    SubmissionTracker& st = m_device->submissions();
-    if (!m_earlyCommitAlways && (st.completedSerialCached() >= m_frameLastSerial
-                              || st.completedSerial() >= m_frameLastSerial)) {
-      if (unlikely(prof::g_profEnabled))
-        m_rs[rstats::CarryRefused]++;
-      return false;
+    /* Backlog gate: only while the GPU is still on an earlier frame. Under reorderShadowVisits,
+     * a render-target flush commits the already-encoded shadow pass prefix immediately and ends
+     * the scene pass on the very next bindRenderTargets if it was a non-visit switch. */
+    if (!rtCarry) {
+      SubmissionTracker& st = m_device->submissions();
+      if (!m_earlyCommitAlways && (st.completedSerialCached() >= m_frameLastSerial
+                                || st.completedSerial() >= m_frameLastSerial)) {
+        if (unlikely(prof::g_profEnabled))
+          m_rs[rstats::CarryRefused]++;
+        return false;
+      }
     }
 
     if (m_prefixWork || m_initCmdbuf)
@@ -1848,7 +2341,8 @@ namespace dxvk::backend {
           if (m_pass.att[s].used && m_pass.att[s].d.load == attopt::Load::Load)
             loadBytes += attBytes(imgs[s < kAttDepth ? s : 4u], s);
         }
-        splitCheck(loadBytes);
+        if (!m_visitDrawing)
+          splitCheck(loadBytes);
       }
     }
 
@@ -1888,6 +2382,10 @@ namespace dxvk::backend {
     if (skip)
       return false;
 
+    for (uint32_t i = 0u; i < 5u; i++) {
+      if (imgs[i] != nullptr)
+        noteTextureBackingUsed(const_cast<MtlTexture*>(imgs[i]));
+    }
     m_pass.encoder = newRenderEncoder(m_cmdbuf.handle(), &info);
     for (const auto& r : m_pass.resolveTo) {
       if (r != nullptr)
@@ -2017,7 +2515,11 @@ namespace dxvk::backend {
     // unchanged and stays Lazy (memory never holds it).
     // An image a kept visit cleared inside the open pass: the restore must come after the pass's
     // draws so far, which read what memory held before that clear.
+    if (unlikely(m_visitDrawing))
+      abortDrawingVisit(ShadowFallbackReason::Restore);
     if (m_pass.encoder || (m_pass.active && m_pass.epoch != 0u && t->attVisitEpoch == m_pass.epoch)) {
+      if (m_pass.active && m_pass.hasReorderedVisits)
+        noteReorderFallback(ShadowFallbackReason::Restore);
       prof::bump(prof::CntPassCloseBlit);
       closePass();
     }
@@ -2026,6 +2528,7 @@ namespace dxvk::backend {
     ensureCommandBuffer();
     m_prefixWork = true;
     t->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(t);
 
     const MtlFormatInfo* fi = lookupFormatInfo(t->format);
     const bool hasDepth   = (fi->flags & MtlFormatFlagDepth) != 0u;
@@ -2124,6 +2627,11 @@ namespace dxvk::backend {
 
 
   void MtlContextImpl::keepDepthStencil(const Rc<MtlTexture>& image) {
+    if (unlikely(m_visitDrawing)) {
+      const Rc<MtlTextureView>& sdsv = m_savedScene.pass.targets.depthStencil;
+      if (m_savedScene.pass.active && sdsv != nullptr && image != nullptr && sdsv->image.ptr() == image.ptr())
+        m_savedScene.pass.discardDs = false;
+    }
     const Rc<MtlTextureView>& dsv = m_pass.targets.depthStencil;
     if (m_pass.active && dsv != nullptr && image != nullptr && dsv->image.ptr() == image.ptr())
       m_pass.discardDs = false;
@@ -2483,10 +2991,25 @@ namespace dxvk::backend {
   }
 
   bool MtlContextImpl::prepareDraw() {
-    realizeVisit();   // a draw on a visit's targets: it is a pass of its own
-    if (!m_pass.pending && !m_pass.active)
+    if (unlikely(m_viewport.scissorEmpty)) {
+      if (!m_visitPending || !m_reorderShadowVisits)
+        realizeVisit();
       return false;
-    if (unlikely(m_viewport.scissorEmpty))
+    }
+    if (unlikely(m_visitDrawing)) {
+      const MtlTexture* dsImg = m_pass.targets.depthStencil != nullptr
+        ? m_pass.targets.depthStencil->image.ptr() : nullptr;
+      if (drawWritesAnyColor(m_pass))
+        abortDrawingVisit(ShadowFallbackReason::VisitColor);
+      else if (drawSamplesTarget(m_savedScene.pass, dsImg))
+        abortDrawingVisit(ShadowFallbackReason::VisitSamples);
+      else if (!deferredPassesEnabled() && m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes)
+        abortDrawingVisit(ShadowFallbackReason::EarlyEnc);
+    } else if (unlikely(m_visitPending)) {
+      if (!tryBeginDrawingVisit())
+        realizeVisit();
+    }
+    if (!m_pass.pending && !m_pass.active)
       return false;
     prof::Scope profScope(prof::PrepareDraw);
     if (unlikely(!m_pass.active))
@@ -2496,8 +3019,11 @@ namespace dxvk::backend {
     const uint32_t dirtyIn = m_dirty;
 
     if (!deferredPassesEnabled()
-     && m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes)
+     && m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes) {
+      if (unlikely(m_pass.hasReorderedVisits))
+        noteReorderFallback(ShadowFallbackReason::EarlyEnc);
       flushCmdChunk();
+    }
 
     if ((m_dirty & DirtyPso) && !resolvePso())
       return false;
@@ -2588,8 +3114,13 @@ namespace dxvk::backend {
   }
 
   void MtlContextImpl::prepareDirectEncode(uint32_t passCloseCounter) {
-    realizeVisit();   // then a visit's clears are flushed below, as a pending pass's are
+    if (unlikely(m_visitDrawing))
+      abortDrawingVisit(ShadowFallbackReason::Transfer);
+    else
+      realizeVisit();   // then a visit's clears are flushed below, as a pending pass's are
     if (m_pass.active) {
+      if (unlikely(m_pass.hasReorderedVisits))
+        noteReorderFallback(ShadowFallbackReason::Transfer);
       prof::bump(prof::Counter(passCloseCounter));
       closePass();
     }

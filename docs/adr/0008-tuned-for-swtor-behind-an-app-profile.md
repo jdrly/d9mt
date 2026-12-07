@@ -107,4 +107,7 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`;
 - `constUploadAlign16` (C10): shader constant and spec data uploads are packed at 16 bytes in their
   rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`); its override
-  `D9MT_CONST_UPLOAD_ALIGN16`.
+  `D9MT_CONST_UPLOAD_ALIGN16`;
+- `reorderShadowVisits` (C11, [ADR-0009](0009-reorder-shadow-visits-with-lazy-renaming.md)): drawing
+  shadow visits are reordered ahead of the open scene pass with lazy shadow-map backing renaming at
+  first draw; its override `D9MT_REORDER_SHADOW_VISITS` (backing pool cap `D9MT_SHADOW_POOL_SIZE`).

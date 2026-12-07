@@ -245,8 +245,54 @@ namespace dxvk::backend {
       uint8_t  writtenMask = 0u;   // aspects (AttSlot index bits) a draw may have written
       bool     discardDs = false;  // the depth-stencil is discarded right after the pass
       uint8_t  discardMask = 0u;   // aspects (AttSlot index bits) a full clear overwrites right after the pass
+      bool     hasReorderedVisits = false; // at least one drawing shadow visit was reordered ahead of this pass
       // D9MT_PROFILE: m_currentSerial / m_splitXfers / m_splitClears when the pass started (splitCheck)
       uint64_t openSerial = 0u, openXfers = 0u, openClears = 0u;
+    };
+
+    // Per-reason fallback counters when reorderShadowVisits falls back to D3D9 order for the
+    // rest of the current frame (Option A).
+    enum class ShadowFallbackReason : uint8_t {
+      Pool,
+      NotFresh,
+      TargetSampled,
+      VisitSamples,
+      VisitColor,
+      Query,
+      Transfer,
+      Restore,
+      EarlyEnc,
+      Other,
+    };
+
+    struct PsoPatch {
+      wmtcmd_mtl4_setpso*       cmd;
+      Rc<RenderPsoCache::Entry> pso;
+    };
+
+    // Parked open scene pass and its Metal encoder recording state while a drawing shadow visit
+    // records into its own command chunk and argument table pair (reorderShadowVisits).
+    struct SavedSceneState {
+      PendingPass               pass;
+      uint32_t                  feedbackLoop = 0u;
+      CmdChunk                  cmdChunk;
+      std::vector<PsoPatch>     psoPatches;
+      uint32_t                  argTableIndex = 0u;
+      bool                      argTablesBound = false;
+      Rc<RenderPsoCache::Entry> lastEncodedPso;
+      bool                      dynValid = false;
+      MtlViewport               lastViewport = {};
+      MtlRect                   lastScissor = {};
+      obj_handle_t              lastDsso = 0u;
+      uint32_t                  lastStencilRef = 0u;
+      MtlColor4                 lastBlendColor = {};
+      uint64_t                  lastCullMode = 0u;
+      uint64_t                  lastWinding = 0u;
+      MtlDepthBias              lastDepthBias = {};
+      bool                      lastDepthClamp = false;
+      bool                      lastFillLines = false;
+      uint8_t                   attWriteMask = 0u;
+      std::array<uint8_t, 2>    ffTex3DSlots = { };
     };
 
     struct FrameEntry {
@@ -296,8 +342,10 @@ namespace dxvk::backend {
     // m_pass first, and closePass turns the visit into the pending pass it would have been.
     PendingPass        m_visit;
     bool               m_visitPending  = false;
+    bool               m_visitDrawing  = false;  // a drawing shadow visit is active; open scene is parked in m_savedScene
     uint32_t           m_visitFeedback = 0u;
     uint32_t           m_passFeedbackLoop = 0u;
+    SavedSceneState    m_savedScene;
 
     CmdChunk           m_cmdChunk;
 
@@ -488,8 +536,12 @@ namespace dxvk::backend {
     // D9MT_DEFERRED (deferred passes decide their own load/store actions).
     bool         m_attOpt = false;
     bool         m_inpassClear = false;   // the app profile's inpassClear, without D9MT_DEFERRED
-    bool         m_keepPassOverVisit = false;
-    bool         m_dropUnusedDs = false;       // the app profile's dropUnusedDepthAttachment, with the attachment optimization   // the app profile's keepPassOverClearVisit, with the attachment optimization
+    bool         m_keepPassOverVisit = false;  // keepPassOverClearVisit (or reorderShadowVisits), with m_attOpt
+    bool         m_reorderShadowVisits = false; // app profile's reorderShadowVisits (C11), with m_attOpt
+    bool         m_reorderFallback = false;     // Option A: fell back to D3D9 order for the rest of this frame
+    bool         m_shadowPoolWarned = false;    // logged once on shadow-map backing pool exhaustion
+    uint32_t     m_shadowPoolSize = 12u;        // D9MT_SHADOW_POOL_SIZE (default 12)
+    bool         m_dropUnusedDs = false;       // the app profile's dropUnusedDepthAttachment, with the attachment optimization
     bool         m_clearDiscard = false;  // a clear that ends a pass discards what it clears (D9MT_CLEAR_DISCARD=0: off)
     uint64_t     m_attEpoch = 0u;
     uint8_t      m_attWriteMask = 0u;   // aspects the current blend/depth-stencil state writes
@@ -503,6 +555,17 @@ namespace dxvk::backend {
     bool         resolveVisit();
     // A pending visit becomes the pending pass it would have been: the open pass ends first.
     void         realizeVisit();
+    void         noteReorderFallback(ShadowFallbackReason reason);
+    bool         drawWritesAnyColor(const PendingPass& p) const;
+    bool         drawSamplesTarget(const PendingPass& scene, const MtlTexture* extraForbidden) const;
+    bool         renameShadowTexture(MtlTextureImpl* img);
+    bool         tryBeginDrawingVisit();
+    void         finishDrawingVisitPass();
+    void         restoreSavedScene();
+    void         finishDrawingVisit();
+    void         abortDrawingVisit(ShadowFallbackReason reason);
+    void         noteTextureBackingSampled(MtlTexture* img);
+    void         noteTextureBackingUsed(MtlTexture* img);
     static bool  foldClear(PendingPass& p, const Rc<MtlTextureView>& view, MtlAspectMask clear,
                            const MtlClearValue& value);
     uint32_t     m_visitClears = 0u;   // D9MT_PROFILE: the clears folded into the visit (m_splitClears once it is realized)
@@ -561,10 +624,6 @@ namespace dxvk::backend {
     // NOPs; returns the number of draws dropped.
     static uint32_t dropPsoBind(wmtcmd_mtl4_setpso* cmd);
 
-    struct PsoPatch {
-      wmtcmd_mtl4_setpso*       cmd;
-      Rc<RenderPsoCache::Entry> pso;
-    };
     std::vector<PsoPatch> m_psoPatches;
 
     struct PsoSnapshot {
@@ -635,9 +694,10 @@ namespace dxvk::backend {
     bool commitRecorded();
     void abandonRecording();
     void commitPrefix();
-    bool carryOpenPass();
+    bool carryOpenPass(bool isRtFlush = false);
     void completeCarry();
     static constexpr uint32_t kMaxCarriesPerSerial = 2u;
+    static constexpr uint32_t kMaxCarriesPerSerialReorder = 64u;
     bool     m_earlyCommit         = false;       // D9MT_EARLY_COMMIT (default on with attOpt)
     bool     m_earlyCommitAlways   = false;       // =always: no backlog gate (tests)
     uint64_t m_earlyCommitMinBytes = 8ull << 20;  // D9MT_EARLY_COMMIT_MIN_MIB

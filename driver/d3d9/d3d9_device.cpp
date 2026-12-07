@@ -1795,7 +1795,8 @@ namespace dxvk {
 
     ConsiderFlush(RenderTargetIndex == 0
       ? GpuFlushType::ImplicitStrongHint
-      : GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::RenderTarget);
+      : GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::RenderTarget,
+      RenderTargetIndex == 0 && m_d3d9Options.reorderShadowVisits);
 
     m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
 
@@ -6338,11 +6339,12 @@ namespace dxvk {
       cSubmissionStatus = Synchronize9On12 ? &m_submitStatus : nullptr,
       cStagingBufferFence = m_stagingBufferFence,
       cStagingBufferAllocated = m_stagingMemorySignaled,
-      cDeferrable = Deferrable && !Synchronize9On12
+      cDeferrable = Deferrable && !Synchronize9On12,
+      cReason = (Origin == stats::FlushOrigin::RenderTarget && Deferrable && !Synchronize9On12) ? "rt" : nullptr
     ] (MtlContext* ctx) {
       ctx->signal(cSubmissionFence, cSubmissionId);
       ctx->signal(cStagingBufferFence, cStagingBufferAllocated);
-      ctx->flushCommandList(nullptr, cSubmissionStatus, cDeferrable);
+      ctx->flushCommandList(cReason, cSubmissionStatus, cDeferrable);
     });
 
     FlushCsChunk();
