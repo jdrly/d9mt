@@ -107,4 +107,26 @@ else
     [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
   done
 fi
+# shadow_pool_test: shadow backing pool concurrent growth and view retirement (ADR-0009)
+n=shadow_pool_test
+if ! grep -q 'renameShadowTexture' "$SRC/driver/backend/mtl_context_record.cpp"; then
+  echo "$n: skipped ($SRC has no renameShadowTexture)"
+elif ! python3 -I "$V2/test/native/shadow_pool_extract.py" \
+    "$SRC/driver/backend/mtl_device_impl.cpp" \
+    "$SRC/driver/backend/mtl_context_record.cpp" \
+    "$OUT/$n.src" > "$OUT/$n.extract.log" 2>&1; then
+  echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
+else
+  for v in plain asan tsan; do
+    f=(); nn=$n
+    [ "$v" = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
+    [ "$v" = tsan ] && { f=(-fsanitize=thread); nn=${n}_tsan; }
+    if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/shadow_pool_test.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
+      echo "$nn: FAIL (build, $OUT/$nn.build.log)"; fails=$((fails + 1)); continue
+    fi
+    if TSAN_OPTIONS=halt_on_error=1 "$OUT/$nn" > "$OUT/$nn.log" 2>&1; then echo "$nn: ok"
+    else echo "$nn: FAIL ($OUT/$nn.log: $(grep -c '^FAIL' "$OUT/$nn.log") failed checks)"; fails=$((fails + 1)); fi
+    [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
+  done
+fi
 [ "$fails" -eq 0 ]

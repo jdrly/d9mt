@@ -661,7 +661,8 @@ namespace dxvk::backend {
   }
 
   void MtlContextImpl::flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable) {
-    const bool isRtFlush = reason != nullptr && std::strcmp(reason, "rt") == 0;
+    const bool isRtFlush = unlikely(m_reorderShadowVisits)
+      && reason != nullptr && reason[0] == 'r' && reason[1] == 't' && reason[2] == '\0';
     if (deferrable && carryOpenPass(isRtFlush)) {
       if (status) {
         status->submissionId = m_currentSerial;
@@ -1033,9 +1034,7 @@ namespace dxvk::backend {
     return false;
   }
 
-  void MtlContextImpl::noteTextureBackingSampled(MtlTexture* img) {
-    if (img == nullptr)
-      return;
+  void MtlContextImpl::noteTextureBackingSampledSlow(MtlTexture* img) {
     auto* t = static_cast<MtlTextureImpl*>(img);
     if (likely(!t->renameable))
       return;
@@ -1045,9 +1044,7 @@ namespace dxvk::backend {
       t->sampledInPassEpoch = m_pass.epoch;
   }
 
-  void MtlContextImpl::noteTextureBackingUsed(MtlTexture* img) {
-    if (img == nullptr)
-      return;
+  void MtlContextImpl::noteTextureBackingUsedSlow(MtlTexture* img) {
     auto* t = static_cast<MtlTextureImpl*>(img);
     if (likely(!t->renameable))
       return;
@@ -1060,67 +1057,83 @@ namespace dxvk::backend {
 
     ensureCommandBuffer();
 
-    // Lazily initialize the backing pool on first rename: backing 0 is the texture's original
-    // Metal texture and its existing live views.
-    if (img->shadowPool == nullptr) {
-      std::lock_guard<std::mutex> lock(img->viewMutex);
-      auto pool = std::make_unique<ShadowBackingPool>();
-      ShadowBacking b0;
-      b0.owned         = WmtTexture::retain(img->owned.handle());
-      b0.gpuResourceId = img->gpuResourceId;
-      b0.lastUseSerial = std::max(img->trackingSerial(), m_currentSerial);
-      for (MtlTextureViewImpl* v : img->liveViews) {
-        b0.views.push_back({
-          v->key,
-          WmtTexture::retain(v->owned.handle()),
-          v->gpuResourceId,
-          v->kind
-        });
-      }
-      pool->backings.push_back(std::move(b0));
-      pool->activeIdx = 0u;
-      img->shadowPool = std::move(pool);
-    }
-
-    ShadowBackingPool& pool = *img->shadowPool;
-    // The currently active backing is still referenced by earlier draws/passes of m_currentSerial.
-    ShadowBacking& cur = pool.backings[pool.activeIdx];
-    if (m_currentSerial > cur.lastUseSerial)
-      cur.lastUseSerial = m_currentSerial;
-
-    // Pick a retired backing from the pool (ADR-0001: lastUseSerial <= completedSerial across
-    // all users, including any carried scene pass whose command buffer commits later).
     uint32_t newIdx = ~0u;
-    for (int fresh = 0; fresh < 2 && newIdx == ~0u; fresh++) {
-      const uint64_t completed = fresh
-        ? m_device->submissions().completedSerial()
-        : m_device->submissions().completedSerialCached();
-      for (uint32_t i = 0u; i < uint32_t(pool.backings.size()); i++) {
-        if (i != pool.activeIdx && pool.backings[i].lastUseSerial <= completed) {
-          newIdx = i;
-          break;
+    std::vector<obj_handle_t> retiredViews;
+    {
+      std::unique_lock<std::mutex> lock(img->viewMutex);
+
+      // Lazily initialize the backing pool on first rename: backing 0 is the texture's original
+      // Metal texture and its existing unique live views. Reserve up to m_shadowPoolSize so
+      // backings never reallocate while pooled, and mutate pool.backings only under viewMutex.
+      if (img->shadowPool == nullptr) {
+        auto pool = std::make_unique<ShadowBackingPool>();
+        pool->backings.reserve(m_shadowPoolSize);
+        ShadowBacking b0;
+        b0.owned         = WmtTexture::retain(img->owned.handle());
+        b0.gpuResourceId = img->gpuResourceId;
+        b0.lastUseSerial = std::max(img->trackingSerial(), m_currentSerial);
+        for (MtlTextureViewImpl* v : img->liveViews) {
+          bool cached = false;
+          for (const auto& cv : b0.views) {
+            if (cv.key == v->key) {
+              cached = true;
+              break;
+            }
+          }
+          if (!cached) {
+            b0.views.push_back({
+              v->key,
+              WmtTexture::retain(v->owned.handle()),
+              v->gpuResourceId,
+              v->kind
+            });
+          }
+        }
+        pool->backings.push_back(std::move(b0));
+        pool->activeIdx = 0u;
+        img->shadowPool = std::move(pool);
+      }
+
+      ShadowBackingPool& pool = *img->shadowPool;
+      // The currently active backing is still referenced by earlier draws/passes of m_currentSerial.
+      ShadowBacking& cur = pool.backings[pool.activeIdx];
+      if (m_currentSerial > cur.lastUseSerial)
+        cur.lastUseSerial = m_currentSerial;
+
+      // Pick a retired backing from the pool (ADR-0001: lastUseSerial <= completedSerial across
+      // all users, including any carried scene pass whose command buffer commits later).
+      for (int fresh = 0; fresh < 2 && newIdx == ~0u; fresh++) {
+        const uint64_t completed = fresh
+          ? m_device->submissions().completedSerial()
+          : m_device->submissions().completedSerialCached();
+        for (uint32_t i = 0u; i < uint32_t(pool.backings.size()); i++) {
+          if (i != pool.activeIdx && pool.backings[i].lastUseSerial <= completed) {
+            newIdx = i;
+            break;
+          }
         }
       }
-    }
 
-    // Grow the pool on demand up to m_shadowPoolSize.
-    if (newIdx == ~0u) {
-      if (pool.backings.size() >= m_shadowPoolSize)
-        return false;
-      uint64_t newGpuResId = 0u;
-      WmtTexture newTex = m_device->createRawTexture(img->info, img->bytes, &newGpuResId);
-      if (!newTex)
-        return false;
-      ShadowBacking nb;
-      nb.owned         = std::move(newTex);
-      nb.gpuResourceId = newGpuResId;
-      nb.lastUseSerial = 0u;
-      newIdx = uint32_t(pool.backings.size());
-      pool.backings.push_back(std::move(nb));
-    }
+      // Grow the pool on demand up to m_shadowPoolSize. Allocate the Metal texture outside
+      // viewMutex (createRawTexture touches residency/memory accounting), then re-acquire
+      // viewMutex before appending to pool.backings.
+      if (newIdx == ~0u) {
+        if (pool.backings.size() >= m_shadowPoolSize)
+          return false;
+        lock.unlock();
+        uint64_t newGpuResId = 0u;
+        WmtTexture newTex = m_device->createRawTexture(img->info, img->bytes, &newGpuResId);
+        if (!newTex)
+          return false;
+        ShadowBacking nb;
+        nb.owned         = std::move(newTex);
+        nb.gpuResourceId = newGpuResId;
+        nb.lastUseSerial = 0u;
+        lock.lock();
+        newIdx = uint32_t(pool.backings.size());
+        pool.backings.push_back(std::move(nb));
+      }
 
-    {
-      std::lock_guard<std::mutex> lock(img->viewMutex);
       ShadowBacking& nb = pool.backings[newIdx];
       nb.lastUseSerial = m_currentSerial;
       pool.activeIdx = newIdx;
@@ -1130,6 +1143,7 @@ namespace dxvk::backend {
       img->texture.generation++;
       img->gpuResourceId = nb.gpuResourceId;
 
+      retiredViews.reserve(img->liveViews.size());
       for (MtlTextureViewImpl* v : img->liveViews) {
         ShadowBacking::CachedView* found = nullptr;
         for (auto& cv : nb.views) {
@@ -1148,10 +1162,26 @@ namespace dxvk::backend {
           nb.views.push_back({ v->key, std::move(viewOwned), viewResId, viewKind });
           found = &nb.views.back();
         }
+        // Detach the replaced handle and retire it after m_currentSerial instead of releasing
+        // immediately: a view created before the pool existed (or sharing a key with an earlier
+        // cached view) may hold the sole reference to a handle still in flight (ADR-0001).
+        if (v->owned)
+          retiredViews.push_back(v->owned.detach());
         v->owned = WmtTexture::retain(found->owned.handle());
         v->view.tex = MtlObjectHandle(found->owned.handle());
         v->gpuResourceId = found->gpuResourceId;
         v->kind = found->kind;
+      }
+    }
+
+    if (!retiredViews.empty()) {
+      const uint64_t retireSerial = m_currentSerial;
+      SubmissionTracker& st = m_device->submissions();
+      for (obj_handle_t vh : retiredViews) {
+        st.retireAfter(retireSerial, [vh] () {
+          lifetime::checkRelease(vh, "shadow view");
+          NSObject_release(vh);
+        });
       }
     }
 
@@ -2992,6 +3022,8 @@ namespace dxvk::backend {
 
   bool MtlContextImpl::prepareDraw() {
     if (unlikely(m_viewport.scissorEmpty)) {
+      if (m_visitDrawing)
+        return false;
       if (!m_visitPending || !m_reorderShadowVisits)
         realizeVisit();
       return false;

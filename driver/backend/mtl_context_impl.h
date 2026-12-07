@@ -564,8 +564,16 @@ namespace dxvk::backend {
     void         restoreSavedScene();
     void         finishDrawingVisit();
     void         abortDrawingVisit(ShadowFallbackReason reason);
-    void         noteTextureBackingSampled(MtlTexture* img);
-    void         noteTextureBackingUsed(MtlTexture* img);
+    void         noteTextureBackingSampledSlow(MtlTexture* img);
+    void         noteTextureBackingUsedSlow(MtlTexture* img);
+    inline void  noteTextureBackingSampled(MtlTexture* img) {
+      if (unlikely(m_reorderShadowVisits) && img != nullptr)
+        noteTextureBackingSampledSlow(img);
+    }
+    inline void  noteTextureBackingUsed(MtlTexture* img) {
+      if (unlikely(m_reorderShadowVisits) && img != nullptr)
+        noteTextureBackingUsedSlow(img);
+    }
     static bool  foldClear(PendingPass& p, const Rc<MtlTextureView>& view, MtlAspectMask clear,
                            const MtlClearValue& value);
     uint32_t     m_visitClears = 0u;   // D9MT_PROFILE: the clears folded into the visit (m_splitClears once it is realized)

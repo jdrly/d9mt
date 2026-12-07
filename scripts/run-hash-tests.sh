@@ -21,6 +21,8 @@
 #           line, which needs a tree from d4391fb (#141) on) |
 #           appswtor (D9MT_APP_PROFILE=swtor: with a tree that has the app profile, every program's
 #           log must have "d9mt: app profile swtor (D9MT_APP_PROFILE"; an older tree ignores it)
+#           reorder (D9MT_APP_PROFILE=swtor D9MT_REORDER_SHADOW_VISITS=1: exercises the opt-in C11
+#           shadow-visit reordering path on trees that have reorderShadowVisits)
 #           unlimited (D9MT_MEMORY_PROFILE=unlimited D9MT_WRITEONLY_DIRECT=0: the memory profile a
 #           Mac with 64 GB or more gets, so a smaller Mac runs its paths, the staging path of static
 #           buffers among them, whatever D9MT_WRITEONLY_DIRECT the caller has; every program's log
@@ -121,6 +123,7 @@ case "$VARIANT" in
   early) VARIANT_ENV=(D9MT_EARLY_COMMIT=always) ;;
   profile) VARIANT_ENV=(D9MT_PROFILE=1) ;;
   appswtor) VARIANT_ENV=(D9MT_APP_PROFILE=swtor) ;;
+  reorder) VARIANT_ENV=(D9MT_APP_PROFILE=swtor D9MT_REORDER_SHADOW_VISITS=1) ;;
   # both lock-path variants clear an inherited dxvk.conf setting (d3d9.allowDirectBufferMapping,
   # d3d9.forceDrawTimeBufferUpload) that would change the path behind the memory profile's back
   unlimited) VARIANT_ENV=(D9MT_MEMORY_PROFILE=unlimited D9MT_WRITEONLY_DIRECT=0 DXVK_CONFIG= DXVK_CONFIG_FILE=) ;;
@@ -250,7 +253,7 @@ if [ "$BUILD_ONLY" = 1 ]; then
 fi
 
 : > "$WORK/hashes.txt"
-noproof="" noprofile="" noapp="" nomem="" notclean="" reruns="" rerundiffers=""
+noproof="" noprofile="" noapp="" noreorder="" nomem="" notclean="" reruns="" rerundiffers=""
 # run_program <name>: one run of it; sets rc, hashes and fails
 run_program() {
   local t=$1
@@ -282,9 +285,12 @@ for t in "${TESTS[@]}"; do
   grep -q 'D9MT: compile workers' "$WORK/logs/$t.err" "$WORK/logs/$t.out" 2>/dev/null || noproof+="$t "
   [ "$VARIANT" != profile ] || grep -q 'D9MT: profiler clock:' "$WORK/logs/$t.err" "$WORK/logs/$t.out" 2>/dev/null \
     || noprofile+="$t "
-  { { [ "$VARIANT" != appswtor ] && [ "$VARIANT" != swtor-unlimited ]; } || [ ! -f "$SRC/driver/mtl/mtl_app_profile.h" ]; } \
+  { { [ "$VARIANT" != appswtor ] && [ "$VARIANT" != reorder ] && [ "$VARIANT" != swtor-unlimited ]; } || [ ! -f "$SRC/driver/mtl/mtl_app_profile.h" ]; } \
     || grep -q 'd9mt: app profile swtor (D9MT_APP_PROFILE' "$WORK/logs/$t.err" "$WORK/logs/$t.out" 2>/dev/null \
     || noapp+="$t "
+  { [ "$VARIANT" != reorder ] || ! grep -q 'reorderShadowVisits' "$SRC/driver/mtl/mtl_app_profile.h" 2>/dev/null; } \
+    || grep -q 'reorderShadowVisits on (D9MT_REORDER_SHADOW_VISITS)' "$WORK/logs/$t.err" "$WORK/logs/$t.out" 2>/dev/null \
+    || noreorder+="$t "
   [ "$VARIANT" != unlimited ] || grep -q 'D9MT: memory profile unlimited:.*, writeOnlyDirect off' "$WORK/logs/$t.err" "$WORK/logs/$t.out" 2>/dev/null \
     || nomem+="$t "
   [ "$VARIANT" != swtor-unlimited ] || grep -q "D9MT: memory profile unlimited:.*, $swtor_unl_path" "$WORK/logs/$t.err" "$WORK/logs/$t.out" 2>/dev/null \
@@ -334,6 +340,10 @@ if [ -n "$noprofile" ]; then
 fi
 if [ -n "$noapp" ]; then
   echo "[hash] INVALID: variant $VARIANT, but no 'd9mt: app profile swtor (D9MT_APP_PROFILE' line for: $noapp(the override didn't reach d9mt, so these runs aren't the swtor app profile)" >&2
+  exit 1
+fi
+if [ -n "$noreorder" ]; then
+  echo "[hash] INVALID: variant reorder, but no 'reorderShadowVisits on (D9MT_REORDER_SHADOW_VISITS)' line for: $noreorder(the override didn't reach d9mt)" >&2
   exit 1
 fi
 if [ -n "$nomem" ]; then

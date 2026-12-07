@@ -563,7 +563,8 @@ namespace dxvk::backend {
     texture->m_device = this;  // MtlTexture::createView (StretchRect, ColorFill)
     texture->bytes = bytes;
     const MtlFormatInfo* fi = lookupFormatInfo(info.format);
-    texture->renameable = info.type == MtlImageType::e2D
+    texture->renameable = m_appProfile.reorderShadowVisits
+                       && info.type == MtlImageType::e2D
                        && texture->m_info.mipLevels == 1u
                        && texture->m_info.numLayers == 1u
                        && texture->m_info.sampleCount == 1u
@@ -584,10 +585,33 @@ namespace dxvk::backend {
 
     uint64_t gpuResourceId = 0u;
     uint8_t  kind = 0xFEu;
-    WmtTexture owned = createRawTextureView(
-      impl->owned.handle(), impl->info, key, &gpuResourceId, &kind);
-    if (!owned)
-      return nullptr;
+    WmtTexture owned;
+    ShadowBacking* activeBacking = nullptr;
+    if (unlikely(impl->renameable) && impl->shadowPool != nullptr) {
+      activeBacking = &impl->shadowPool->backings[impl->shadowPool->activeIdx];
+      for (const auto& cv : activeBacking->views) {
+        if (cv.key == key) {
+          owned = WmtTexture::retain(cv.owned.handle());
+          gpuResourceId = cv.gpuResourceId;
+          kind = cv.kind;
+          break;
+        }
+      }
+    }
+    if (!owned) {
+      owned = createRawTextureView(
+        impl->owned.handle(), impl->info, key, &gpuResourceId, &kind);
+      if (!owned)
+        return nullptr;
+      if (activeBacking != nullptr) {
+        activeBacking->views.push_back({
+          key,
+          WmtTexture::retain(owned.handle()),
+          gpuResourceId,
+          kind
+        });
+      }
+    }
 
     Rc<MtlTextureViewImpl> view = new MtlTextureViewImpl();
     view->view.tex = MtlObjectHandle(owned.handle());
@@ -598,27 +622,8 @@ namespace dxvk::backend {
     view->kind = kind;
     view->residencyDevice = this;
 
-    if (unlikely(impl->renameable)) {
-      if (impl->shadowPool != nullptr) {
-        ShadowBacking& cur = impl->shadowPool->backings[impl->shadowPool->activeIdx];
-        bool cached = false;
-        for (const auto& cv : cur.views) {
-          if (cv.key == key) {
-            cached = true;
-            break;
-          }
-        }
-        if (!cached) {
-          cur.views.push_back({
-            key,
-            WmtTexture::retain(view->owned.handle()),
-            gpuResourceId,
-            kind
-          });
-        }
-      }
+    if (unlikely(impl->renameable))
       impl->liveViews.push_back(view.ptr());
-    }
     return view;
   }
 

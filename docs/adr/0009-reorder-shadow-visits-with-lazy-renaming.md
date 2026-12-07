@@ -25,7 +25,7 @@ In observed traces of these scenes:
 
 ## Decision
 
-Behind the `swtor` app profile field `reorderShadowVisits` (default **off** pending Apple9/Apple10 hardware evaluation and memory-profile pool sizing; override `D9MT_REORDER_SHADOW_VISITS=0|1`, `generic` always off; configurable backing pool size `D9MT_SHADOW_POOL_SIZE`, default 12), d9mt combines lazy shadow-map backing renaming, drawing shadow visit recording over an open scene pass, and a fail-closed per-frame guard.
+Behind the `swtor` app profile field `reorderShadowVisits` (default **off** on both `swtor` and `generic`, pending Apple9/Apple10 hardware evaluation and memory-profile pool sizing; `D9MT_REORDER_SHADOW_VISITS=0|1` overrides either profile for testing; configurable backing pool size `D9MT_SHADOW_POOL_SIZE`, default 12), d9mt combines lazy shadow-map backing renaming, drawing shadow visit recording over an open scene pass, and a fail-closed per-frame guard.
 
 ### 1. Lazy shadow-map backing renaming
 
@@ -64,7 +64,7 @@ On the first guard miss or pool exhaustion, d9mt ends the open scene pass (encod
 ## Consequences
 
 - **Attachment bandwidth saved:** eliminates up to ~1.1 GiB/frame of 4K scene attachment stores and reloads in multi-light indoor scenes. Outdoor scenes without drawing shadow visits allocate no pool backings and see no change.
-- **Memory footprint:** each pooled 2048x2048 Depth32Float_Stencil8 backing costs ~20 MiB of private GPU memory (~180–200 MiB peak for 9–10 lights, bounded by `D9MT_SHADOW_POOL_SIZE`). On 8 GB Macs this working-set increase must be measured against unified memory pressure and swap before enabling by default.
+- **Memory footprint:** each pooled 2048x2048 Depth32Float_Stencil8 backing costs ~20 MiB of private GPU memory, bounded by `D9MT_SHADOW_POOL_SIZE`. With 2–3 frames in flight on the GPU, a 9-light indoor 4K loop grew Metal allocations / process footprint by +225 / +384 MiB at `pool=12` (exhausting on alternating frames) and +436 / +624 MiB at `pool=24` (zero exhaustion). Because backings currently remain pooled on the persistent shadow-map texture until texture destruction, outdoor scenes visited after an indoor scene carry that allocation too. On 8 GB Macs this working-set increase must be weighed against unified memory pressure before enabling by default.
 - **GPU execution order:** shadow passes execute before the merged lit pass rather than interleaved with it. Visible D3D9 ordering is preserved because every shadow read binds the backing current when recorded and the guard forbids any mid-window observation of the open scene pass.
 - **Lighting-pass edge pixels:** moving render-pass boundaries in additive lighting passes can move single edge pixels on Apple TBDR hardware (same mechanism documented in #208); image comparisons evaluate lighting-pass edge deltas separately from exact non-lighting passes.
 - **Zero AIR codegen impact:** all changes live in `driver/`; the bridge and AIR codegen ID are unchanged (ADR-0006).

@@ -1,0 +1,623 @@
+// Native unit test of the shadow-map backing pool (ADR-0009): compiles the driver's real
+// MtlDeviceImpl::createImageView and MtlContextImpl::renameShadowTexture (extracted by
+// test/native/shadow_pool_extract.py) against a thread-safe mock Metal handle table and
+// mock SubmissionTracker, verifying:
+//   1. ADR-0001 view handle retirement on rename when multiple views share a key (both views
+//      created before the pool existed and views created after pool initialization): no handle
+//      is released while in flight, and every retired handle is checked and released once its
+//      serial retires.
+//   2. Thread safety (ThreadSanitizer + ASan/UBSan): an app thread concurrently creating and
+//      destroying views while the CS thread grows ShadowBackingPool and renames across backings.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#define unlikely(x) __builtin_expect(bool(x), 0)
+
+using obj_handle_t = uint64_t;
+
+static std::atomic<int> g_fail{0};
+
+// Thread-safe mock Objective-C / Metal texture handle reference count and lifetime tracker.
+namespace mock_mtl {
+
+  struct HandleState {
+    int      refs = 0;
+    uint64_t lastUseSerial = 0u;
+    bool     checked = false;
+  };
+
+  static std::mutex g_mu;
+  static std::unordered_map<obj_handle_t, HandleState> g_handles;
+  static std::atomic<obj_handle_t> g_nextHandle{0x1000u};
+  static std::atomic<uint64_t>     g_completed{0u};
+
+  obj_handle_t allocHandle() {
+    obj_handle_t h = g_nextHandle.fetch_add(1u, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_handles[h] = { 1, 0u, false };
+    return h;
+  }
+
+  void retain(obj_handle_t h) {
+    if (!h)
+      return;
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_handles.find(h);
+    if (it == g_handles.end() || it->second.refs <= 0) {
+      g_fail++;
+      std::printf("FAIL retain of dead handle %llu\n", (unsigned long long)h);
+      return;
+    }
+    it->second.refs++;
+  }
+
+  void stampUse(obj_handle_t h, uint64_t serial) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_handles.find(h);
+    if (it != g_handles.end() && serial > it->second.lastUseSerial)
+      it->second.lastUseSerial = serial;
+  }
+
+  void checkRelease(obj_handle_t h, const char* what) {
+    if (!h)
+      return;
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_handles.find(h);
+    if (it == g_handles.end())
+      return;
+    it->second.checked = true;
+    if (it->second.refs == 1) {
+      uint64_t done = g_completed.load(std::memory_order_acquire);
+      if (it->second.lastUseSerial > done) {
+        g_fail++;
+        std::printf("FAIL early checkRelease(%s) handle=%llu lastUse=%llu completed=%llu\n",
+          what, (unsigned long long)h, (unsigned long long)it->second.lastUseSerial,
+          (unsigned long long)done);
+      }
+    }
+  }
+
+  void release(obj_handle_t h, bool fromWmtDtor = false) {
+    if (!h)
+      return;
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_handles.find(h);
+    if (it == g_handles.end() || it->second.refs <= 0) {
+      g_fail++;
+      std::printf("FAIL double release of handle %llu\n", (unsigned long long)h);
+      return;
+    }
+    if (it->second.refs == 1) {
+      uint64_t done = g_completed.load(std::memory_order_acquire);
+      if (it->second.lastUseSerial > done) {
+        g_fail++;
+        std::printf("FAIL ADR-0001 premature release (%s) handle=%llu lastUse=%llu completed=%llu\n",
+          fromWmtDtor ? "WmtTexture dtor" : "NSObject_release",
+          (unsigned long long)h, (unsigned long long)it->second.lastUseSerial,
+          (unsigned long long)done);
+      }
+    }
+    it->second.refs--;
+  }
+
+  int refCount(obj_handle_t h) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_handles.find(h);
+    return it == g_handles.end() ? -1 : it->second.refs;
+  }
+
+  int liveHandleCount() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    int n = 0;
+    for (const auto& kv : g_handles)
+      if (kv.second.refs > 0)
+        n++;
+    return n;
+  }
+
+  void reset() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_handles.clear();
+    g_completed.store(0u, std::memory_order_release);
+  }
+
+}
+
+static inline void NSObject_release(obj_handle_t h) { mock_mtl::release(h, false); }
+
+namespace dxvk {
+
+  // Minimal intrusive Rc matching DXVK's Rc API used by createImageView/renameShadowTexture.
+  class RcObject {
+  public:
+    virtual ~RcObject() = default;
+    void incRef() { m_ref.fetch_add(1u, std::memory_order_relaxed); }
+    void decRef() {
+      if (m_ref.fetch_sub(1u, std::memory_order_acq_rel) == 1u)
+        delete this;
+    }
+  private:
+    std::atomic<uint32_t> m_ref{0u};
+  };
+
+  template <typename T>
+  class Rc {
+  public:
+    Rc() = default;
+    Rc(std::nullptr_t) : m_p(nullptr) { }
+    Rc(T* p) : m_p(p) { if (m_p) m_p->incRef(); }
+    Rc(const Rc& o) : m_p(o.m_p) { if (m_p) m_p->incRef(); }
+    Rc(Rc&& o) noexcept : m_p(std::exchange(o.m_p, nullptr)) { }
+    template <typename U>
+    Rc(const Rc<U>& o) : m_p(o.ptr()) { if (m_p) m_p->incRef(); }
+    template <typename U>
+    Rc(Rc<U>&& o) noexcept : m_p(o.release()) { }
+    ~Rc() { if (m_p) m_p->decRef(); }
+    Rc& operator = (const Rc& o) {
+      if (o.m_p) o.m_p->incRef();
+      if (m_p) m_p->decRef();
+      m_p = o.m_p;
+      return *this;
+    }
+    Rc& operator = (Rc&& o) noexcept {
+      if (this != &o) {
+        if (m_p) m_p->decRef();
+        m_p = std::exchange(o.m_p, nullptr);
+      }
+      return *this;
+    }
+    T* ptr() const { return m_p; }
+    T* operator -> () const { return m_p; }
+    T* release() { return std::exchange(m_p, nullptr); }
+    bool operator == (std::nullptr_t) const { return m_p == nullptr; }
+    bool operator != (std::nullptr_t) const { return m_p != nullptr; }
+  private:
+    T* m_p = nullptr;
+  };
+
+}
+
+namespace dxvk::backend {
+
+  namespace lifetime {
+    inline void checkRelease(obj_handle_t h, const char* what) {
+      mock_mtl::checkRelease(h, what);
+    }
+  }
+
+  class WmtTexture {
+  public:
+    WmtTexture() = default;
+    WmtTexture(WmtTexture&& o) noexcept : m_h(std::exchange(o.m_h, 0u)) { }
+    WmtTexture& operator = (WmtTexture&& o) noexcept {
+      if (this != &o) {
+        reset();
+        m_h = std::exchange(o.m_h, 0u);
+      }
+      return *this;
+    }
+    WmtTexture(const WmtTexture&) = delete;
+    WmtTexture& operator = (const WmtTexture&) = delete;
+    ~WmtTexture() { reset(); }
+
+    static WmtTexture adopt(obj_handle_t h) { WmtTexture r; r.m_h = h; return r; }
+    static WmtTexture retain(obj_handle_t h) {
+      mock_mtl::retain(h);
+      WmtTexture r;
+      r.m_h = h;
+      return r;
+    }
+    void reset() {
+      if (m_h) {
+        mock_mtl::release(m_h, true);
+        m_h = 0u;
+      }
+    }
+    obj_handle_t detach() { return std::exchange(m_h, 0u); }
+    obj_handle_t handle() const { return m_h; }
+    explicit operator bool () const { return m_h != 0u; }
+  private:
+    obj_handle_t m_h = 0u;
+  };
+
+  struct MtlObjectHandle {
+    obj_handle_t raw = 0u;
+    MtlObjectHandle() = default;
+    explicit MtlObjectHandle(obj_handle_t h) : raw(h) { }
+  };
+
+  struct MtlTextureHandle {
+    MtlObjectHandle tex;
+    uint32_t generation = 0u;
+  };
+
+  struct MtlTextureViewHandle {
+    MtlObjectHandle tex;
+  };
+
+  struct MtlImageCreateInfo {
+    uint32_t format = 260u;
+  };
+
+  struct MtlImageViewKey {
+    uint32_t format = 260u;
+    uint32_t usage  = 0u;
+    bool operator == (const MtlImageViewKey& o) const {
+      return format == o.format && usage == o.usage;
+    }
+  };
+
+  struct MtlSamplerKey { };
+  class MtlSamplerState : public RcObject { };
+
+  struct ShadowBacking {
+    struct CachedView {
+      MtlImageViewKey key;
+      WmtTexture      owned;
+      uint64_t        gpuResourceId = 0u;
+      uint8_t         kind = 0xFEu;
+    };
+    WmtTexture              owned;
+    uint64_t                gpuResourceId = 0u;
+    uint64_t                lastUseSerial = 0u;
+    std::vector<CachedView> views;
+  };
+
+  struct ShadowBackingPool {
+    std::vector<ShadowBacking> backings;
+    uint32_t                   activeIdx = 0u;
+  };
+
+  class MtlDeviceImpl;
+  class MtlTextureViewImpl;
+
+  class MtlTexture : public RcObject {
+  public:
+    MtlTextureHandle texture;
+    uint64_t trackingSerial() const { return 1u; }
+  };
+
+  class MtlTextureView : public RcObject {
+  public:
+    MtlTextureViewHandle view;
+    Rc<MtlTexture>       image;
+    MtlImageViewKey      key;
+    uint64_t             gpuResourceId = 0u;
+    uint8_t              kind = 0xFEu;
+  };
+
+  class SubmissionTracker {
+  public:
+    uint64_t completedSerial() const {
+      return mock_mtl::g_completed.load(std::memory_order_acquire);
+    }
+    uint64_t completedSerialCached() const {
+      return completedSerial();
+    }
+    uint64_t nextSerial() const {
+      return m_nextSerial.load(std::memory_order_acquire);
+    }
+    void setNextSerial(uint64_t s) {
+      m_nextSerial.store(s, std::memory_order_release);
+    }
+    void retireAfter(uint64_t serial, std::function<void()> fn) {
+      std::lock_guard<std::mutex> lk(m_mu);
+      m_pending.push_back({ serial, std::move(fn) });
+    }
+    void advanceCompleted(uint64_t serial) {
+      mock_mtl::g_completed.store(serial, std::memory_order_release);
+      std::vector<std::function<void()>> ready;
+      {
+        std::lock_guard<std::mutex> lk(m_mu);
+        auto it = m_pending.begin();
+        while (it != m_pending.end()) {
+          if (it->first <= serial) {
+            ready.push_back(std::move(it->second));
+            it = m_pending.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+      for (auto& fn : ready)
+        fn();
+    }
+    size_t pendingCount() {
+      std::lock_guard<std::mutex> lk(m_mu);
+      return m_pending.size();
+    }
+  private:
+    std::mutex m_mu;
+    std::vector<std::pair<uint64_t, std::function<void()>>> m_pending;
+    std::atomic<uint64_t> m_nextSerial{1u};
+  };
+
+  class MtlTextureImpl : public MtlTexture {
+  public:
+    WmtTexture         owned;
+    uint64_t           gpuResourceId = 0u;
+    uint64_t           bytes = 16u << 20;
+    MtlImageCreateInfo info;
+    MtlDeviceImpl*     residencyDevice = nullptr;
+    bool               renameable = true;
+    std::mutex         viewMutex;
+    std::vector<MtlTextureViewImpl*> liveViews;
+    std::unique_ptr<ShadowBackingPool> shadowPool;
+    ~MtlTextureImpl() override;
+  };
+
+  class MtlTextureViewImpl : public MtlTextureView {
+  public:
+    WmtTexture     owned;
+    MtlDeviceImpl* residencyDevice = nullptr;
+    ~MtlTextureViewImpl() override;
+  };
+
+  class MtlDeviceImpl {
+  public:
+    SubmissionTracker& submissions() { return m_submissions; }
+
+    WmtTexture createRawTexture(const MtlImageCreateInfo&, uint64_t, uint64_t* outGpuId) {
+      obj_handle_t h = mock_mtl::allocHandle();
+      if (outGpuId)
+        *outGpuId = h;
+      return WmtTexture::adopt(h);
+    }
+
+    WmtTexture createRawTextureView(obj_handle_t, const MtlImageCreateInfo&,
+                                    const MtlImageViewKey&, uint64_t* outGpuId, uint8_t* outKind) {
+      m_rawViewsCreated.fetch_add(1u, std::memory_order_relaxed);
+      obj_handle_t h = mock_mtl::allocHandle();
+      if (outGpuId)
+        *outGpuId = h;
+      if (outKind)
+        *outKind = 0u;
+      return WmtTexture::adopt(h);
+    }
+
+    Rc<MtlTextureView> createImageView(const Rc<MtlTexture>& image, const MtlImageViewKey& key);
+
+    std::atomic<uint32_t> m_rawViewsCreated{0u};
+  private:
+    SubmissionTracker m_submissions;
+  };
+
+  inline MtlTextureImpl::~MtlTextureImpl() {
+    if (shadowPool != nullptr) {
+      owned.reset();
+      SubmissionTracker& st = residencyDevice->submissions();
+      const uint64_t retireSerial = st.nextSerial();
+      for (ShadowBacking& b : shadowPool->backings) {
+        for (ShadowBacking::CachedView& cv : b.views) {
+          if (cv.owned) {
+            const obj_handle_t vh = cv.owned.detach();
+            st.retireAfter(retireSerial, [vh] () {
+              lifetime::checkRelease(vh, "shadow view");
+              NSObject_release(vh);
+            });
+          }
+        }
+        if (b.owned) {
+          const obj_handle_t th = b.owned.detach();
+          st.retireAfter(retireSerial, [th] () {
+            lifetime::checkRelease(th, "shadow backing");
+            NSObject_release(th);
+          });
+        }
+      }
+      shadowPool.reset();
+    } else if (owned) {
+      const obj_handle_t th = owned.detach();
+      SubmissionTracker& st = residencyDevice->submissions();
+      st.retireAfter(st.nextSerial(), [th] () {
+        lifetime::checkRelease(th, "texture");
+        NSObject_release(th);
+      });
+    }
+  }
+
+  inline MtlTextureViewImpl::~MtlTextureViewImpl() {
+    if (image != nullptr) {
+      auto* img = static_cast<MtlTextureImpl*>(image.ptr());
+      if (unlikely(img->renameable)) {
+        std::lock_guard<std::mutex> lock(img->viewMutex);
+        auto& lv = img->liveViews;
+        for (size_t i = 0u; i < lv.size(); i++) {
+          if (lv[i] == this) {
+            lv[i] = lv.back();
+            lv.pop_back();
+            break;
+          }
+        }
+      }
+    }
+    if (residencyDevice && owned) {
+      const obj_handle_t h = owned.detach();
+      SubmissionTracker& st = residencyDevice->submissions();
+      st.retireAfter(st.nextSerial(), [h] () {
+        lifetime::checkRelease(h, "texture view");
+        NSObject_release(h);
+      });
+    }
+  }
+
+  enum : uint32_t { DirtyResources = 1u << 0 };
+
+  struct StageBindings {
+    std::array<Rc<MtlTextureView>, 4> textures;
+    uint32_t dirtyTextures = 0u;
+  };
+
+  class MtlContextImpl {
+  public:
+    MtlDeviceImpl* m_device = nullptr;
+    uint32_t       m_shadowPoolSize = 12u;
+    uint64_t       m_currentSerial = 1u;
+    uint32_t       m_dirty = 0u;
+    std::array<StageBindings, 2> m_bindings;
+    std::vector<Rc<MtlTexture>>  m_keepAlive;
+
+    void ensureCommandBuffer() { }
+    bool renameShadowTexture(MtlTextureImpl* img);
+  };
+
+#include "create_image_view.inc"
+#include "rename_shadow_texture.inc"
+
+}
+
+using namespace dxvk;
+using namespace dxvk::backend;
+
+static Rc<MtlTextureImpl> makeShadowTex(MtlDeviceImpl& dev) {
+  Rc<MtlTextureImpl> img = new MtlTextureImpl();
+  uint64_t gid = 0u;
+  img->owned = dev.createRawTexture(img->info, img->bytes, &gid);
+  img->texture.tex = MtlObjectHandle(img->owned.handle());
+  img->gpuResourceId = gid;
+  img->residencyDevice = &dev;
+  img->renameable = true;
+  return img;
+}
+
+static void testDuplicateKeyRetirement() {
+  mock_mtl::reset();
+  MtlDeviceImpl dev;
+  MtlContextImpl ctx;
+  ctx.m_device = &dev;
+  ctx.m_shadowPoolSize = 4u;
+  ctx.m_currentSerial = 10u;
+  dev.submissions().setNextSerial(10u);
+
+  Rc<MtlTextureImpl> img = makeShadowTex(dev);
+  MtlImageViewKey kDsv{260u, 1u};
+  // Two views sharing one key created BEFORE the pool exists (like m_dsvReadWrite + m_dsvReadOnly).
+  Rc<MtlTextureView> v1 = dev.createImageView(Rc<MtlTexture>(img.ptr()), kDsv);
+  Rc<MtlTextureView> v2 = dev.createImageView(Rc<MtlTexture>(img.ptr()), kDsv);
+  obj_handle_t h1 = static_cast<MtlTextureViewImpl*>(v1.ptr())->owned.handle();
+  obj_handle_t h2 = static_cast<MtlTextureViewImpl*>(v2.ptr())->owned.handle();
+  if (h1 == h2) {
+    g_fail++;
+    std::printf("FAIL expected distinct pre-pool view handles\n");
+  }
+  // Both handles are used in flight on serial 10.
+  mock_mtl::stampUse(h1, 10u);
+  mock_mtl::stampUse(h2, 10u);
+
+  if (!ctx.renameShadowTexture(img.ptr())) {
+    g_fail++;
+    std::printf("FAIL first renameShadowTexture failed\n");
+  }
+  // Neither pre-pool handle may have been released while serial 10 is still in flight.
+  if (mock_mtl::refCount(h1) <= 0 || mock_mtl::refCount(h2) <= 0) {
+    g_fail++;
+    std::printf("FAIL pre-pool handle released before serial 10 retired (refs h1=%d h2=%d)\n",
+      mock_mtl::refCount(h1), mock_mtl::refCount(h2));
+  }
+
+  // Create a third view with the same key AFTER the pool exists: must reuse active backing's cached view.
+  const uint32_t rawBefore = dev.m_rawViewsCreated.load();
+  Rc<MtlTextureView> v3 = dev.createImageView(Rc<MtlTexture>(img.ptr()), kDsv);
+  if (dev.m_rawViewsCreated.load() != rawBefore) {
+    g_fail++;
+    std::printf("FAIL createImageView created duplicate raw view when active backing already cached key\n");
+  }
+  obj_handle_t h3 = static_cast<MtlTextureViewImpl*>(v3.ptr())->owned.handle();
+  mock_mtl::stampUse(h3, 11u);
+
+  ctx.m_currentSerial = 11u;
+  dev.submissions().setNextSerial(11u);
+  if (!ctx.renameShadowTexture(img.ptr())) {
+    g_fail++;
+    std::printf("FAIL second renameShadowTexture failed\n");
+  }
+  if (mock_mtl::refCount(h3) <= 0) {
+    g_fail++;
+    std::printf("FAIL post-pool handle released before serial 11 retired\n");
+  }
+
+  // Drop references and retire everything.
+  v1 = nullptr;
+  v2 = nullptr;
+  v3 = nullptr;
+  ctx.m_keepAlive.clear();
+  img = nullptr;
+  dev.submissions().advanceCompleted(100u);
+
+  if (mock_mtl::liveHandleCount() != 0) {
+    g_fail++;
+    std::printf("FAIL leaked %d Metal handles after retirement\n", mock_mtl::liveHandleCount());
+  }
+}
+
+static void testConcurrentGrowthAndViews() {
+  mock_mtl::reset();
+  MtlDeviceImpl dev;
+  MtlContextImpl ctx;
+  ctx.m_device = &dev;
+  ctx.m_shadowPoolSize = 16u;
+  ctx.m_currentSerial = 1u;
+  dev.submissions().setNextSerial(1u);
+
+  Rc<MtlTextureImpl> img = makeShadowTex(dev);
+  Rc<MtlTextureView> anchor = dev.createImageView(Rc<MtlTexture>(img.ptr()), MtlImageViewKey{260u, 1u});
+  std::atomic<bool> stop{false};
+
+  // App thread: continuously creates & drops duplicate-key and distinct-key views while pool grows.
+  std::thread appThread([&] () {
+    for (uint32_t i = 0u; i < 4000u && !stop.load(std::memory_order_relaxed); i++) {
+      MtlImageViewKey k{ 260u, i % 4u };
+      Rc<MtlTextureView> v = dev.createImageView(Rc<MtlTexture>(img.ptr()), k);
+      if (v == nullptr) {
+        g_fail++;
+        break;
+      }
+      // Also exercise creating two overlapping views with the same key.
+      Rc<MtlTextureView> v2 = dev.createImageView(Rc<MtlTexture>(img.ptr()), k);
+      (void)v2;
+    }
+  });
+
+  // CS thread: grows pool from 1 -> 16 and cycles through recycled backings.
+  for (uint32_t step = 0u; step < 500u; step++) {
+    ctx.m_currentSerial = step + 2u;
+    dev.submissions().setNextSerial(ctx.m_currentSerial);
+    ctx.renameShadowTexture(img.ptr());
+    if (step >= 8u)
+      dev.submissions().advanceCompleted(ctx.m_currentSerial - 6u);
+    ctx.m_keepAlive.clear();
+  }
+  stop.store(true, std::memory_order_relaxed);
+  appThread.join();
+
+  anchor = nullptr;
+  ctx.m_keepAlive.clear();
+  img = nullptr;
+  dev.submissions().advanceCompleted(10000u);
+
+  if (mock_mtl::liveHandleCount() != 0) {
+    g_fail++;
+    std::printf("FAIL concurrent test leaked %d Metal handles\n", mock_mtl::liveHandleCount());
+  }
+}
+
+int main() {
+  testDuplicateKeyRetirement();
+  testConcurrentGrowthAndViews();
+  if (g_fail.load() != 0) {
+    std::printf("shadow_pool_test: %d failed\n", g_fail.load());
+    return 1;
+  }
+  std::printf("shadow_pool_test: ok\n");
+  return 0;
+}
