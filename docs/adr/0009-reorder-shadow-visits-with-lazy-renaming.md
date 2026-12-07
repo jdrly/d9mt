@@ -25,7 +25,7 @@ In observed traces of these scenes:
 
 ## Decision
 
-Behind the `swtor` app profile field `reorderShadowVisits` (override `D9MT_REORDER_SHADOW_VISITS=0|1`, `generic` always off; configurable backing pool size `D9MT_SHADOW_POOL_SIZE`, default 12), d9mt combines lazy shadow-map backing renaming, drawing shadow visit recording over an open scene pass, and a fail-closed per-frame guard.
+Behind the `swtor` app profile field `reorderShadowVisits` (default **off** pending Apple9/Apple10 hardware evaluation and memory-profile pool sizing; override `D9MT_REORDER_SHADOW_VISITS=0|1`, `generic` always off; configurable backing pool size `D9MT_SHADOW_POOL_SIZE`, default 12), d9mt combines lazy shadow-map backing renaming, drawing shadow visit recording over an open scene pass, and a fail-closed per-frame guard.
 
 ### 1. Lazy shadow-map backing renaming
 
@@ -76,8 +76,51 @@ On the first guard miss or pool exhaustion, d9mt ends the open scene pass (encod
 - **Copying the shadow map into a per-light texture after each shadow pass:** adds 16–20 MiB of copy traffic and an extra pass per light, saving roughly half as much bandwidth for comparable complexity.
 - **Eager renaming at clear instead of lazy renaming at first draw:** clear-only shadow visits would consume pool backings unnecessarily, exhausting a 12-backing pool in scenes with many empty shadow visits.
 
+## Evidence (Apple7 / M1 8 GB, macOS 26.7.3)
+
+Single-binary A/B measurements toggling `D9MT_REORDER_SHADOW_VISITS=0` vs `1` on an 8 GB M1 (Apple7, macOS 26.7.3, `low` memory profile) under a single kept virtual display (0 ColorSync profile rewrites, 0 MiB system swap growth across all runs):
+
+### 1. Multi-light indoor 4K loop (9 shadow-casting lights/frame)
+
+| Metric | Off (`=0`) | On (`=1`, pool=12) | On (`=1`, pool=24) |
+|---|---:|---:|---:|
+| Render passes (`rp`) | 26.0 | 19.5 (13 / 26 alt.) | **15.0** (-42 %) |
+| Attachment loads (`ld`) | 25.0 | 12.0 | **3.0** (-88 %) |
+| Attachment stores (`st`) | 46.0 | 32.0 | **22.0** (-52 %) |
+| `splitMiB` | 189.8 | 126.6 | **63.3** (-67 %) |
+| Reordered visits / renames (`shReord` / `shRen`) | 0.0 / 0.0 | 5.5 / 5.5 | **9.0 / 9.0** |
+| Fallback reasons (`shFb`, 1 s window) | 0 | 14 pool / 0 other | **0 / 0** |
+| Metal allocs (`allocMiB`) / footprint | 1,380 / 2,461 MiB | 1,605 / 2,858 MiB | 1,816 / 3,085 MiB |
+| System swap delta (`vm.swapusage`) | 0 MiB | 0 MiB | 0 MiB |
+| ABBA uncapped GPU time (Metal HUD, `presentInterval=0`) | **34.897 ms** (34.907 / 34.887) | — | **36.041 ms** (36.048 / 36.034; +1.14 ms / +3.3 %) |
+| ABBA uncapped wall time (`presentInterval=0`) | **34.978 ms** (34.986 / 34.969) | — | **36.166 ms** (36.173 / 36.158; +1.19 ms / +3.4 %) |
+| ABBA CPU time / frame | 22.12 ms | 20.29 ms | **19.33 ms** (-2.78 ms / -12.6 %) |
+
+- **Pool sizing vs in-flight frames:** With 9 renames/frame and 2–3 frames in flight on the GPU, a 12-backing pool exhausts on every alternating frame (`shFbPool` on odd frames, zero other fallback reasons), producing a 14.5 ms / 57.3 ms frame-pacing sawtooth (35.91 ms mean vs 34.85 ms off). Raising `D9MT_SHADOW_POOL_SIZE=24` eliminates pool exhaustion completely (`shReord=9.0`, `shFb=0`), at a cost of +436 MiB `allocMiB` (+624 MiB process footprint).
+- **Apple7 (M1) GPU time:** Despite eliminating 11 render passes, 22 loads, and 24 stores per frame (and cutting CPU time by 2.78 ms/frame), pure Metal GPU time on Apple7 increased by +1.14 ms (+3.3 %). Likely contributors on Apple7's 8 MB SLC and TBDR tiler are 9 distinct 2048x2048 depth backings (~180 MiB) written upfront and sampled cold from DRAM instead of reusing one hot backing in SLC, and merging ~2,960 4K draws into a single TBDR render pass.
+- **Image comparison (3840x2160, frames 1600 and 2000, `pool=24`):** `off` vs `off2` and `on` vs `on2` are both 100 % bit-exact. `off` vs `on` differs on 906 / 963 of 8,294,400 pixels (0.011 %; 537/549 and 555/570 connected components ≤ 2 px thick; 813/906 and 837/963 within Δ ≤ 2), matching the known #208 additive lighting-pass encoder-boundary edge-pixel signature with zero shadow or geometry corruption.
+
+### 2. Outdoor 4K loop (no indoor shadow/lit alternations)
+
+- `shReord=0.0`, `shRen=0.0`, `shFb=0`; render passes drop 8.0 → 6.0 (`splitSubmit` 2.0 → 0.0, `splitMiB` 95.3 → 63.3) from deferrable RT flushes.
+- ABBA uncapped GPU time (`presentInterval=0`, `pool=24`): **40.662 ms** off (40.670 / 40.654) vs **40.570 ms** on (40.606 / 40.535; -0.09 ms / -0.2 %, neutral); CPU time 22.98 → 21.39 ms/frame (-1.59 ms / -6.9 %); 0 MiB swap growth.
+- Footprint still increases (+525 MiB at `pool=24`, +276 MiB at `pool=12`) because backings allocated during earlier indoor/menu frames remain pooled on the persistent shadow-map texture until texture destruction.
+- **Image comparison (3840x2160, frames 2381 and 3000):** `off` vs `on`, `off` vs `off2`, and `on` vs `on2` are all 100 % bit-exact (0 differing pixels).
+
+### 3. Synthetic suite, lifetime/validation checks, and failing controls
+
+- Four new hash-suite programs (`code_shadow_reorder`, `code_shadow_reorder_msaa`, `code_shadow_reorder_guards`, `code_shadow_reorder_pool`) plus `code_clear_visit` and `code_clear_visit_msaa` produce bit-exact hashes across `D9MT_REORDER_SHADOW_VISITS=0` and `1` on `default`, `lifetime` (`D9MT_LIFETIME_CHECK=1`, 0 violations), `early` (`D9MT_EARLY_COMMIT=always`), `debug` (Metal API Validation, 0 errors), and `profile`.
+- Three failing controls verified on M1 with `D9MT_REORDER_SHADOW_VISITS=1`:
+  1. **No rename** (`renameShadowTexture` returning early without switching backing): `code_shadow_reorder` fails (`fails=12`, hash changed).
+  2. **Scene state not restored** (omitting scene argument-table restore in `restoreSavedScene`): `code_shadow_reorder` fails (`fails=34`, hash changed, cells and state indicators fail).
+  3. **Guard ignores a miss** (disabling `drawSamplesTarget` check): `code_shadow_reorder_guards` fails (`fails=1`, mode 2 hash changed).
+
+### Why `reorderShadowVisits` remains default-off in `swtor`
+
+Because Apple7 (M1) GPU time regressed by +1.14 ms (+3.3 %) on the target indoor 4K loop at `pool=24`, `pool=12` suffers alternating-frame pool exhaustion, and steady-state memory footprint rises by +436–624 MiB (retained even after moving outdoors), `reorderShadowVisits` stays **default-off** (`false`) in the `swtor` app profile until Apple9 (M3-class) and Apple10 (M5-class) hardware measurements (and optional idle pool trimming / memory-profile gating) determine whether and where to enable it by default (ADR-0007).
+
 ## Open questions
 
-- **8 GB Mac default:** whether `swtor` sets `reorderShadowVisits = true` by default or caps `D9MT_SHADOW_POOL_SIZE` by memory profile depends on the 8 GB M1 memory/swap and 4K A/B evidence collected in this change.
-- **Cross-generation coverage (ADR-0007):** Apple9 (M3-class) and Apple10 (M5-class) hardware validation of image equality, attachment counters, and frame time remains required before a release enables this by default across all chips.
+- **Cross-generation coverage (ADR-0007):** Apple9 (M3-class) and Apple10 (M5-class) hardware validation of image equality, attachment counters, and GPU time with `D9MT_REORDER_SHADOW_VISITS=1 D9MT_SHADOW_POOL_SIZE=24` is needed before enabling by default on newer chips (whose larger SLC and higher tiler capacity may turn the Apple7 +3.3 % regression into a net win).
+- **Pool sizing and idle trimming:** Sizing `D9MT_SHADOW_POOL_SIZE` by memory profile (e.g., off on `low` / 8 GB, 24 on `medium+`) and releasing unused pooled backings after N frames without renames would avoid carrying indoor pool allocations into outdoor zones.
 - **Per-light vs per-frame fallback:** Option A falls back for the remainder of the frame on the first guard miss (such as an un-cleared multi-face shadow visit). If field traces show scenes mixing cleared and un-cleared shadow visits in the same frame, per-light fallback can be revisited as a follow-up using the `shFb` counters.
