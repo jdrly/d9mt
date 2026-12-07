@@ -20,7 +20,7 @@
 #define GREY  0x404040u
 #define BG    0x181828u
 
-static IDirect3DSurface9 *backBuffer, *autoDs, *sceneRt, *sceneDs, *sys, *snapSurf, *shadowRt, *shadowDs;
+static IDirect3DSurface9 *backBuffer, *autoDs, *sceneRt, *sceneDs, *sys, *sysArgb, *snapSurf, *shadowRt, *shadowDs;
 static IDirect3DTexture9 *sceneTex, *snapTex, *shadowRtTex, *shadowDsTex;
 static IDirect3DQuery9 *occQuery;
 static int failed;
@@ -216,15 +216,15 @@ static void frame(int n) {
 
     if (n == 5) {
       D3DLOCKED_RECT mid;
-      T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, sceneRt, sys));
-      T_CHECK(IDirect3DSurface9_LockRect(sys, &mid, NULL, D3DLOCK_READONLY));
+      T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, sceneRt, sysArgb));
+      T_CHECK(IDirect3DSurface9_LockRect(sysArgb, &mid, NULL, D3DLOCK_READONLY));
       check_cell(&mid, 20, 20, 4u, "mode5-mid");
       const unsigned p = px_at(&mid, 165, 45);
       if (p != GREY) {
         printf("FAIL mode5-mid untouched cell1 (165,45): %06x, want %06x\n", p, GREY);
         failed++;
       }
-      IDirect3DSurface9_UnlockRect(sys);
+      IDirect3DSurface9_UnlockRect(sysArgb);
     }
 
     bind_shadow();
@@ -290,5 +290,6 @@ int main(void) {
   shadowDs = t_level0(shadowDsTex);
   T_CHECK(IDirect3DDevice9_CreateQuery(t_dev, D3DQUERYTYPE_OCCLUSION, &occQuery));
   T_CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(t_dev, W, H, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, NULL));
+  T_CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(t_dev, W, H, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sysArgb, NULL));
   return t_loop(frame);
 }
