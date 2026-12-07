@@ -74,6 +74,7 @@ skip pso_residency_test "scripts/test-residency.sh (DXVK's native headers; plain
 skip commit_guard_test "scripts/test-residency.sh (extracts the commit path from mtl_context_record.cpp; plain and ASan/UBSan)"
 skip submission_abandon_test "scripts/test-residency.sh (DXVK's native headers; plain and ASan/UBSan)"
 skip device_teardown_test "scripts/test-residency.sh (extracts the device destructor from mtl_device_impl.cpp; plain and ASan/UBSan)"
+skip shadow_pool_test "scripts/test-residency.sh (extracts createImageView and renameShadowTexture; plain, ASan/UBSan and TSan)"
 skip upload_copy_test "scripts/test-upload-copy.sh (extracts d3d9_device.cpp; ASan/UBSan)"
 skip query_getdata_test "scripts/test-query-getdata.sh (compiles d3d9_query.cpp against fakes, with planted-fault controls; ASan/UBSan)"
 skip sampler_lod_bias_test "scripts/test-sampler-lod-bias.sh (extracts createSampler's fill from mtl_device_impl.cpp; ASan/UBSan)"
