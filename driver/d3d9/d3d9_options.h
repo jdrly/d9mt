@@ -140,6 +140,10 @@ namespace dxvk {
     /// (D3D9ConstantBuffer::DetermineAlignment).
     bool constUploadAlign16;
 
+    /// The app profile's reorderShadowVisits (D9MT_REORDER_SHADOW_VISITS=0|1): drawing shadow
+    /// visits are reordered ahead of the open scene pass with lazy shadow-map backing renaming.
+    bool reorderShadowVisits;
+
     int32_t drefScaling;
 
     bool extraFrontbuffer;

@@ -53,6 +53,31 @@ namespace dxvk::backend {
     std::vector<Rc<MtlAllocation>> m_recycled;
   };
 
+  class MtlTextureViewImpl;
+
+  // One physical Metal texture backing in a depth-stencil shadow texture's rename pool
+  // (reorderShadowVisits). Its cached views share its lifetime; it stays resident until the
+  // logical MtlTextureImpl is destroyed, and is only recycled once lastUseSerial has retired
+  // on the GPU (ADR-0001).
+  struct ShadowBacking {
+    WmtTexture owned;
+    uint64_t   gpuResourceId = 0u;
+    uint64_t   lastUseSerial = 0u;
+
+    struct CachedView {
+      MtlImageViewKey key;
+      WmtTexture      owned;
+      uint64_t        gpuResourceId = 0u;
+      uint8_t         kind = 0xFEu;
+    };
+    std::vector<CachedView> views;
+  };
+
+  struct ShadowBackingPool {
+    std::vector<ShadowBacking> backings;
+    uint32_t                   activeIdx = 0u;
+  };
+
   class MtlTextureImpl : public MtlTexture {
   public:
     WmtTexture owned;
@@ -70,6 +95,23 @@ namespace dxvk::backend {
     uint64_t           vtxEpoch = 0u;
     // A CAMetalLayer drawable's texture (the presenter's wrapper, MtlPresenterImpl)
     bool               drawable = false;
+    // Lazy shadow-map renaming (reorderShadowVisits): true for single-subresource 2D sampled
+    // depth-stencil textures. Only those lock viewMutex or allocate shadowPool (on first rename).
+    bool               renameable = false;
+    bool               sampledSinceWrite = false;  // CS thread only
+    uint64_t           sampledInPassEpoch = 0u;    // CS thread only: m_pass.epoch that sampled the active backing
+    std::mutex         viewMutex;
+    std::vector<MtlTextureViewImpl*> liveViews;    // protected by viewMutex when renameable
+    std::unique_ptr<ShadowBackingPool> shadowPool;
+
+    void stampActiveBacking(uint64_t serial) {
+      if (unlikely(shadowPool != nullptr)) {
+        ShadowBacking& b = shadowPool->backings[shadowPool->activeIdx];
+        if (serial > b.lastUseSerial)
+          b.lastUseSerial = serial;
+      }
+    }
+
     ~MtlTextureImpl();
   };
 
@@ -153,6 +195,18 @@ namespace dxvk::backend {
             MtlUsage                    usage) const override;
 
     Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer) override;
+
+    WmtTexture createRawTexture(
+            const MtlImageCreateInfo&   info,
+            uint64_t                    bytes,
+            uint64_t*                   outGpuResourceId);
+
+    WmtTexture createRawTextureView(
+            obj_handle_t                texHandle,
+            const MtlImageCreateInfo&   imgInfo,
+            const MtlImageViewKey&      key,
+            uint64_t*                   outGpuResourceId,
+            uint8_t*                    outKind);
 
     Rc<MtlQuery> createGpuQuery(MtlQueryType type) override;
     Rc<MtlEvent> createGpuEvent() override;
@@ -256,11 +310,38 @@ namespace dxvk::backend {
   // Defined inline (weak comdat) so every TU constructing MtlTextureImpl
   // shares one definition instead of emitting conflicting strong symbols.
   inline MtlTextureImpl::~MtlTextureImpl() {
-    if (residencyDevice && owned) {
-      residencyDevice->memSub(info.category, bytes);
-      residencyDevice->residency().allocDestroyed(
-        owned.detach(), nullptr,
-        residencyDevice->submissions().nextSerial(), bytes);
+    if (residencyDevice) {
+      if (unlikely(shadowPool != nullptr)) {
+        // owned holds an extra retain of the active backing; drop it while the pool entry
+        // still keeps the handle alive, then retire every backing and its cached views.
+        owned.reset();
+        SubmissionTracker& st = residencyDevice->submissions();
+        const uint64_t retireSerial = st.nextSerial();
+        for (ShadowBacking& b : shadowPool->backings) {
+          for (ShadowBacking::CachedView& cv : b.views) {
+            if (cv.owned) {
+              const obj_handle_t vh = cv.owned.detach();
+              st.retireAfter(retireSerial, [vh] () {
+                lifetime::checkRelease(vh, "shadow view");
+                NSObject_release(vh);
+              });
+            }
+          }
+          if (b.owned) {
+            residencyDevice->memSub(info.category, bytes);
+            residencyDevice->residency().allocDestroyed(
+              b.owned.detach(), nullptr, retireSerial, bytes);
+          }
+        }
+        shadowPool.reset();
+        return;
+      }
+      if (owned) {
+        residencyDevice->memSub(info.category, bytes);
+        residencyDevice->residency().allocDestroyed(
+          owned.detach(), nullptr,
+          residencyDevice->submissions().nextSerial(), bytes);
+      }
     }
   }
 
@@ -268,6 +349,20 @@ namespace dxvk::backend {
   // view's resource ID and a pass its handle, so the view outlives the last Rc until the
   // GPU is past the command buffer being recorded (released on the retire thread).
   inline MtlTextureViewImpl::~MtlTextureViewImpl() {
+    if (image != nullptr) {
+      auto* img = static_cast<MtlTextureImpl*>(image.ptr());
+      if (unlikely(img->renameable)) {
+        std::lock_guard<std::mutex> lock(img->viewMutex);
+        auto& lv = img->liveViews;
+        for (size_t i = 0u; i < lv.size(); i++) {
+          if (lv[i] == this) {
+            lv[i] = lv.back();
+            lv.pop_back();
+            break;
+          }
+        }
+      }
+    }
     if (residencyDevice && owned) {
       const obj_handle_t h = owned.detach();
       SubmissionTracker& st = residencyDevice->submissions();

@@ -125,10 +125,12 @@ again (`docs/gpu-4k.md`, `docs/g1-early-commit.md`).
 
 **Visit**
 A temporary switch from an open render pass's targets to other targets, then back to the pass's
-own, with only clears and no draw on the other targets in between (a shadow map cleared for a
-light that casts nothing, say). With the
-app profile's `keepPassOverClearVisit` the open pass stays open across a visit; anything else on
-the visit's targets ends it first, as any target change did (`D9MT_KEEP_PASS_OVER_CLEAR_VISIT`).
+own. With `keepPassOverClearVisit`, visits that only clear (or draw nothing) keep the open pass
+alive (`D9MT_KEEP_PASS_OVER_CLEAR_VISIT`). With `reorderShadowVisits`
+([ADR-0009](docs/adr/0009-reorder-shadow-visits-with-lazy-renaming.md)), depth-only drawing visits
+into a freshly cleared sampled depth-stencil texture also keep the open pass alive by lazily
+renaming the shadow map at first draw and encoding the visit ahead of the scene pass
+(`D9MT_REORDER_SHADOW_VISITS`). Anything else ends the open pass first.
 
 **G1, carry**
 G1 (“commit early, complete late”): a heuristic flush in the middle of a pass commits the work
