@@ -217,20 +217,20 @@ namespace dxvk {
 
     DxvkCsChunkFlags m_flags;
 
-    alignas(64)
+    alignas(CACHE_LINE_SIZE)
     char m_data[DxvkCsChunkSize];
 
     template<typename T>
     void* alloc(size_t extra) {
-      if (alignof(T) > alignof(DxvkCsCmd))
-        m_commandOffset = dxvk::align(m_commandOffset, alignof(T));
+      static_assert(alignof(T) <= CACHE_LINE_SIZE);
+      const size_t start = dxvk::align(m_commandOffset, alignof(T));
+      const size_t end = start + sizeof(T);
 
-      if (unlikely(m_commandOffset + sizeof(T) + extra > DxvkCsChunkSize))
+      if (unlikely(end > DxvkCsChunkSize || extra > DxvkCsChunkSize - end))
         return nullptr;
 
-      void* result = &m_data[m_commandOffset];
-      m_commandOffset += sizeof(T) + extra;
-      return result;
+      m_commandOffset = end + extra;
+      return &m_data[start];
     }
 
     void append(DxvkCsCmd* cmd) {
