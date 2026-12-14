@@ -45,6 +45,7 @@
 #include "../airconv_thunks.h"
 #include "present_ring.h"
 #include "exit_trace.h"
+#include "pso_health.h"
 #include "air_cache_lineage.h"
 
 #if DXMT_APITRACE_METAL
@@ -6131,6 +6132,10 @@ static int                               g_pso_dir_fd = -1; /* the partition, op
 static int                               g_pso_lease_fd = -1; /* the partition's lease, held shared */
 static NSString                         *g_pso_session;
 static unsigned                          g_pso_seq;
+static bool                              g_pso_health;
+static _Atomic unsigned                  g_pso_backed, g_pso_miss;
+static unsigned                          g_pso_flushed, g_pso_failed, g_pso_serialized;
+static unsigned long long                g_pso_stall_ns, g_pso_wait_ns;
 static unsigned                          g_pso_flush_every = D9MT_PSO_FLUSH_DEFAULT;
 static bool                              g_pso_async_flush;  /* the flush thread runs */
 static _Atomic unsigned                  g_pso_pending;
@@ -6185,23 +6190,18 @@ pso_sum_text(int dirfd, NSString *name) {
   return s;
 }
 
-static bool
+static enum pso_outcome
 pso_archive_valid(int dirfd, NSString *name) {
   NSString *sumName = [name stringByAppendingString:@".sum"];
-  const int fd = openat(dirfd, sumName.fileSystemRepresentation,
-                        O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0)
-    return false;
   char buf[160];
-  struct stat st;
-  const ssize_t n = !fstat(fd, &st) && S_ISREG(st.st_mode) ? read(fd, buf, sizeof(buf) - 1u) : -1;
-  close(fd);
-  if (n <= 0)
-    return false;
-  buf[n] = '\0';
+  if (!pso_read_sum(dirfd, sumName.fileSystemRepresentation, buf, sizeof(buf)))
+    return PSO_BAD_SUM;
   NSString *want = [NSString stringWithUTF8String:buf];
   NSString *have = pso_sum_text(dirfd, name);
-  return want && have && [have isEqualToString:want];
+  bool verified = want && have && [have isEqualToString:want];
+  if (g_pso_health)
+    return pso_sum_outcome(verified, buf, have.UTF8String);
+  return verified ? PSO_LOADED : PSO_BAD_SUM;
 }
 
 static void
@@ -6250,9 +6250,7 @@ pso_remove_tree_at(int parentfd, const char *name, unsigned depth) {
 
 /* Caller holds g_pso_lock exclusively. */
 static enum exit_flush
-pso_flush_locked(void) {
-  if (!g_pso_serializer || !atomic_load(&g_pso_pending))
-    return EXIT_SKIPPED;
+pso_write_archive(void) {
   atomic_store(&g_pso_pending, 0u);
   const int dfd = g_pso_dir_fd;
   NSString *name = [NSString stringWithFormat:@"%@-%04u.mtl4archive", g_pso_session, g_pso_seq++];
@@ -6269,8 +6267,9 @@ pso_flush_locked(void) {
   NSError *err = nil;
   if (![g_pso_serializer serializeAsArchiveAndFlushToURL:
         [NSURL fileURLWithPath:[g_pso_dir stringByAppendingPathComponent:tmp]] error:&err]) {
-    fprintf(stderr, "d9mt: PSO archive flush failed: %s\n",
-            err ? err.localizedDescription.UTF8String : "(no error)");
+    if (!g_pso_health)
+      fprintf(stderr, "d9mt: PSO archive flush failed: %s\n",
+              err ? err.localizedDescription.UTF8String : "(no error)");
     unlinkat(dfd, tmp.fileSystemRepresentation, 0);
     return EXIT_FAILED;
   }
@@ -6290,10 +6289,49 @@ pso_flush_locked(void) {
     unlinkat(dfd, tmp.fileSystemRepresentation, 0);
     unlinkat(dfd, sumTmp.fileSystemRepresentation, 0);
     pso_remove_archive(dfd, name);
-    fprintf(stderr, "d9mt: PSO archive write failed (%s/%s)\n", g_pso_dir.UTF8String, name.UTF8String);
+    if (!g_pso_health)
+      fprintf(stderr, "d9mt: PSO archive write failed (%s/%s)\n", g_pso_dir.UTF8String, name.UTF8String);
     return EXIT_FAILED;
   }
   return EXIT_COMPLETED;
+}
+
+static void
+pso_writer_lock(void) {
+  uint64_t start = g_pso_health ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+  pthread_rwlock_wrlock(&g_pso_lock);
+  if (g_pso_health)
+    g_pso_wait_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+}
+
+static void
+pso_report_writer(const char *event) {
+  fprintf(stderr, "d9mt: PSO_HEALTH event=%s flushes=%u failed=%u serialized=%u pending=%u "
+                  "writer_wait_ns=%llu writer_stall_ns=%llu archive_backed=%u miss=%u\n",
+          event, g_pso_flushed, g_pso_failed, g_pso_serialized, atomic_load(&g_pso_pending),
+          g_pso_wait_ns, g_pso_stall_ns, atomic_load(&g_pso_backed), atomic_load(&g_pso_miss));
+}
+
+static enum exit_flush
+pso_flush_locked(void) {
+  if (!g_pso_serializer || !atomic_load(&g_pso_pending))
+    return EXIT_SKIPPED;
+  if (!g_pso_health)
+    return pso_write_archive();
+  static unsigned previous;
+  unsigned builds = atomic_load(&g_pso_backed) + atomic_load(&g_pso_miss);
+  uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  enum exit_flush result = pso_write_archive();
+  g_pso_stall_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+  if (result == EXIT_COMPLETED) {
+    g_pso_flushed++;
+    g_pso_serialized += builds - previous;
+  } else {
+    g_pso_failed++;
+  }
+  previous = builds;
+  pso_report_writer("flush");
+  return result;
 }
 
 static enum exit_flush
@@ -6302,9 +6340,11 @@ pso_flush_uncontended(void) {
    * the process tears down): never block exit on it. */
   if (pthread_rwlock_trywrlock(&g_pso_lock))
     return EXIT_BUSY;
+  if (g_pso_health)
+    pso_report_writer("exit_tail");
   enum exit_flush result;
   @autoreleasepool {
-    result = pso_flush_locked();
+    result = g_pso_async_flush ? EXIT_ASYNC : pso_flush_locked();
   }
   pthread_rwlock_unlock(&g_pso_lock);
   return result;
@@ -6349,7 +6389,7 @@ pso_flush_thread(void *arg) {
          * flight drain, then wait for the flush on the lock itself. */
         atomic_store(&g_pso_flush_gate, true);
         pthread_mutex_unlock(&g_pso_flush_mutex);
-        pthread_rwlock_wrlock(&g_pso_lock);
+        pso_writer_lock();
         pthread_mutex_lock(&g_pso_flush_mutex);
         atomic_store(&g_pso_flush_gate, false);
         pthread_cond_broadcast(&g_pso_gate_cond);
@@ -6402,6 +6442,7 @@ extern uint32_t d9mtair_air_target(void);
 
 static void
 pso_archive_init(id<MTLDevice> device) {
+  const bool health = pso_health_enabled(getenv("D9MT_PSO_HEALTH"));
   const char *off = getenv("D9MT_PSO_ARCHIVE");
   if (off && (!*off || !strcmp(off, "0")))
     return;
@@ -6449,6 +6490,12 @@ pso_archive_init(id<MTLDevice> device) {
     pso_sanitize([NSString stringWithUTF8String:osbuild] ?: @"unknown"),
     pso_sanitize(device.name ?: @"gpu"), cpart, d9mtair_air_target()];
   NSString *dir = [base stringByAppendingPathComponent:leaf];
+  struct pso_inventory counts;
+  struct pso_inventory *inventory = health ? &counts : NULL;
+  if (inventory) {
+    memset(inventory, 0, sizeof(*inventory));
+    fprintf(stderr, "d9mt: PSO_HEALTH partition=%s\n", leaf.UTF8String);
+  }
 
   /* The base may be a link (a user's D9MT_PSO_ARCHIVE_DIR); below it, every step goes through
    * opened directory fds. */
@@ -6456,7 +6503,7 @@ pso_archive_init(id<MTLDevice> device) {
   [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
   const int basefd = open(base.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
   if (basefd < 0) {
-    fprintf(stderr, "d9mt: PSO archives disabled (cannot open %s)\n", base.UTF8String);
+    fprintf(stderr, "d9mt: PSO archives disabled (cannot open %s)\n", inventory ? "base" : base.UTF8String);
     return;
   }
   /* Leases: <base>/.locks/<partition>.lock, outside the partitions and never deleted (a lock
@@ -6500,7 +6547,8 @@ pso_archive_init(id<MTLDevice> device) {
                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   char realdir[MAXPATHLEN];
   if (dirfd < 0 || fcntl(dirfd, F_GETPATH, realdir) == -1) {
-    fprintf(stderr, "d9mt: PSO archives disabled (%s is not a plain directory)\n", dir.UTF8String);
+    fprintf(stderr, "d9mt: PSO archives disabled (%s is not a plain directory)\n",
+            inventory ? leaf.UTF8String : dir.UTF8String);
     if (dirfd >= 0)
       close(dirfd);
     close(lease);
@@ -6509,10 +6557,11 @@ pso_archive_init(id<MTLDevice> device) {
     return;
   }
   dir = [NSString stringWithUTF8String:realdir] ?: dir;
+  g_pso_health = health;
 
   /* The other partitions: removed when their lease is free, entry by entry without following
    * links (a stale entry that is a link is unlinked itself). Not without a valid identity. */
-  if (haveIdentity) {
+  if (haveIdentity || inventory) {
     const int lfd = dup(basefd);
     DIR *d = lfd >= 0 ? fdopendir(lfd) : NULL;
     NSMutableArray<NSString *> *stale = [NSMutableArray array];
@@ -6527,12 +6576,20 @@ pso_archive_init(id<MTLDevice> device) {
     else if (lfd >= 0)
       close(lfd);
     for (NSString *name in stale) {
+      if (!haveIdentity) {
+        pso_count_partition(inventory, basefd, name.fileSystemRepresentation, PSO_MISMATCH_KEPT);
+        continue;
+      }
       const int other = openat(locksfd, [name stringByAppendingString:@".lock"].fileSystemRepresentation,
                                O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+      struct stat ost;
+      bool sweep = other >= 0 && !fstat(other, &ost) && S_ISREG(ost.st_mode) && !flock(other, LOCK_EX | LOCK_NB);
+      if (inventory)
+        pso_count_partition(inventory, basefd, name.fileSystemRepresentation,
+                            sweep ? PSO_MISMATCH_PRUNED : PSO_MISMATCH_LEASE);
       if (other < 0)
         continue;
-      struct stat ost;
-      if (!fstat(other, &ost) && S_ISREG(ost.st_mode) && !flock(other, LOCK_EX | LOCK_NB))
+      if (sweep)
         pso_remove_tree_at(basefd, name.fileSystemRepresentation, 0u);
       close(other);  /* releases the lock; the lock file stays */
     }
@@ -6582,8 +6639,13 @@ pso_archive_init(id<MTLDevice> device) {
     NSString *session = parts.count >= 3u ? [NSString stringWithFormat:@"%@-%@", parts[0], parts[1]] : nil;
     if (session && ![sessions containsObject:session] && sessions.count < D9MT_PSO_KEEP_SESSIONS)
       [sessions addObject:session];
-    if (!session || ![sessions containsObject:session] || archives.count >= D9MT_PSO_MAX_ARCHIVES
-     || !pso_archive_valid(dirfd, name)) {
+    enum pso_outcome result = pso_candidate(session != nil, session && [sessions containsObject:session],
+                                            archives.count >= D9MT_PSO_MAX_ARCHIVES);
+    if (result == PSO_LOADED)
+      result = pso_archive_valid(dirfd, name);
+    if (result != PSO_LOADED) {
+      if (inventory)
+        pso_count_file(inventory, dirfd, name.fileSystemRepresentation, result);
       pso_remove_archive(dirfd, name);
       continue;
     }
@@ -6591,14 +6653,31 @@ pso_archive_init(id<MTLDevice> device) {
      * between is out of scope: the threat model above pso_archive_init's constants) */
     NSError *err = nil;
     id<MTL4Archive> a = [device newArchiveWithURL:[NSURL fileURLWithPath:path] error:&err];
+    if (inventory)
+      pso_count_file(inventory, dirfd, name.fileSystemRepresentation, a ? PSO_LOADED : PSO_METAL_REJECTED);
     if (a) {
       [archives addObject:a];
       [a release];
     } else {
-      fprintf(stderr, "d9mt: dropping PSO archive %s: %s\n", name.UTF8String,
-              err ? err.localizedDescription.UTF8String : "(no error)");
+      if (!inventory)
+        fprintf(stderr, "d9mt: dropping PSO archive %s: %s\n", name.UTF8String,
+                err ? err.localizedDescription.UTF8String : "(no error)");
       pso_remove_archive(dirfd, name);
     }
+  }
+  if (inventory) {
+    static const char *const reason[] = {
+      "loaded", "mismatch_pruned", "mismatch_lease", "mismatch_kept",
+      "retention", "bad_sum", "malformed", "metal_rejected"
+    };
+    fprintf(stderr, "d9mt: PSO_HEALTH discovered=%u/%llu rejected=%u/%llu scan_errors=%u\n",
+            counts.discovered.files, counts.discovered.bytes,
+            counts.discovered.files - counts.by_reason[PSO_LOADED].files,
+            counts.discovered.bytes - counts.by_reason[PSO_LOADED].bytes, counts.scan_errors);
+    for (unsigned i = 0; i < PSO_OUTCOMES; i++)
+      if (i == PSO_LOADED || counts.by_reason[i].files)
+        fprintf(stderr, "d9mt: PSO_HEALTH %s=%u/%llu\n", reason[i],
+                counts.by_reason[i].files, counts.by_reason[i].bytes);
   }
   if (archives.count) {
     g_pso_task_options = [[MTL4CompilerTaskOptions alloc] init];
@@ -6620,16 +6699,16 @@ pso_archive_init(id<MTLDevice> device) {
       pthread_detach(thread);
       g_pso_async_flush = true;
       fprintf(stderr, "d9mt: PSO archives flushed by the flush thread (D9MT_PSO_ASYNC_FLUSH=1)\n");
-    } else {
-      if (want_async)
-        fprintf(stderr, "d9mt: PSO archive flush thread not started: flushing on the build thread\n");
-      atexit(pso_flush_atexit);
+    } else if (want_async) {
+      fprintf(stderr, "d9mt: PSO archive flush thread not started: flushing on the build thread\n");
     }
   } else {
     close(dirfd);
   }
+  if ((g_pso_serializer && !g_pso_async_flush) || g_pso_health)
+    atexit(pso_flush_atexit);
   fprintf(stderr, "d9mt: PSO archives: %lu loaded from %s, capture %s (flush every %u)%s\n",
-          (unsigned long)archives.count, dir.UTF8String, g_pso_serializer ? "on" : "off",
+          (unsigned long)archives.count, inventory ? leaf.UTF8String : dir.UTF8String, g_pso_serializer ? "on" : "off",
           g_pso_flush_every, haveIdentity ? "" : " (no AIR identity: other partitions kept)");
 }
 
@@ -6671,7 +6750,7 @@ pso_note_compiled(void) {
   if (!g_pso_async_flush) {
     if (atomic_fetch_add(&g_pso_pending, 1u) + 1u < g_pso_flush_every)
       return;
-    pthread_rwlock_wrlock(&g_pso_lock);
+    pso_writer_lock();
     pso_flush_locked();
     pthread_rwlock_unlock(&g_pso_lock);
     return;
@@ -6742,12 +6821,12 @@ pso_exit_flush_thread(void *arg) {
 
 static void
 pso_exit_wait(void) {
-  if (!g_pso_serializer || g_pso_async_flush) {
+  if ((!g_pso_serializer || g_pso_async_flush) && !g_pso_health) {
     exit_archive(g_pso_async_flush ? EXIT_ASYNC : EXIT_DISABLED);
     return;
   }
   atomic_store(&g_pso_exit_tried, true);
-  if (!atomic_load(&g_pso_pending)) {
+  if (!atomic_load(&g_pso_pending) && !g_pso_health) {
     exit_archive(EXIT_EMPTY);
     return;
   }
@@ -7394,6 +7473,19 @@ _MTL4ComputeCommandEncoder_generateMipmaps(void *obj) {
   return STATUS_SUCCESS;
 }
 
+static void
+pso_probe_archive(MTL4RenderPipelineDescriptor *descriptor) {
+  for (id<MTL4Archive> archive in g_pso_task_options.lookupArchives) {
+    id<MTLRenderPipelineState> probe = [archive newRenderPipelineStateWithDescriptor:descriptor error:NULL];
+    if (probe) {
+      [probe release];
+      atomic_fetch_add_explicit(&g_pso_backed, 1u, memory_order_relaxed);
+      return;
+    }
+  }
+  atomic_fetch_add_explicit(&g_pso_miss, 1u, memory_order_relaxed);
+}
+
 static NTSTATUS
 _MTL4Compiler_newRenderPipelineState(void *obj) {
   struct unixcall_mtl4_newrenderpso *params = obj;
@@ -7472,6 +7564,8 @@ _MTL4Compiler_newRenderPipelineState(void *obj) {
   params->ret_pso = (obj_handle_t)[(id<MTL4Compiler>)params->compiler newRenderPipelineStateWithDescriptor:descriptor
                                                                                      compilerTaskOptions:g_pso_task_options
                                                                                                    error:&err];
+  if (g_pso_health && params->ret_pso)
+    pso_probe_archive(descriptor);
   pthread_rwlock_unlock(&g_pso_lock);
   params->ret_error = (obj_handle_t)[err retain];
   if (params->ret_pso)
