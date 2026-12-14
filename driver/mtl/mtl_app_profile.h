@@ -68,6 +68,7 @@ namespace dxvk {
     // D9MT_REORDER_SHADOW_VISITS.
     bool reorderShadowVisits = false;
     bool lowSpin = false;
+    bool presentFoldResolve = false;
   };
 
   // The fields' values of an app profile.
@@ -96,6 +97,12 @@ namespace dxvk {
       return AppProfileOverride::Unknown;
     field = value == "1";
     return AppProfileOverride::Used;
+  }
+
+  inline AppProfileOverride applyPresentFoldResolve(AppProfile& profile, const std::string& value) {
+    return profile.id == AppProfileId::Swtor
+      ? applyAppProfileSwitch(value, profile.presentFoldResolve)
+      : AppProfileOverride::Unset;
   }
 
   inline AppProfileOverride applyLowSpin(AppProfile& profile, const std::string& value) {

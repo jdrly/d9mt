@@ -1,6 +1,7 @@
 // Native unit test for the D9MT_PROFILE STATS line (no Wine, no Metal):
 //   clang++ -std=c++17 -I driver/d3d9 test/native/stats_test.cpp -o /tmp/st && /tmp/st
 #include "d3d9_stats.h"
+#include "d3d9_present_resolve.h"
 
 #include <cmath>
 #include <cstdio>
@@ -16,7 +17,98 @@ static bool has(const std::string& line, const char* part) {
   return line.find(part) != std::string::npos;
 }
 
+struct PresentQueue {
+  Rc<MtlTexture> src = new MtlTexture();
+  Rc<MtlTexture> dst = new MtlTexture();
+  std::shared_ptr<bool> result = std::make_shared<bool>(false);
+  bool visible = true, stalled = false, open = true;
+  std::string trace;
+  std::vector<std::function<void()>> commands;
+
+  bool isVisible() const { return visible; }
+  bool isDrawableStalled() const { return stalled; }
+  void DiscardAutoDepthStencilAtPresent() { commands.push_back([this] { trace += "discard "; }); }
+  void EndFrame(int) { commands.push_back([this] { trace += "end "; }); }
+  void Flush(stats::FlushOrigin origin) {
+    CHECK(origin == stats::FlushOrigin::Present);
+    commands.push_back([this] { trace += "flush "; });
+  }
+  bool tryFoldPresentResolve(const Rc<MtlTexture>& d, const Rc<MtlTexture>& s) {
+    CHECK(src == s && dst == d);
+    if (open)
+      trace += "fold ";
+    return open;
+  }
+  void resolveTexture(const Rc<MtlTexture>& d, const Rc<MtlTexture>& s, MtlResolveRegion region,
+                      MtlFormat format, MtlResolveMode, MtlResolveMode) {
+    CHECK(src == s && dst == d && region.present && format == src->info().format);
+    CHECK(region.extent == MtlSize(src->info().extent));
+    trace += "resolve ";
+  }
+  std::string run(bool eligible) {
+    trace.clear();
+    auto folded = eligible ? result : nullptr;
+    present::finishFrame(this, 0, folded, this, dst, src, [this] (auto cmd) {
+      commands.push_back([this, cmd] { cmd(this); });
+    });
+    commands.push_back([this, folded] { present::resolveAfterFlush(this, folded, dst, src); });
+    for (auto& command : commands)
+      command();
+    commands.clear();
+    return trace;
+  }
+};
+
+static void testPresentResolve() {
+  PresentQueue q;
+  auto& s = q.src->m_info;
+  auto& d = q.dst->m_info;
+  s.format = d.format = MtlFormat::BGRA8Unorm;
+  s.extent = d.extent = MtlExtent3D(800, 600, 1);
+  s.sampleCount = 4;
+  struct Rect { int left, top, right, bottom; };
+  Rect src = {0, 0, 800, 600}, dst = src;
+  auto run = [&] (bool enabled = true, bool reset = false, bool hidden = false, bool partial = false) {
+    return q.run(present::eligible(enabled, reset, hidden, partial, src, dst, q.dst, q.src));
+  };
+  const char* fallback = "discard end flush resolve ";
+  CHECK(run() == "discard fold end flush ");
+  CHECK(run(false) == fallback);
+  CHECK(run(true, true) == fallback);
+  CHECK(run(true, false, true) == fallback);
+  CHECK(run(true, false, false, true) == fallback);
+  q.open = false;
+  CHECK(run() == fallback);
+  q.open = true;
+  q.visible = false;
+  CHECK(run() == fallback);
+  q.visible = true;
+  q.stalled = true;
+  CHECK(run() == fallback);
+  q.stalled = false;
+  src.left = 1;
+  CHECK(run() == fallback);
+  src.left = 0;
+  dst.right = 640;
+  CHECK(run() == fallback);
+  dst.right = 800;
+  d.extent.height++;
+  CHECK(run() == fallback);
+  d.extent = s.extent;
+  d.format = MtlFormat::BGRA8Unorm_sRGB;
+  CHECK(run() == fallback);
+  d.format = s.format;
+  s.numLayers = 2;
+  CHECK(run() == fallback);
+  s.numLayers = 1;
+  CHECK(run() == "discard fold end flush ");
+  s.sampleCount = 1;
+  q.dst = nullptr;
+  CHECK(run() == "discard end flush ");
+}
+
 int main() {
+  testPresentResolve();
   constexpr uint64_t ms = 1000000u;
   stats::Window w;
   uint64_t t = 5000u * ms;
@@ -34,6 +126,8 @@ int main() {
 
   rstats::Snapshot rs;
   rs.v[rstats::Frames]        = 60u;
+  rs.v[rstats::PresentFolded]  = 52u;
+  rs.v[rstats::PresentFallback] = 8u;
   rs.v[rstats::RenderPasses]  = 60u * 30u;
   rs.v[rstats::PassesSkipped] = 60u * 2u;
   rs.v[rstats::CmdBufs]       = 60u * 13u;
@@ -116,6 +210,7 @@ int main() {
   CHECK(has(line, "| sh=3 pso=2 wait=1/12.5ms | allocMiB=5000 att=on"));
   CHECK(has(line, " att=on | split=8.0 splitSubmit=6.0 splitXfer=0.0 splitClear=2.0 splitMiB=420.0"));
   CHECK(has(line, " splitMiB=420.0 carried=0.0 carryRefused=0.0 carryCap=0.0"
+                  " presentFold=52 presentFallback=8"
                   " | flushChunk=3.0/21.0 flushRt=0.0/0.0 flushDs=0.0/0.0 flushEndScene=0.0/0.0"
                   " flushTex=0.0/0.0 flushBuf=0.0/2.0 flushThrottle=0.0/0.0 flushWait=0.0/0.0"
                   " flushQuery=0.0/0.0 flushPresent=1.0/0.0 flushOther=0.0/0.0 flushCapped=2.0"
@@ -162,6 +257,7 @@ int main() {
   line = w.take(t, rs, ct, extra, fc, cc, lw);
   std::printf("%s\n", line.c_str());
   // The flush fields are this window's only: 63 Presents, nothing carried over.
+  CHECK(has(line, " presentFold=0 presentFallback=0 "));
   CHECK(has(line, " | flushChunk=0.0/0.0 flushRt=0.0/0.0 "));
   CHECK(has(line, " flushBuf=0.0/0.0 flushThrottle=0.0/0.0 flushWait=2.0/0.0 "));
   CHECK(has(line, " flushPresent=0.0/0.0 flushOther=0.0/0.0 flushCapped=0.0"));

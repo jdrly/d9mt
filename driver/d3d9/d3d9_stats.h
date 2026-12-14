@@ -331,6 +331,9 @@ namespace dxvk::stats {
       };
       const double pn = n ? double(n) : 1.0;
       std::string line = buf;
+      std::snprintf(buf, sizeof(buf), " presentFold=%llu presentFallback=%llu",
+        (unsigned long long)d[rstats::PresentFolded], (unsigned long long)d[rstats::PresentFallback]);
+      line += buf;
       for (uint32_t i = 0u; i < uint32_t(FlushOrigin::Count); i++) {
         std::snprintf(buf, sizeof(buf), "%s flush%s=%.1f/%.1f", i ? "" : " |", kOrigins[i],
           double(fc.flushed[i] - m_fc.flushed[i]) / pn, double(fc.refused[i] - m_fc.refused[i]) / pn);

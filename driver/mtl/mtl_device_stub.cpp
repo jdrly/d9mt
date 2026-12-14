@@ -251,6 +251,10 @@ namespace dxvk {
       env::getEnvVar("D9MT_REORDER_SHADOW_VISITS"), m_appProfile.reorderShadowVisits);
     if (reorderShadowHow == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_REORDER_SHADOW_VISITS is neither 0 nor 1, ignored");
+    if (applyPresentFoldResolve(m_appProfile, env::getEnvVar("D9MT_PRESENT_FOLD_RESOLVE")) == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_PRESENT_FOLD_RESOLVE is neither 0 nor 1, ignored");
+    if (m_appProfile.presentFoldResolve)
+      Logger::info("d9mt: presentFoldResolve on (D9MT_PRESENT_FOLD_RESOLVE)");
     if (applyLowSpin(m_appProfile, env::getEnvVar("D9MT_LOW_SPIN")) == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_LOW_SPIN is neither 0 nor 1, ignored");
     if (m_appProfile.lowSpin)

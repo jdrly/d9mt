@@ -15,6 +15,7 @@
 #include "../wsi/wsi_window.h"
 #include "../wsi/wsi_monitor.h"
 
+#include <memory>
 #include <vector>
 
 namespace dxvk {
@@ -141,11 +142,13 @@ namespace dxvk {
     std::vector<Com<D3D9Surface, false>> m_backBuffers;
 
     Com<D3D9Surface, false>   m_resolveBuffer;
+    std::shared_ptr<bool>     m_csPresentFolded;
 
     RECT                      m_srcRect;
     RECT                      m_dstRect;
     MtlExtent2D               m_swapchainExtent = { 0u, 0u };
     bool                      m_partialCopy = false;
+    bool                      m_firstPresentAfterReset = false;
 
     uint32_t                  m_frameLatencyCap = 0;
 

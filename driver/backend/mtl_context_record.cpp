@@ -1913,6 +1913,7 @@ namespace dxvk::backend {
       for (auto& c : m_pass.clearColor) c = false;
       m_pass.clearDepth = m_pass.clearStencil = false;
       for (auto& r : m_pass.resolveTo) r = nullptr;
+      m_pass.presentResolve = false;
       m_pass.discardDs = false;
       m_pass.discardMask = 0u;
       m_pass.hasReorderedVisits = false;
@@ -2309,6 +2310,11 @@ namespace dxvk::backend {
 
       info.colors[i].texture     = vimpl->owned.handle();
       info.colors[i].load_action = wmtLoad(a.d.load);
+      if (m_pass.presentResolve && m_pass.resolveTo[i]) {
+        a.d.store = attopt::Store::Store;
+        if (unlikely(prof::g_profEnabled))
+          m_rs[rstats::PresentFolded]++;
+      }
       const bool store = a.d.store == attopt::Store::Store;
       if (m_pass.resolveTo[i] != nullptr) {
         info.colors[i].store_action = store
