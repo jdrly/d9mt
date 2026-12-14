@@ -310,6 +310,10 @@ The experimental `D9MT_LIMIT_FRAME_LEAD` setting caps submitted frames awaiting 
 completion per swapchain. Try `1`, `2` or `3` to trade CPU/GPU overlap for potentially
 lower input latency. Both app profiles default to `0` (off).
 
+[`D9MT_PRESENT_DEADLINE=1`](docs/configuration.md#present-deadline) requests presentation
+one refresh ahead for visible foreground windows at vsync interval 1. This can add
+latency. Both profiles default to `0` (off). ProMotion pacing takes precedence.
+
 On a variable-refresh display, try [`D9MT_PROMOTION=1`](docs/configuration.md#promotion)
 with vsync at interval 1. This experiment uses the panel's shortest refresh interval
 to pace presentation. Both app profiles default to `0` (off). Watch for tearing.

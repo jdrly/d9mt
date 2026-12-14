@@ -299,7 +299,7 @@ namespace dxvk::backend {
         m_screenBreak.store(true);
     }
 
-    MtlScreenState screenState() override {
+    MtlScreenState screenState(double targetInterval) override {
       MtlScreenState st;
       if (m_layer) {
         WMTLayerProps props = { };
@@ -310,7 +310,9 @@ namespace dxvk::backend {
       if (m_view) {
         WMTViewPresentInfo info = { };
         info.promotion = m_device->appProfile().promotion;
+        info.target_interval_s = targetInterval;
         MetalView_presentInfo(m_view, &info);
+        st.deadlineS    = info.deadline_s;
         st.foreground   = info.foreground != 0u;
         st.windowValid  = info.valid != 0u;
         st.fullscreen   = info.fullscreen != 0u;

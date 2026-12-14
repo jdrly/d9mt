@@ -277,6 +277,9 @@ namespace dxvk {
     const auto promotion = applyPromotion(m_appProfile, std::getenv("D9MT_PROMOTION"));
     if (promotion == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_PROMOTION is neither 0 nor 1, ignored");
+    const auto deadline = applyStrictSwitch(std::getenv("D9MT_PRESENT_DEADLINE"), m_appProfile.presentDeadline);
+    if (deadline == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_PRESENT_DEADLINE is neither 0 nor 1, ignored");
     const auto drawRange = applyStrictSwitch(std::getenv("D9MT_DRAW_VB_RANGE"), m_appProfile.drawVbRange);
     if (drawRange == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_DRAW_VB_RANGE is neither 0 nor 1, ignored");
@@ -287,6 +290,8 @@ namespace dxvk {
       discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow)
       + ", promotion " + (m_appProfile.promotion ? "on" : "off")
       + (promotion == AppProfileOverride::Used ? " (D9MT_PROMOTION)" : "")
+      + ", presentDeadline " + (m_appProfile.presentDeadline ? "on" : "off")
+      + (deadline == AppProfileOverride::Used ? " (D9MT_PRESENT_DEADLINE)" : "")
       + ", drawVbRange " + (m_appProfile.drawVbRange ? "on" : "off")
       + (drawRange == AppProfileOverride::Used ? " (D9MT_DRAW_VB_RANGE)" : "")
       + ", abUsedMask " + (m_appProfile.abUsedMask ? "on" : "off")

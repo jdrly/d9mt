@@ -2292,6 +2292,7 @@ struct WMTPresentRecord {
   double presented_s; /* MTLDrawable.presentedTime; 0 = never shown (dropped) */
 };
 
+#pragma pack(push, 8)
 struct WMTViewPresentInfo {
   uint32_t valid;               /* 0 until the main thread has answered once */
   uint32_t fullscreen;          /* the window has NSWindowStyleMaskFullScreen */
@@ -2300,7 +2301,11 @@ struct WMTViewPresentInfo {
   double screen_max_interval_s; /* NSScreen.maximumRefreshInterval (> min: adaptive sync) */
   uint32_t promotion;
   uint32_t foreground;
+  double target_interval_s;
+  double deadline_s;
 };
+#pragma pack(pop)
+STATIC_ASSERT(sizeof(WMTViewPresentInfo) == 56);
 
 /* a presented-time stream (one per presenter; 0 if out of memory) and its owner's release; a
  * stream lives on until the last pending presented handler has run */
@@ -2312,7 +2317,8 @@ WINEMETAL_API void MetalPresentStream_release(obj_handle_t stream);
  * WMT_PRESENT_TRACKED_BREAK: first a break marker (a record with both times -1: no on-screen
  * interval spans it) */
 #define WMT_PRESENT_TRACKED_BREAK 0x1u
-WINEMETAL_API void MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double after,
+#define WMT_PRESENT_AT_TIME 0x2u
+WINEMETAL_API void MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double time_s,
                                                 uint32_t flags);
 
 /* the stream's owner only: copies up to max records out, strictly in present order (a gap in
