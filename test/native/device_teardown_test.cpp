@@ -7,6 +7,12 @@
 //    a committed prefix of the dropped serial, covered by no signal, may still reference them.
 // It builds against a tree without #63 too, where the abandoned case fails.
 //   scripts/test-residency.sh (builds it with the extraction; also against another tree's driver/)
+#include "../../bridge/unix/exit_trace.h"
+#include "../../driver/util/util_exit_trace.h"
+
+#include <cassert>
+#include <cstdlib>
+#include <string_view>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
@@ -57,7 +63,67 @@ namespace dxvk::backend {
 
 using namespace dxvk::backend;
 
+static exit_trace timeline = {};
+
+static void mark(const char* event) {
+  exit_record(&timeline, 100 + timeline.next, 7, 42, event);
+}
+
+static std::string_view record(unsigned slot) {
+  return {timeline.lines[slot], EXIT_WIDTH};
+}
+
+static void testTrace() {
+  mark("disabled");
+  assert(timeline.next == 0 && !timeline.lines);
+
+  char path[] = "/tmp/d9mt-test-XXXXXX";
+  if (exit_trace_open(&timeline, path))
+    std::abort();
+  unlink(path);
+  { dxvk::ExitScope scope("off enter", "off leave"); }
+  assert(timeline.next == 0);
+  dxvk::exitSink = mark;
+  {
+    dxvk::ExitScope device("device-body enter", "device-body leave");
+    dxvk::ExitScope workers("compile-stop enter", "compile-stop leave");
+  }
+  dxvk::exitSink = nullptr;
+  assert(timeline.next == 4);
+  assert(record(0).find("#0000000000 00000000000000000100 0000000007 0000000042 device-body enter ") == 0);
+  assert(record(1).find("compile-stop enter") != std::string_view::npos);
+  assert(record(2).find("compile-stop leave") != std::string_view::npos);
+  assert(record(3).find("device-body leave") != std::string_view::npos);
+
+  for (auto [result, text] : { std::pair{EXIT_ATTEMPTED, "archive enter attempted"},
+                               std::pair{EXIT_COMPLETED, "archive leave completed"},
+                               std::pair{EXIT_EMPTY, "archive skipped empty"},
+                               std::pair{EXIT_BUSY, "archive leave busy"},
+                               std::pair{EXIT_FAILED, "archive leave failed"},
+                               std::pair{EXIT_ASYNC, "archive async"},
+                               std::pair{EXIT_TIMEOUT, "archive-wait timeout"} }) {
+    mark(exit_flush_result(result));
+    assert(record(timeline.next - 1).find(text) != std::string_view::npos);
+  }
+
+  while (timeline.next < EXIT_LINES)
+    mark("fill");
+  exit_record(&timeline, UINT64_MAX, UINT32_MAX, UINT32_MAX,
+              "long event that must be truncated before crossing a slot boundary");
+  assert(record(0).find("#0000000128 18446744073709551615 4294967295 4294967295 long event") == 0);
+  assert(record(0).back() == '\n' && record(1).find("#0000000001 ") == 0);
+  timeline.tags[1] = 3;
+  mark("busy");
+  assert(record(1).find("#0000000001 ") == 0);
+  timeline.tags[2] = 6;
+  mark("stale");
+  assert(record(2).find("#0000000002 ") == 0);
+  munmap(timeline.lines, EXIT_LINES * EXIT_WIDTH);
+  timeline = {};
+}
+
 int main() {
+  testTrace();
   for (bool abandoned : { false, true }) {
     g_samplerReleases = g_dssReleases = g_drains = 0u;
     { auto dev = std::make_unique<MtlDeviceImpl>();

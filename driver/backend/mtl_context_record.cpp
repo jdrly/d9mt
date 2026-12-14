@@ -12,6 +12,7 @@
 #include <tuple>
 
 #include "../util/log/log.h"
+#include "../util/util_exit_trace.h"
 #include "../util/util_env.h"
 #include "../util/util_string.h"
 #include "../util/util_d9mt_debug.h"
@@ -182,6 +183,7 @@ namespace dxvk::backend {
   }
 
   MtlContextImpl::~MtlContextImpl() {
+    ExitScope trace("context-body enter", "context-body leave");
     // A prefix committed under the open serial may still run: complete the serial, so the
     // tracker's drain (which waits for submitted serials only) waits for it too.
     if (m_serialPrefixCommitted || m_completePending)

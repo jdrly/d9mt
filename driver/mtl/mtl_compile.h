@@ -12,6 +12,7 @@
 #include "../util/thread.h"
 #include "../util/util_env.h"
 #include "../util/log/log.h"
+#include "../util/util_exit_trace.h"
 #include "../util/util_string.h"
 #include "../util/rc/util_rc.h"
 #include "../util/rc/util_rc_ptr.h"
@@ -133,6 +134,7 @@ namespace dxvk {
 
       m_cond.notify_all();
 
+      ExitScope trace("compile-join enter", "compile-join leave");
       for (auto& t : m_threads)
         t.join();
     }
