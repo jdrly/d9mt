@@ -186,6 +186,11 @@ off changes every vertex shader's metallib and no pixel shader's.
 `OLD_BRIDGE=<the predecessor's winemetal.so>` makes the predecessor table with
 that bridge itself and compares it row by row first.
 
+For the portable PSO archive health checks, run
+`cc -std=gnu11 bridge/tests/pso_health_test.c -o build/pso_health_test && build/pso_health_test`
+after creating `build/`. On a Mac, run `D9MT_PSO_HEALTH=1 scripts/test-compile-mt.sh`
+and compare the cold and warm [archive reports](configuration.md#pso-archive-diagnostics).
+
 `scripts/test-pso-partition.sh` (after `scripts/build-bridge.sh`; no Wine) checks the
 PSO archives' partition, `os-<build>-<gpu>-c<identity>-t<T>`: this build's
 identity and AIR target, 0.1.7's and other identities' directories removed,

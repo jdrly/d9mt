@@ -179,6 +179,7 @@ passes have their own load/store rules).
 | `D9MT_AIR_LEGACY=1` | the support switch: the AIR versions d9mt wrote before 0.1.8 (AIR 2.7 / Metal 3.0, `air64-apple-macosx15.0.0`, container 2.7; VERS 2.7 on macOS 26, 2.9 on 27). For a Mac where the per-macOS target fails; set it with `D9MT_AIR_CACHE=<separate path>`, since a cache file keeps one target's table and drops the other's |
 | `D9MT_DUMP_TRIGGER=1` | backbuffer dump for the test scripts (`C:/d9mt-test/DUMP` trigger) |
 | `D9MT_GPUCAPTURE=<n>\|trigger`, `D9MT_GPUCAPTURE_COMMITS` | Xcode GPU trace to `/tmp/d9mt.gputrace` |
+| `D9MT_PSO_HEALTH=0` | Only `1` enables `d9mt: PSO_HEALTH` reports for PSO archives. Compare two launches with the same cache. See [PSO archive diagnostics](#pso-archive-diagnostics). |
 | `D9MT_PSO_FLUSH_EVERY` | pipelines between archive flushes (default 256) |
 | `D9MT_PSO_ASYNC_FLUSH` | `1`: the pipeline archive is flushed by its own thread at a quiet moment (`D9MT_PSO_FLUSH_EVERY` pipelines pending and no build for 2 s, anything pending and no build for 10 s, or between two builds once a flush is 60 s overdue: new builds then hold off until the flush has the lock), not by the build that made it due (#11), and not at exit; pipelines built in a session's last 10 s aren't saved. A build that arrives during a flush still waits for it. `0` (the default): the build that makes a flush due writes it, and once at exit, when the bridge's DLL is detached (on a thread of its own; exit waits for it at most 5 s, #191) |
 | `D9MT_PSO_FLUSH_FORCE_MS=<n>` | with `D9MT_PSO_ASYNC_FLUSH=1`: the deadline after which an overdue archive flush goes between two builds, in ms (default 60000). Tests only (`scripts/test-compile-mt.sh`) |
@@ -192,3 +193,29 @@ passes have their own load/store rules).
 | `D9MT_SAMPLER_LOD_BIAS` | exactly `0`: samplers get no LOD bias on Apple10 GPUs (M5) either, as on older GPUs, for an A/B of `D3DSAMP_MIPMAPLODBIAS`. Unset, empty or `1`: the GPU decides. Apple10 GPUs apply the bias of each sampler with mip filtering, `D3DSAMP_MIPMAPLODBIAS` plus `d3d9.samplerLodBias`, raised to 0 if negative when `d3d9.clampNegativeLodBias` is on (`MTLSamplerDescriptor.lodBias`, clamped to Metal's range of -16 to 15.984 and rounded to its steps of 1/64). GPUs before Apple10 have no sampler LOD bias and get none, and nothing turns it on there. Another value is the default, with a warning. Read once per device; a start-up line names the result (`D9MT: sampler LOD bias on (Apple10 GPU)`, `off (GPU before Apple10)` or `off (D9MT_SAMPLER_LOD_BIAS=0)`, `driver/backend/mtl_sampler_bias.h`) |
 | `D9MT_NO_SAMEVIEW_SKIP`, `D9MT_NO_PSOMRU`, `D9MT_NOPSOCACHE`, `D9MT_NO_PASSMERGE`, `D9MT_NO_RULE_{B,C,E,F}`, `D9MT_NOCOLORCLEAR`, `D9MT_NO_AB`, `D9MT_RTSKIP`, `D9MT_STALL_PACE=0` | A/B escape hatches that turn individual optimizations off |
 | `PROFILE_INSTRUMENT=1` (build) + `D9MT_PROFILE_INSTRUMENT=1` | per-function CPU profiler build: never a release or player build. `scripts/build-driver.sh` compiles the TUs named in `INSTRUMENT_TUS` (file names separated by spaces; default the backend's CS-thread draw loop: `mtl_context_record.cpp mtl_context_transfer.cpp mtl_pso_cache.cpp mtl_submission.cpp mtl_device_impl.cpp mtl_ring.cpp mtl_residency.cpp`) with `-finstrument-functions`, skipping the functions whose qualified name (without parameters) contains an entry of `INSTRUMENT_EXCLUDE` (comma-separated; it replaces the default, `INSTRUMENT_EXCLUDE_DEFAULT` in the script, which leaves out trivial helpers such as `operator->`, `dxvk::Com<`, `dxvk::bit::`, the dirty flags' `dxvk::Flags<` and `D3D9DeviceLock`: each instrumented call costs two hook calls, which land in its caller's self time). For the game thread's front end: `PROFILE_INSTRUMENT=1 INSTRUMENT_TUS="d3d9_device.cpp d3d9_constant_buffer.cpp d3d9_stateblock.cpp dxvk_cs.cpp d3d9_multithread.cpp"` (the last for a contended device lock's wait, `LockContested`, as a row of its own). A name that is no TU of the DLL stops the build. Without `PROFILE_INSTRUMENT=1` neither variable changes the build. At run time each thread writes its table to stderr when 10 s have passed since its last table, checked once every 8192 returns of its outermost instrumented call (a thread that makes few calls writes less often), and at exit: `D9MTINST BEGIN tid=… base=… ns_per_tick=… dropped=… overflow=… at=period\|exit name=<the thread's description, e.g. dxvk-cs, as it was at the thread's first and every 2^20th return from an instrumented call; - without one; the rest of the line>`, then `D9MTINST F <offset from base> <calls> <self ns> <total ns>` per function, cumulative since the thread's first call; the offsets name functions through the same DLL's symbols (`x86_64-w64-mingw32-nm -C`) |
+
+## PSO archive diagnostics
+
+Set `D9MT_PSO_HEALTH=1` for two launches and filter stderr for `d9mt: PSO_HEALTH`.
+Compare the first run's flushes with the next run's `partition` (OS build, GPU, first eight
+bytes of the effective AIR identity and AIR target) and `loaded` count. Unset or `0` disables
+the reports. The switch leaves archive policy and verification unchanged.
+
+- Startup totals are files/bytes. `discovered` includes other partitions. `rejected` covers
+  everything outside `loaded`. Zero rejection categories are omitted. `mismatch_pruned`
+  counts files selected for removal under an exclusive lease, `mismatch_lease` those kept
+  because the lease was unavailable and `mismatch_kept` those kept without an AIR identity.
+  `retention` covers both session and archive limits. `bad_sum` means missing or invalid
+  checksum, `malformed` a bad session name, unreadable archive or size mismatch (including
+  truncation), and `metal_rejected` a verified file Metal refused. Scans are best effort.
+  Unreadable partitions and missing metadata can undercount files or bytes (`scan_errors`).
+- Writer totals are cumulative. `flushes` counts published archives and `failed` counts
+  unsuccessful attempts. `serialized` counts successful render builds between flush attempts
+  credited to published archives. Metal exposes no unique entry count. `pending` is the
+  writer's queue, sampled at `exit_tail` before any exit flush. A busy lock or killed process
+  can prevent the exit report. `writer_wait_ns` measures blocking writer lock acquisition and
+  `writer_stall_ns` measures writes under that lock, including checksumming and publication.
+- After each successful render pipeline creation, a separate lookup with the same descriptor
+  tries each loaded archive until one supplies a pipeline (`archive_backed`) or none does
+  (`miss`, including no archives). This tests availability. Metal does not report which
+  lookup the compiler used. The extra lookups, metadata scans and logging can affect timing.
