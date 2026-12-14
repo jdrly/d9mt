@@ -7,8 +7,9 @@
 //
 // Header-only and dependency-free (test/native/stats_test.cpp).
 
-#include <atomic>
 #include <cstdint>
+#include <cstring>
+#include <mutex>
 
 namespace dxvk::rstats {
 
@@ -98,20 +99,19 @@ namespace dxvk::rstats {
   public:
 
     void publish(const uint64_t (&local)[Count]) {
-      for (uint32_t i = 0u; i < Count; i++)
-        m_v[i].store(local[i], std::memory_order_relaxed);
+      std::lock_guard<std::mutex> lock(m_mutex);
+      std::memcpy(m_snapshot.v, local, sizeof(local));
     }
 
     Snapshot snapshot() const {
-      Snapshot s;
-      for (uint32_t i = 0u; i < Count; i++)
-        s.v[i] = m_v[i].load(std::memory_order_relaxed);
-      return s;
+      std::lock_guard<std::mutex> lock(m_mutex);
+      return m_snapshot;
     }
 
   private:
 
-    std::atomic<uint64_t> m_v[Count] = { };
+    mutable std::mutex m_mutex;
+    Snapshot m_snapshot;
 
   };
 
