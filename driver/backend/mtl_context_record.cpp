@@ -65,7 +65,9 @@ namespace dxvk::backend {
 
     m_inpassClear = m_device->appProfile().inpassClear && !deferredPassesEnabled();
     m_reorderShadowVisits = m_device->appProfile().reorderShadowVisits && m_attOpt;
-    m_keepPassOverVisit = (m_device->appProfile().keepPassOverClearVisit || m_reorderShadowVisits) && m_attOpt;
+    m_clearVisitCarry = m_device->appProfile().clearVisitCarry && m_attOpt;
+    m_keepPassOverVisit = (m_device->appProfile().keepPassOverClearVisit && m_attOpt)
+                       || m_reorderShadowVisits || m_clearVisitCarry;
     m_dropUnusedDs = m_device->appProfile().dropUnusedDepthAttachment && m_attOpt;
     if (const char* poolEnv = std::getenv("D9MT_SHADOW_POOL_SIZE"); poolEnv && *poolEnv) {
       char* end = nullptr;
@@ -670,8 +672,13 @@ namespace dxvk::backend {
       return;
     }
     m_submitReason = reason;
-    submit(false);
-    beginRecording();
+    if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
+      prof::bump(m_visitPending ? prof::CntPassCloseRt : prof::CntPassCloseSubmit);
+      closePass();
+    } else {
+      submit(false);
+      beginRecording();
+    }
     if (status) {
       status->submissionId = m_currentSerial;
       status->completed    = false;
@@ -836,13 +843,11 @@ namespace dxvk::backend {
     m_passFeedbackLoop = uint32_t(feedbackLoop);
 
     if (m_pass.active) {
-      /* keepPassOverClearVisit: keep the open pass and hold the new targets as a visit, until
-       * it draws or anything else needs the pass to end. Only for targets that share no image
-       * with the open pass (a clear of one of its attachments must end it), and not while a
-       * carried flush waits for this pass's end: ending it here completes that flush, and the
-       * work stamped until the visit ends would get the next serial (queries, uploads). */
+      const bool reorderActive = m_reorderShadowVisits && !m_reorderFallback;
       if (m_keepPassOverVisit && !rtSkipOn && !noSameViewSkip
-       && (!m_completePending || (m_reorderShadowVisits && !m_reorderFallback))) {
+       && (!m_completePending || m_clearVisitCarry || reorderActive)
+       && (!m_clearVisitCarry || reorderActive
+        || (!openFeedbackLoop && !uint32_t(feedbackLoop) && m_activeOcclusion.empty()))) {
         bool disjoint = true;
         auto img = [] (const Rc<MtlTextureView>& v) { return v != nullptr ? v->image.ptr() : nullptr; };
         const Rc<MtlTextureView>* mine[5] = { &m_pass.targets.color[0], &m_pass.targets.color[1],
@@ -2136,13 +2141,15 @@ namespace dxvk::backend {
       return false;
 
     const bool reorderActive = m_reorderShadowVisits && !m_reorderFallback;
+    if (m_clearVisitCarry && !reorderActive && (m_passFeedbackLoop || !m_activeOcclusion.empty()))
+      return false;
     if (m_visitDrawing) {
       if (!reorderActive || m_pass.encoder || m_savedScene.pass.encoder)
         return false;
     } else {
       if (!m_pass.active || m_pass.encoder)
         return false;
-      if (m_visitPending && !reorderActive)
+      if (m_visitPending && !m_clearVisitCarry && !reorderActive)
         return false;
     }
 
@@ -3070,7 +3077,7 @@ namespace dxvk::backend {
       else if (!deferredPassesEnabled() && m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes)
         abortDrawingVisit(ShadowFallbackReason::EarlyEnc);
     } else if (unlikely(m_visitPending)) {
-      if (!tryBeginDrawingVisit())
+      if (!m_reorderShadowVisits || !tryBeginDrawingVisit())
         realizeVisit();
     }
     if (!m_pass.pending && !m_pass.active)

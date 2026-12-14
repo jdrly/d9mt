@@ -18,6 +18,7 @@
 // It builds against a tree without #63 too (commit_path_sig.h), where the detach cases fail.
 //   scripts/test-residency.sh (builds it with the extraction; also against another tree's driver/)
 #include <array>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <algorithm>
@@ -76,13 +77,13 @@ namespace dxvk {
 namespace dxvk::backend {
 
   namespace prof {
-    enum Zone { Submit };
-    enum Counter { CntPassCloseSubmit };
+    enum Zone { Submit, PrepareDraw };
+    enum Counter { CntPassCloseSubmit, CntPassCloseRt, CntPassCloseClear, CntPassCloseXfer };
     struct Scope { explicit Scope(Zone) { } };
     static inline void bump(Counter) { }
     static bool g_profEnabled = false;
   }
-  namespace rstats { enum { CmdBufs = 0 }; }
+  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, Count }; }
   namespace lifetime {
     static inline void checkSubmitSerial(uint64_t, uint64_t) { }
     static inline void beginTeardown() { }
@@ -91,7 +92,7 @@ namespace dxvk::backend {
   static void gpuCaptureBeforeCommit(obj_handle_t) { }
   static void gpuCaptureAfterCommit() { }
 
-  enum : uint32_t { DirtyEverything = ~0u };
+  enum : uint32_t { DirtyPso = 1, DirtyViewport = 2, DirtyEverything = ~0u };
 
   // WmtRef<CommandBufferTag>: counts releases of a live handle.
   class WmtCommandBuffer {
@@ -161,6 +162,7 @@ namespace dxvk::backend {
     }
     void retireAfter(uint64_t, std::function<void()> f) { g.retireAfter++; retirements.push_back(std::move(f)); }
     void waitFor(uint64_t) { g.waits++; }
+    uint64_t completedSerialCached() { return 0u; }
     uint64_t completedSerial() { return hold ? 0u : next - 1u; }
     void processRetirements(uint64_t) { g.processed++; }
   };
@@ -184,11 +186,47 @@ namespace dxvk::backend {
     FakeRing&        uploadRing()  { return ring; }
     obj_handle_t wmtDevice() const { return 0xd1u; }
     obj_handle_t wmtQueue()  const { return 0x9u; }
-    void setCarryOpen(bool) { }
+    bool carryOpen = false;
+    void setCarryOpen(bool open) { carryOpen = open; }
   };
 
+  namespace d9mtdbg { enum { NoSameViewSkip = 1 }; int flags() { return 0; } }
+  using SubmissionTracker = FakeSubmissions;
+  using MtlFeedbackLoopMask = uint32_t;
+  struct MtlSubmitStatus { uint64_t submissionId; bool completed; };
+  template<typename T> struct Rc : std::shared_ptr<T> {
+    using std::shared_ptr<T>::shared_ptr;
+    Rc(T* p) : std::shared_ptr<T>(p) {}
+    T* ptr() const { return this->get(); }
+  };
+  struct MtlTexture { uint64_t bytes; uint32_t attVisitEpoch; };
+  using MtlTextureImpl = MtlTexture;
+  struct MtlTextureView {
+    Rc<MtlTexture> image;
+    struct { int format = 0; } key;
+  };
+  struct MtlRenderTargets {
+    static constexpr uint32_t MaxColorTargets = 4;
+    Rc<MtlTextureView> color[4], depthStencil;
+  };
+  enum class MtlQueryType { Occlusion };
+  struct MtlQuery { uint64_t serial = 0; FakeSubmissions* tracker; MtlQueryType type = MtlQueryType::Occlusion; };
+  using MtlBackendQuery = MtlQuery;
+  using MtlEvent = MtlQuery;
+  using MtlBackendEvent = MtlEvent;
+  struct MtlBuffer {};
+  struct MtlAllocation {};
+  static bool sameAttachment(const Rc<MtlTextureView>& a, const Rc<MtlTextureView>& b) { return a == b; }
+
   struct MtlContextImpl {
-    struct { bool active = false; } m_pass;
+    struct PendingPass {
+      MtlRenderTargets targets;
+      bool active = false, pending = false, clearDepth = false, clearStencil = false, clearColor[4] = {};
+      bool presentResolve = false, discardDs = false, hasReorderedVisits = false;
+      uint32_t discardMask = 0, epoch = 0;
+      obj_handle_t encoder = 0;
+      Rc<MtlTexture> resolveTo[4];
+    } m_pass, m_visit;
     struct StageBinding { uint32_t pushExtent = 0u, pushDirtyHi = 0u; uint64_t abGpuAddress = 0u; };
 
     FakeDevice*      m_device = nullptr;
@@ -203,7 +241,7 @@ namespace dxvk::backend {
     uint32_t         m_carries = 0u;
     uint32_t         m_dirty = 0u;
     bool             m_prefixWork = true, m_serialPrefixCommitted = false, m_completePending = false, m_frameEnding = false;
-    uint64_t         m_rs[1] = { };
+    uint64_t         m_rs[rstats::Count] = { };
     std::array<StageBinding, 2> m_bindings = { };
     std::vector<std::shared_ptr<FakeResource>> m_keepAlive;
     std::unique_ptr<RetireBatch> m_retire = std::make_unique<RetireBatch>();
@@ -225,8 +263,49 @@ namespace dxvk::backend {
 
     RetireBatch& retireBatch() { return *m_retire; }
     void emitProducerBarrier(obj_handle_t, uint64_t, uint64_t = 0u) { }
+#if HAS_CLEAR_CARRY
+    static constexpr uint32_t kMaxCarriesPerSerial = 2, kMaxCarriesPerSerialReorder = 64, kAttDepth = 4;
+    enum class ShadowFallbackReason { Other, Transfer, Query, VisitColor, VisitSamples, EarlyEnc };
+    bool m_clearVisitCarry = true, m_keepPassOverVisit = true, m_earlyCommit = true, m_attOpt = true;
+    bool m_reorderShadowVisits = false, m_reorderFallback = false, m_earlyCommitAlways = false;
+    bool m_visitPending = false, m_visitDrawing = false, m_argTablesBound = false, m_narrowBarrier = false;
+    uint32_t m_visitFeedback = 0, m_passFeedbackLoop = 0, m_visitClears = 0, m_attEpoch = 0;
+    uint32_t m_splitClears = 0, m_splitXfers = 0;
+    uint64_t m_earlyCommitMinBytes = 8ull << 20, firstWork = 0;
+    const char* m_submitReason = nullptr;
+    std::vector<int> m_activeOcclusion;
+    struct { PendingPass pass; uint32_t feedbackLoop; } m_savedScene;
+    struct { bool scissorEmpty = false; } m_viewport;
+    struct { void reset() {} int approxBytes() { return 0; } } m_cmdChunk;
+    static constexpr int kCmdChunkFlushBytes = 1;
+    bool deferredPassesEnabled() { return false; }
+    uint64_t attBytes(MtlTexture* t, uint32_t) { return t->bytes; }
+    void beginRecording() {
+      m_currentSerial = m_device->subs.nextSerial();
+      m_cmdbuf = WmtCommandBuffer::adopt(++g_nextCmdbuf);
+      m_prefixWork = false;
+    }
+    void ensureCommandBuffer() { firstWork = m_currentSerial; }
+    void materializePass() { firstWork = m_currentSerial; }
+    bool createPassEncoder(bool, bool dry = false) { return !dry; }
+    void flushCmdChunk() {}
+    void flushPendingClears() {}
+    void recordPassEntry() {}
+    void splitNoteClosed() {}
+    void markVertexHazards() {}
+    void attApplyAfter() {}
+    bool tryBeginDrawingVisit() { std::abort(); }
+    void finishDrawingVisit() { std::abort(); }
+    void abortDrawingVisit(ShadowFallbackReason) { std::abort(); }
+    void noteReorderFallback(ShadowFallbackReason) { std::abort(); }
+    bool drawWritesAnyColor(const PendingPass&) { return false; }
+    bool drawSamplesTarget(const PendingPass&, const MtlTexture*) { return false; }
+    void ensureVisBuffer() { firstWork = m_currentSerial; }
+#include "carry.inc"
+#else
     void closePass() { }
     void realizeVisit() { }   // no visit (keepPassOverClearVisit) in these cases
+#endif
     void flushFramePasses() { }
     void armCanary() { g.canaryArms++; }
     void checkCanaries(uint64_t) { g.canaryChecks++; }
@@ -267,6 +346,72 @@ struct Setup {
     g = Counts();
   }
 };
+
+#if HAS_CLEAR_CARRY
+static MtlRenderTargets targets(uint64_t bytes = 8ull << 20) {
+  MtlRenderTargets t;
+  t.depthStencil = new MtlTextureView();
+  t.depthStencil->image = new MtlTexture{bytes, 0};
+  return t;
+}
+
+static void testClearCarry() {
+  prof::g_profEnabled = true;
+  enum Case { Keep, Draw, Overlap, Feedback, Query, Transfer, Lock, Flush, Cap, Small, Idle, Always, ActiveQuery, Off };
+  for (Case test : { Keep, Draw, Overlap, Feedback, Query, Transfer, Lock, Flush, Cap, Small, Idle, Always, ActiveQuery, Off }) {
+    Setup s(true, false);
+    auto& c = s.ctx;
+    c.m_pass.active = true;
+    c.m_pass.targets = targets(c.m_earlyCommitMinBytes - (test == Small));
+    c.m_currentSerial = s.dev.subs.next = 2;
+    c.m_frameLastSerial = 1;
+    s.dev.subs.hold = test != Idle && test != Always;
+    c.m_earlyCommitAlways = test == Always;
+    c.m_clearVisitCarry = test != Off;
+    if (test == ActiveQuery)
+      c.m_activeOcclusion.push_back(1);
+    c.flushCommandList("rt", nullptr, true);
+    if (test == Small || test == Idle || test == ActiveQuery) {
+      assert(!c.m_completePending && g.onSubmit == 1 && c.m_rs[rstats::CarryRefused] == (test == Idle));
+      continue;
+    }
+    assert(c.m_completePending && c.m_currentSerial == 2 && g.onSubmit == 0 && g.queueCommits == 1);
+    auto visit = targets();
+    if (test == Overlap)
+      visit.depthStencil->image = c.m_pass.targets.depthStencil->image;
+    c.bindRenderTargets(std::move(visit), test == Feedback);
+    if (test != Overlap && test != Feedback && test != Off) {
+      assert(c.m_visitPending && c.m_pass.active);
+      c.m_visit.clearDepth = true;
+      c.flushCommandList("rt", nullptr, true);
+      assert(c.m_currentSerial == 2 && c.m_visitPending && c.m_rs[rstats::FlushesCarried] == 2);
+      if (test == Keep || test == Always) {
+        c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), 0);
+        assert(c.m_pass.active && !c.m_visitPending && c.m_completePending && c.m_rs[rstats::VisitsKept] == 1);
+        c.invalidateBuffer(nullptr, new MtlAllocation());
+        Rc<MtlEvent> event = new MtlEvent();
+        c.signalGpuEvent(event);
+        assert(c.m_pass.active && s.dev.carryOpen && event->serial == 2 && !g.onSubmit);
+        c.flushCommandList(nullptr, nullptr, false);
+        assert(!s.dev.carryOpen && g.onSubmit == 1 && event->serial < s.dev.subs.next);
+        continue;
+      }
+      if (test == Draw) c.prepareDraw();
+      if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer);
+      if (test == Lock) c.invalidateBuffer(nullptr, new MtlAllocation());
+      if (test == Query) c.beginQuery(new MtlQuery());
+      if (test == Flush || test == Cap) {
+        c.flushCommandList(nullptr, nullptr, test == Cap);
+        assert(c.m_rs[rstats::CarryCapped] == (test == Cap));
+      } else {
+        assert(c.firstWork == 3);
+      }
+    }
+    assert(!c.m_pass.active && !c.m_visitPending && !c.m_completePending && c.m_currentSerial == 3 && g.onSubmit == 1);
+  }
+  prof::g_profEnabled = false;
+}
+#endif
 
 struct Slot : FakeResource {
   std::shared_ptr<int> scaler;
@@ -381,6 +526,9 @@ int main(int argc, char** argv) {
   testMetalFX();
   if (argc == 2 && std::string(argv[1]) == "--metalfx")
     return 0;
+#if HAS_CLEAR_CARRY
+  testClearCarry();
+#endif
   for (bool withInit : { false, true }) {
     const char* tag = withInit ? " (with hoisted uploads)" : "";
     char what[128];

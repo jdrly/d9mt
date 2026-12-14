@@ -553,6 +553,7 @@ namespace dxvk::backend {
     bool         m_attOpt = false;
     bool         m_inpassClear = false;   // the app profile's inpassClear, without D9MT_DEFERRED
     bool         m_keepPassOverVisit = false;  // keepPassOverClearVisit (or reorderShadowVisits), with m_attOpt
+    bool         m_clearVisitCarry = false;
     bool         m_reorderShadowVisits = false; // app profile's reorderShadowVisits (C11), with m_attOpt
     bool         m_reorderFallback = false;     // Option A: fell back to D3D9 order for the rest of this frame
     bool         m_shadowPoolWarned = false;    // logged once on shadow-map backing pool exhaustion
