@@ -1811,11 +1811,11 @@ MetalView_visibility(obj_handle_t view) {
 }
 
 WINEMETAL_API void
-MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double after, uint32_t flags) {
+MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double time_s, uint32_t flags) {
   struct unixcall_present_tracked params;
   params.drawable = drawable;
   params.stream = stream;
-  params.after = after;
+  params.time_s = time_s;
   params.flags = flags;
   params.pad = 0;
   UNIX_CALL(213, &params);

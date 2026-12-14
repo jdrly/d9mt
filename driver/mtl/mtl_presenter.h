@@ -41,6 +41,7 @@ namespace dxvk {
     double   screenMaxFps  = 0.0;
     double   minIntervalS  = 0.0;
     double   maxIntervalS  = 0.0;
+    double   deadlineS     = 0.0;
   };
 
   struct MtlPresenterDesc {
@@ -110,7 +111,7 @@ namespace dxvk {
     // The layer's and its window's present-relevant state (never blocks: the window's values are
     // the ones AppKit published last, and each call asks the main thread for fresh ones). Read
     // for SCREEN-INFO: every second under D9MT_PROFILE, otherwise at InfoCadence's Presents.
-    virtual MtlScreenState screenState() { return MtlScreenState(); }
+    virtual MtlScreenState screenState(double = 0.0) { return MtlScreenState(); }
 
     // D9MT_PROFILE only: identifies this presenter's stream (unique in the process, never reused;
     // 0 = no stream), so the SCREEN window breaks its interval chain when the presenter changes.

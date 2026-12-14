@@ -393,7 +393,8 @@ namespace dxvk {
     if (hDestWindowOverride != nullptr)
       window = hDestWindowOverride;
 
-    const bool promotion = m_device->appProfile().promotion;
+    const auto& profile = m_device->appProfile();
+    const bool promotion = profile.promotion;
     if (m_window != window) {
       m_overlayBreak = true;
       if (promotion && m_wctx && m_wctx->presenter)
@@ -496,6 +497,7 @@ namespace dxvk {
       }
       UpdateTargetFrameRate(presentInterval);
       double minDuration = capped ? m_capPlan.minDurationS : 0.0;
+      double deadlineS = 0.0;
       bool syncChanged = false;
       if (unlikely(promotion) && m_wctx->presenter) {
         const auto& presenter = m_wctx->presenter;
@@ -515,6 +517,17 @@ namespace dxvk {
         if (!pacing.displaySync)
           minDuration = pacing.minDurationS;
       }
+      if (unlikely(profile.presentDeadline) && m_wctx->presenter) {
+        const auto& presenter = m_wctx->presenter;
+        const double targetInterval = screen::deadlineInterval(presentInterval, m_displayRefreshRate,
+          promotion, minDuration, m_hiddenSince != high_resolution_clock::time_point(),
+          Throttle.fps || presenter->isDrawableStalled());
+        if (targetInterval > 0.0) {
+          const auto st = presenter->screenState(targetInterval);
+          if (st.displaySync)
+            deadlineS = st.deadlineS;
+        }
+      }
       // SCREEN-INFO: every second under D9MT_PROFILE (LogScreen), otherwise at the cadence's
       // Presents (one decrement and compare per Present; d3d9_screen.h)
       const bool screenInfoDue = !m_screenEnabled && (m_screenInfoCadence.due() || syncChanged);
@@ -527,7 +540,7 @@ namespace dxvk {
       if (unlikely(screenInfoDue) && m_wctx->presenter != nullptr)
         LogScreenInfo(m_wctx->presenter, !syncChanged);
       screen::timePresent(unlikely(m_presentTrace), screen::PresentTrace::now, [&] {
-        PresentImage(presentInterval, minDuration, ticket);
+        PresentImage(deadlineS, minDuration, ticket);
       }, [&](uint64_t enter, uint64_t end) {
         if (auto* trace = m_wctx->presenter->trace())
           trace->returned(m_wctx->frameId, enter, end);
@@ -1022,7 +1035,7 @@ namespace dxvk {
   }
 
 
-  void D3D9SwapChainEx::PresentImage(UINT SyncInterval, double MinDuration, uint64_t& ticket) {
+  void D3D9SwapChainEx::PresentImage(double DeadlineS, double MinDuration, uint64_t& ticket) {
     Rc<MtlTexture>     swapImage     = m_backBuffers[0]->GetCommonTexture()->GetImage();
     Rc<MtlTextureView> swapImageView = m_backBuffers[0]->GetCommonTexture()->GetSampleView(false);
 
@@ -1071,6 +1084,7 @@ namespace dxvk {
       cParamsH      = uint32_t(m_presentParams.BackBufferHeight),
       cSignal       = m_wctx->frameLatencySignal,
       cMinDuration  = MinDuration,
+      cDeadlineS    = DeadlineS,
       cOverlay      = m_overlay,
       cBreak        = m_overlay && std::exchange(m_overlayBreak, false),
       cScreenBreak  = screenBreak
@@ -1103,6 +1117,7 @@ namespace dxvk {
         return 0;
       }
 
+      const bool recovering = unlikely(cDeadlineS > 0.0) && cPresenter->isDrawableStalled();
       MtlAcquiredDrawable cDrawable = cPresenter->acquireNextImage(cFrameId);
       if (!cDrawable.valid) {
         if (unlikely(trace != nullptr))
@@ -1167,6 +1182,8 @@ namespace dxvk {
       // the N-th vsync after the previous one (visible windows only: presents are skipped
       // above while hidden, where a held drawable would never retire).
       cDrawable.sync.minDuration = cMinDuration;
+      if (unlikely(cDeadlineS > 0.0) && !recovering && written)
+        cDrawable.sync.deadlineS = cDeadlineS;
       cDrawable.sync.trace = trace;
       const uint64_t submitted = ctx->synchronizeWsi(cDrawable.sync);
       cPresenter->present(cDrawable);

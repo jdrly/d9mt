@@ -139,6 +139,7 @@ passes have their own load/store rules).
 | `D9MT_LIMIT_FRAME_LEAD` | `0` | Experimental on both generic and `swtor`. Use a single digit. `0` keeps the usual command stream pacing. `1`, `2` or `3` limit [frames awaiting GPU completion](#frame-lead) per swapchain. Other values warn at startup and are ignored. |
 | `D9MT_AB_USED_MASK` | `0` on both `generic` and `swtor` | Experimental. Set to `1` to reuse a stage’s argument buffer when only constant buffer slots absent from the shader’s reflection changed. A new shader, pass, argument table or command buffer, a shadow visit restore or an unknown mapping requires a fresh upload. Read at startup and logged as `abUsedMask`. Only `0` and `1` are valid. Other values warn and are ignored. With `D9MT_PROFILE=1`, compare actual uploads (`abBuild`) with disjoint candidates (`abAvoidVs`, `abAvoidPs`). Candidates include skipped uploads and disjoint texture or sampler changes that still rebuild. |
 | `D9MT_DRAW_VB_RANGE` | `0` on both `generic` and `swtor` | Experimental. With `1`, consecutive offset changes on the same stream 0 vertex buffer with unchanged nonzero stride use the last offset. An adjacent hardware draw records the range and draw in one CS command. Instancing, multiple streams, system memory, UP draws, fans and intervening commands use separate binds. Read at startup and logged as `drawVbRange`. Only `0` and `1` are valid. Other values warn and are ignored. `D9MT_PROFILE` reports `offsetToDraw` candidates, which can include draws that still need separate binds. |
+| `D9MT_PRESENT_DEADLINE` | `0` | Experimental [present deadline](#present-deadline) on both `generic` and `swtor`. Set exactly `1` to enable or `0` to disable. Other values warn at startup and are ignored. |
 | `D9MT_PROMOTION` | `0` | Experimental [ProMotion pacing](#promotion) on both `generic` and `swtor`. Set exactly `1` to enable or `0` to disable. Other values warn at startup and are ignored. |
 | `D9MT_FPS_CAP` | off | frame rate cap with even frame times (`20`–`1000`), for heat and battery: with vsync and a cap that divides the refresh rate (30 at 60 Hz; 30, 40, 60 at 120 Hz) every frame stays on screen for the same number of refreshes (`presentAfterMinimumDuration`); otherwise (40, 45 at 60 Hz, or vsync off) an exact timer, frames then shown for uneven numbers of refreshes at 60 Hz; at or above the refresh rate with vsync, nothing (vsync caps already). Logs a `frame cap` line. Takes over from `d3d9.maxFrameRate` while it caps ([`driver/d3d9/d3d9_frame_cap.h`](../driver/d3d9/d3d9_frame_cap.h)) |
 | `D9MT_FPS_CAP_ALIGN` / `D9MT_FPS_CAP_SPIN_US` | on / `200` | `0`: the cap's timer only, no vsync alignment; the least time the cap's and the background throttle's sleep spin before the deadline (more while the system's sleep oversleeps, at most 4 ms) |
@@ -236,6 +237,19 @@ The overlay works independently of `D9MT_PROFILE`.
   drawable acquisition and the final copy or scale, before overlay encoding and submission.
 - `switches` shows the app profile and its flush cap, pixel shader prefetch and frame lead.
 - `version` identifies the d9mt build by the first eight hex digits of the bridge's LC_UUID.
+
+## Present deadline
+
+With `D9MT_PRESENT_DEADLINE=1`, d9mt asks Metal to show each eligible frame one
+refresh after the app calls Present. The bridge adds one display period to
+`CACurrentMediaTime()` before queuing the frame. If the target has passed by
+submission, d9mt calls plain `present`. Profiling and present tracing use the same rule.
+
+This requires a known refresh rate, display sync at interval 1 and a visible foreground
+window according to the latest asynchronous AppKit snapshot. Hidden or minimized windows,
+drawable stalls and the first drawable after a stall are excluded. `D9MT_PROMOTION=1`
+and a frame cap using `presentAfterMinimumDuration:` take precedence. The experiment
+can add latency. Compare with `0` on the same display and keep frame lead fixed.
 
 ## ProMotion
 

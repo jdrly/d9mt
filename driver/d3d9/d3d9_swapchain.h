@@ -232,7 +232,7 @@ namespace dxvk {
 
     high_resolution_clock::time_point UpdateBackgroundThrottle(const PresentThrottle& Throttle);
 
-    void PresentImage(UINT PresentInterval, double MinDuration, uint64_t& ticket);
+    void PresentImage(double DeadlineS, double MinDuration, uint64_t& ticket);
 
     // D9MT_FPS_CAP's plan for this Present (m_capPlan, logged when it changes); true if it
     // caps.

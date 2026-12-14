@@ -45,6 +45,7 @@
 #include "../winemetal_thunks.h"
 #include "../airconv_thunks.h"
 #include "present_ring.h"
+#include "present_deadline.h"
 #include "overlay_timing.h"
 #include "exit_trace.h"
 #include "pso_health.h"
@@ -7925,8 +7926,13 @@ _MetalDrawable_presentTracked(void *obj) {
       d9mt_present_ring_record(ring, seq, submit_s, d.presentedTime);
     }];
   }
-  if (params->after > 0.0)
-    [drawable presentAfterMinimumDuration:params->after];
+  if (params->flags & WMT_PRESENT_AT_TIME) {
+    if (d9mt_deadline_pending(params->time_s, CACurrentMediaTime()))
+      [drawable presentAtTime:params->time_s];
+    else
+      [drawable present];
+  } else if (params->time_s > 0.0)
+    [drawable presentAfterMinimumDuration:params->time_s];
   else
     [drawable present];
   return STATUS_SUCCESS;
@@ -7987,7 +7993,8 @@ _MetalView_presentInfo(void *obj) {
   struct unixcall_generic_obj_ptr_noret *params = obj;
   NSView *view = (NSView *)params->handle;
   struct WMTViewPresentInfo *info = params->arg.ptr;
-  if (info->promotion && view) {
+  const double interval = info->target_interval_s;
+  if ((info->promotion || interval > 0.0) && view) {
     static char pacing_key;
     D9mtViewPacing *pacing = objc_getAssociatedObject(view, &pacing_key);
     if (!pacing) {
@@ -7995,6 +8002,8 @@ _MetalView_presentInfo(void *obj) {
       objc_setAssociatedObject(view, &pacing_key, pacing, OBJC_ASSOCIATION_RETAIN);
     }
     *info = pacing.snapshot;
+    if (interval > 0.0)
+      info->deadline_s = d9mt_present_deadline(CACurrentMediaTime(), interval, info->valid, info->foreground);
     if (!atomic_exchange(&pacing->pending, true)) {
       dispatch_async(dispatch_get_main_queue(), ^{
         pacing.snapshot = d9mt_read_present_info(view, true);

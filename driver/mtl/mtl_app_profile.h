@@ -71,6 +71,7 @@ namespace dxvk {
     bool lowSpin = false;
     bool presentFoldResolve = false;
     bool promotion = false;
+    bool presentDeadline = false;
     bool drawVbRange = false;
     bool abUsedMask = false;
     uint32_t limitFrameLead = 0;

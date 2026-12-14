@@ -111,7 +111,7 @@ static AppProfile unknownIsGeneric(const std::string& path, const std::string& v
 int main() {
   for (auto id : { G, S }) {
     auto profile = appProfileFor(id);
-    for (bool* field : { &profile.drawVbRange, &profile.abUsedMask }) {
+    for (bool* field : { &profile.presentDeadline, &profile.drawVbRange, &profile.abUsedMask }) {
       CHECK(!*field);
       CHECK(applyStrictSwitch(nullptr, *field) == Unset && !*field);
       CHECK(applyStrictSwitch("1", *field) == Used && *field);

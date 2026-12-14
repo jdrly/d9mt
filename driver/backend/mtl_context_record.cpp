@@ -775,14 +775,15 @@ namespace dxvk::backend {
     }
     MTL4CommandQueue_signalDrawable(m_device->wmtQueue(), sync.drawable);
     // D9MT_PROFILE: the same present with a presented handler (the SCREEN line, d3d9_screen.h)
-    if (unlikely(sync.screenStream)) {
+    if (unlikely(sync.screenStream || sync.deadlineS > 0.0)) {
       if (sync.trace) {
         auto& tracker = m_device->submissions();
         sync.trace->submitted(sync.screenBreak, screen::PresentTrace::now(),
           tracker.lastSubmittedSerial(), tracker.completedSerialCached());
       }
-      MetalDrawable_presentTracked(sync.drawable, sync.screenStream, sync.minDuration,
-        sync.screenBreak ? WMT_PRESENT_TRACKED_BREAK : 0u);
+      const bool deadline = sync.deadlineS > 0.0 && sync.minDuration == 0.0;
+      MetalDrawable_presentTracked(sync.drawable, sync.screenStream, deadline ? sync.deadlineS : sync.minDuration,
+        (sync.screenBreak ? WMT_PRESENT_TRACKED_BREAK : 0u) | (deadline ? WMT_PRESENT_AT_TIME : 0u));
     } else if (sync.minDuration > 0.0)
       MetalDrawable_presentAfterMinimumDuration(sync.drawable, sync.minDuration);
     else

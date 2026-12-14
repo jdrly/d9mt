@@ -246,7 +246,7 @@ struct unixcall_present_stream {
 struct unixcall_present_tracked {
   obj_handle_t drawable;
   obj_handle_t stream;
-  double after;
+  double time_s;
   uint32_t flags;
   uint32_t pad;
 };

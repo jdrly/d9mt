@@ -137,6 +137,12 @@ namespace dxvk::screen {
     return hz >= 20.0 && hz <= 1000.0;
   }
 
+  inline double deadlineInterval(uint32_t interval, double hz, bool promotion,
+                                 double minDuration, bool hidden, bool stalled) {
+    return interval == 1 && hzKnown(hz) && !promotion && minDuration == 0.0 && !hidden && !stalled
+      ? 1.0 / hz : 0.0;
+  }
+
   inline std::string formatInfo(const Info& i) {
     char cap[32];
     if (i.capMs > 0.0)

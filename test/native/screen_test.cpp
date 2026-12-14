@@ -9,6 +9,7 @@
 #include "d3d9_screen.h"
 #include "../../driver/mtl/mtl_overlay.h"
 #include "../../bridge/unix/overlay_timing.h"
+#include "../../bridge/unix/present_deadline.h"
 #include "d3d9_frame_lead.h"
 
 #include <future>
@@ -127,6 +128,31 @@ static void testFrameLead() {
   stopped->resolve(stopped->tryReserve(), 70);
   CHECK(stopped->waitForRoom([] (uint64_t) { return FrameWait::Cancelled; }, running) == FrameWait::Cancelled);
   CHECK(stopped->waitForRoom([] (uint64_t) { return FrameWait::Complete; }, [] { return true; }) == FrameWait::Cancelled);
+}
+
+static void testPresentDeadline() {
+  const double interval = screen::deadlineInterval(1, 120, false, 0, false, false);
+  CHECK(interval == 1.0 / 120);
+  for (auto sync : { 0u, 2u, 4u })
+    CHECK(!screen::deadlineInterval(sync, 120, false, 0, false, false));
+  for (double hz : { 0.0, -1.0, double(NAN), double(INFINITY) })
+    CHECK(!screen::deadlineInterval(1, hz, false, 0, false, false));
+  CHECK(!screen::deadlineInterval(1, 120, true, 0, false, false));
+  CHECK(!screen::deadlineInterval(1, 120, false, 1.0 / 60, false, false));
+  CHECK(!screen::deadlineInterval(1, 120, false, 0, true, false));
+  CHECK(!screen::deadlineInterval(1, 120, false, 0, false, true));
+
+  const double target = d9mt_present_deadline(10, interval, true, true);
+  CHECK(target == 10 + interval);
+  CHECK(!d9mt_present_deadline(10, interval, false, true));
+  CHECK(!d9mt_present_deadline(10, interval, true, false));
+  CHECK(d9mt_deadline_pending(target, 10 + interval / 2));
+  CHECK(!d9mt_deadline_pending(target, target));
+  CHECK(!d9mt_deadline_pending(target, target + interval));
+  for (double bad : { 0.0, -1.0, double(NAN), double(INFINITY) }) {
+    CHECK(!d9mt_present_deadline(10, bad, true, true));
+    CHECK(!d9mt_deadline_pending(bad, 10));
+  }
 }
 
 static void testPromotion() {
@@ -271,6 +297,7 @@ static void testOverlayFeedback() {
 int main() {
   testOverlay();
   testOverlayFeedback();
+  testPresentDeadline();
   testPromotion();
   testFrameLead();
   {
