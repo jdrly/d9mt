@@ -179,6 +179,7 @@ namespace dxvk {
     virtual void copyBufferToTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff, MtlSize extent,
                              const Rc<MtlBuffer>& src, MtlDeviceSize off, MtlDeviceSize rowAlign,
                              MtlDeviceSize sliceAlign, MtlFormat format);
+    virtual bool tryFoldPresentResolve(const Rc<MtlTexture>&, const Rc<MtlTexture>&) { return false; }
     virtual void resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region,
                         MtlFormat format, MtlResolveMode color, MtlResolveMode stencil);
     virtual void blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],

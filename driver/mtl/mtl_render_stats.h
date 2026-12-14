@@ -25,6 +25,8 @@ namespace dxvk::rstats {
     StoreStore,      //   store action Store (with or without a folded MSAA resolve)
     StoreDontCare,   //   ... DontCare (with or without a folded MSAA resolve)
     ResolveFolded,   // MSAA color resolves done by the rendering pass's store action
+    PresentFolded,
+    PresentFallback,
     Restores,        // re-clears of skipped stores because something read the attachment
     BytesSaved,      // estimated attachment bytes not loaded/stored vs. Load/Store (signed, two's complement)
     AttNs,           // render-thread CPU time in the attachment optimization (pass decisions, state, restores), ns

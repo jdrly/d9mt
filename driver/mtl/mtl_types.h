@@ -444,6 +444,7 @@ namespace dxvk {
   };
 
   struct MtlResolveRegion {
+    bool                 present        = false;
     MtlSubresourceLayers dstSubresource = { };
     MtlOrigin            dstOffset      = { };
     MtlSubresourceLayers srcSubresource = { };

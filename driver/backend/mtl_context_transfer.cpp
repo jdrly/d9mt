@@ -1208,6 +1208,46 @@ namespace dxvk::backend {
     });
   }
 
+  bool MtlContextImpl::tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) {
+    if (!m_attOpt || !m_pass.active || m_pass.encoder || m_visitPending || m_visitDrawing
+     || (d9mtdbg::flags() & d9mtdbg::NoAttachOpt))
+      return false;
+    auto matchesExtent = [&] (const Rc<MtlTextureView>& view) {
+      return !view || (view->image && view->image->mipLevelExtent(view->key.baseMip) == src->info().extent);
+    };
+    for (const auto& view : m_pass.targets.color)
+      if (!matchesExtent(view))
+        return false;
+    return matchesExtent(m_pass.targets.depthStencil) && attachResolve(dst, src, true);
+  }
+
+  bool MtlContextImpl::attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, bool present) {
+    auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
+    auto* s = static_cast<MtlTextureImpl*>(src.ptr());
+    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
+      const Rc<MtlTextureView>& v = m_pass.targets.color[i];
+      if (v == nullptr || v->image.ptr() != src.ptr() || m_pass.resolveTo[i] != nullptr
+       || v->key.format != s->format || v->key.baseMip || v->key.baseLayer)
+        continue;
+      if (present && (v->key.layerCount != 1u || (m_pass.discardMask & (1u << i))))
+        continue;
+      m_pass.presentResolve = present;
+      d->setTrackingSerial(m_currentSerial);
+      s->setTrackingSerial(m_currentSerial);
+      d->attColor.content = d->attDepth.content = d->attStencil.content = attopt::Content::Defined;
+      m_pass.resolveTo[i] = dst;
+      if (unlikely(prof::g_profEnabled)) {
+        const MtlImageInfo& si = src->info();
+        const MtlFormatInfo* sfi = lookupFormatInfo(si.format);
+        m_rs[rstats::ResolveFolded]++;
+        m_rs[rstats::BytesSaved] += uint64_t(si.extent.width) * si.extent.height *
+          std::max(si.sampleCount, 1u) * (sfi->elementSize ? sfi->elementSize : 4u);
+      }
+      return true;
+    }
+    return false;
+  }
+
   void MtlContextImpl::resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
                                       MtlResolveRegion region, MtlFormat format,
                                       MtlResolveMode color, MtlResolveMode stencil) {
@@ -1283,23 +1323,7 @@ namespace dxvk::backend {
      && !region.srcSubresource.mipLevel && !region.srcSubresource.baseLayer
      && !region.dstSubresource.mipLevel && !region.dstSubresource.baseLayer
      && d->format == s->format && dst->info().sampleCount <= 1u) {
-      for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
-        const Rc<MtlTextureView>& v = m_pass.targets.color[i];
-        if (v == nullptr || v->image.ptr() != src.ptr() || m_pass.resolveTo[i] != nullptr
-         || v->key.format != s->format || v->key.baseMip || v->key.baseLayer)
-          continue;
-        d->setTrackingSerial(m_currentSerial);
-        s->setTrackingSerial(m_currentSerial);
-        // Overwritten completely: no restore of a skipped clear needed.
-        d->attColor.content = d->attDepth.content = d->attStencil.content = attopt::Content::Defined;
-        m_pass.resolveTo[i] = dst;
-        if (unlikely(prof::g_profEnabled)) {
-          const MtlImageInfo& si = src->info();
-          const MtlFormatInfo* sfi = lookupFormatInfo(si.format);
-          m_rs[rstats::ResolveFolded]++;
-          m_rs[rstats::BytesSaved] += uint64_t(si.extent.width) * si.extent.height
-            * std::max(si.sampleCount, 1u) * (sfi->elementSize ? sfi->elementSize : 4u);
-        }
+      if (attachResolve(dst, src, false)) {
         prof::bump(prof::CntPassCloseBlit);
         closePass();
         return;
@@ -1319,7 +1343,10 @@ namespace dxvk::backend {
     WMTRenderPassInfo info = {};
     info.colors[0].texture         = s->texture.tex;
     info.colors[0].load_action     = WMTLoadActionLoad;
-    info.colors[0].store_action    = WMTStoreActionMultisampleResolve;
+    if (unlikely(prof::g_profEnabled) && region.present)
+      m_rs[rstats::PresentFallback]++;
+    info.colors[0].store_action    = region.present && m_device->appProfile().presentFoldResolve
+      ? WMTStoreActionStoreAndMultisampleResolve : WMTStoreActionMultisampleResolve;
     info.colors[0].level           = region.srcSubresource.mipLevel;
     info.colors[0].slice           = region.srcSubresource.baseLayer;
     info.colors[0].resolve_texture = d->texture.tex;

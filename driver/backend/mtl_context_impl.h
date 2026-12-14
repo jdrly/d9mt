@@ -125,6 +125,7 @@ namespace dxvk::backend {
     void blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
                          MtlSamplerFilter filter) override;
+    bool tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) override;
     void resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region,
                         MtlFormat format, MtlResolveMode color, MtlResolveMode stencil) override;
     void generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter filter) override;
@@ -225,10 +226,13 @@ namespace dxvk::backend {
     };
     static constexpr uint32_t kAttDepth = 4u, kAttStencil = 5u;
 
+    bool attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, bool present);
+
     struct PendingPass {
       MtlRenderTargets targets;
       bool active = false;
       bool pending = false;
+      bool presentResolve = false;
       std::array<bool, 4> clearColor = { };
       std::array<MtlClearValue, 4> clearValues = { };
       bool clearDepth = false, clearStencil = false;

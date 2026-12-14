@@ -4,6 +4,7 @@
 
 #include "d3d9_window.h"
 #include "d3d9_diag_burn.h"
+#include "d3d9_present_resolve.h"
 
 #include "../util/util_sleep.h"
 #include "../util/util_time.h"
@@ -714,6 +715,7 @@ namespace dxvk {
     if (FAILED(hr))
       return hr;
 
+    m_firstPresentAfterReset = true;
     Logger::info("D9MT-RESET: done");
     return D3D_OK;
   }
@@ -923,11 +925,6 @@ namespace dxvk {
 
 
   void D3D9SwapChainEx::PresentImage(UINT SyncInterval, double MinDuration) {
-    // Before the flush below ends the pass that may still render into it.
-    m_parent->DiscardAutoDepthStencilAtPresent();
-    m_parent->EndFrame(m_latencyTracker);
-    m_parent->Flush(stats::FlushOrigin::Present);
-
     Rc<MtlTexture>     swapImage     = m_backBuffers[0]->GetCommonTexture()->GetImage();
     Rc<MtlTextureView> swapImageView = m_backBuffers[0]->GetCommonTexture()->GetSampleView(false);
 
@@ -937,6 +934,14 @@ namespace dxvk {
       resolveImage = m_resolveBuffer->GetCommonTexture()->GetImage();
       resolveView  = m_resolveBuffer->GetCommonTexture()->GetSampleView(false);
     }
+
+    const bool eligible = present::eligible(m_csPresentFolded != nullptr,
+      m_firstPresentAfterReset, m_hiddenSince != high_resolution_clock::time_point(), m_partialCopy,
+      m_srcRect, m_dstRect, resolveImage, swapImage);
+    auto folded = eligible ? m_csPresentFolded : nullptr;
+    present::finishFrame(m_parent, m_latencyTracker, folded, m_wctx->presenter,
+      resolveImage, swapImage, [this] (auto command) { m_parent->EmitCs<false>(std::move(command)); });
+    m_firstPresentAfterReset = false;
 
     m_wctx->frameId += 1;
 
@@ -960,6 +965,7 @@ namespace dxvk {
       cSrcImage     = swapImage,
       cResolveView  = resolveView,
       cResolveImage = resolveImage,
+      cFolded       = std::move(folded),
       cDevice       = m_device,
       cFrameId      = m_wctx->frameId,
       cParamsW      = uint32_t(m_presentParams.BackBufferWidth),
@@ -970,14 +976,7 @@ namespace dxvk {
     ] (MtlContext* ctx) {
       if (unlikely(cScreenBreak))
         cPresenter->markScreenBreak();
-      if (cResolveImage != nullptr && cSrcImage != nullptr) {
-        MtlResolveRegion region = { };
-        region.dstSubresource = { MtlAspectColor, 0u, 0u, 1u };
-        region.srcSubresource = { MtlAspectColor, 0u, 0u, 1u };
-        region.extent         = cSrcImage->info().extent;
-        ctx->resolveTexture(cResolveImage, cSrcImage, region,
-          cSrcImage->info().format, MtlResolveMode::Average, MtlResolveMode::SampleZero);
-      }
+      present::resolveAfterFlush(ctx, cFolded, cResolveImage, cSrcImage);
       const Rc<MtlTexture>&     cPresentImage = cResolveImage != nullptr ? cResolveImage : cSrcImage;
       const Rc<MtlTextureView>& cPresentView  = cResolveView  != nullptr ? cResolveView  : cSrcView;
 
@@ -1083,6 +1082,7 @@ namespace dxvk {
     if (m_resolveBuffer != nullptr) {
       m_resolveBuffer->ClearContainer();
       m_resolveBuffer = nullptr;
+      m_csPresentFolded.reset();
     }
   }
 
@@ -1150,8 +1150,11 @@ namespace dxvk {
       D3D9_COMMON_TEXTURE_DESC resolveDesc = desc;
       resolveDesc.MultiSample        = D3DMULTISAMPLE_NONE;
       resolveDesc.MultisampleQuality = 0;
+      resolveDesc.IsResolveTarget    = m_device->appProfile().presentFoldResolve;
       try {
         m_resolveBuffer = new D3D9Surface(m_parent, &resolveDesc, m_parent->IsExtended(), this, nullptr);
+        if (resolveDesc.IsResolveTarget)
+          m_csPresentFolded = std::make_shared<bool>(false);
         m_parent->IncrementLosableCounter();
       } catch (const DxvkError& e) {
         DestroyBackBuffers();
