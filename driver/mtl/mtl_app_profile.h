@@ -67,6 +67,7 @@ namespace dxvk {
     // hardware gates and 8 GB memory/A/B verification decide the swtor default.
     // D9MT_REORDER_SHADOW_VISITS.
     bool reorderShadowVisits = false;
+    bool lowSpin = false;
   };
 
   // The fields' values of an app profile.
@@ -95,6 +96,12 @@ namespace dxvk {
       return AppProfileOverride::Unknown;
     field = value == "1";
     return AppProfileOverride::Used;
+  }
+
+  inline AppProfileOverride applyLowSpin(AppProfile& profile, const std::string& value) {
+    return profile.id == AppProfileId::Swtor
+      ? applyAppProfileSwitch(value, profile.lowSpin)
+      : AppProfileOverride::Unset;
   }
 
   // A variable that predates the app profile: "0" clears the field, "1" sets it, empty is unset,

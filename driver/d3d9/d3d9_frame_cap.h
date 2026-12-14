@@ -146,6 +146,10 @@ namespace dxvk::framecap {
     return buf;
   }
 
+  inline bool exceedsMaxWait(uint64_t startNs, uint64_t endNs) {
+    return endNs > startNs && endNs - startNs > 1000000000u;
+  }
+
   // Present-to-Present deadlines on a fixed grid. A frame that ends late by less than one
   // interval keeps the grid (the next frame makes up for it, as DXVK's FpsLimiter does); later
   // than that, the grid restarts from now, with no burst of catch-up frames.
@@ -155,8 +159,8 @@ namespace dxvk::framecap {
 
     // `nowNs`: the frame is done (Present handed it over). Returns the time to sleep until, or
     // 0 for no sleep. A changed interval restarts the grid.
-    uint64_t next(uint64_t nowNs, uint64_t intervalNs) {
-      if (intervalNs != m_intervalNs) {
+    uint64_t next(uint64_t nowNs, uint64_t intervalNs, bool lowSpin = false) {
+      if (intervalNs != m_intervalNs || (lowSpin && exceedsMaxWait(nowNs, m_nextNs))) {
         m_intervalNs = intervalNs;
         m_nextNs     = 0u;
       }
@@ -221,7 +225,7 @@ namespace dxvk::framecap {
   }
 
   // The system's sleep for `ns` nanoseconds.
-  inline void systemSleep(uint64_t ns) {
+  inline void systemSleep(uint64_t ns, bool lowSpin) {
 #ifdef _WIN32
     using NtDelayExecutionProc = LONG (WINAPI *) (BOOLEAN, LARGE_INTEGER*);
     static const NtDelayExecutionProc s_delay = [] {
@@ -233,9 +237,10 @@ namespace dxvk::framecap {
       t.QuadPart = -int64_t((ns + 99u) / 100u);  // relative, 100 ns units
       s_delay(FALSE, &t);
     } else {
-      ::Sleep(DWORD(ns / 1000000u));
+      ::Sleep(DWORD(lowSpin && ns < 1000000u ? 1u : ns / 1000000u));
     }
 #else
+    (void)lowSpin;
     std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 #endif
   }
@@ -249,15 +254,21 @@ namespace dxvk::framecap {
     static constexpr uint64_t MaxSpinNs  = 4000000u;
     static constexpr uint64_t LastNs     = 1000000u;  // the last piece is at most this long
 
-    explicit Sleeper(uint64_t floorNs = 200000u)
-    : m_floorNs(floorNs < MaxSpinNs ? floorNs : MaxSpinNs) { }
+    enum class Policy { Default, LowSpin, SleepOnly };
+    static constexpr uint64_t LowSpinMaxNs = 100000u;
+
+    explicit Sleeper(uint64_t floorNs = 200000u, Policy policy = Policy::Default)
+    : m_floorNs(floorNs), m_policy(policy) { }
 
     // The spin before a deadline: the recent oversleep plus a quarter and 100 us, between the
     // floor and MaxSpinNs.
     uint64_t spinNs() const {
-      uint64_t ns = m_lateNs + m_lateNs / 4u + 100000u;
+      if (m_policy == Policy::SleepOnly)
+        return 0u;
+      const uint64_t limit = m_policy == Policy::LowSpin ? LowSpinMaxNs : MaxSpinNs;
+      uint64_t ns = m_lateNs + m_lateNs / 4u + (m_policy == Policy::Default ? 100000u : 0u);
       ns = ns < m_floorNs ? m_floorNs : ns;
-      return ns > MaxSpinNs ? MaxSpinNs : ns;
+      return ns > limit ? limit : ns;
     }
 
     // The last piece of the system's sleep recently overslept by this much (fast up, decays by
@@ -269,33 +280,45 @@ namespace dxvk::framecap {
     template<typename ClockNs, typename SleepNs>
     uint64_t sleepUntil(uint64_t nowNs, uint64_t untilNs, ClockNs clockNs, SleepNs sleepNs) {
       const uint64_t spin = spinNs();
-      while (nowNs + spin < untilNs) {
+      if (m_policy != Policy::Default && exceedsMaxWait(nowNs, untilNs))
+        return nowNs;
+      while (nowNs < untilNs && untilNs - nowNs > spin) {
         const uint64_t left = untilNs - spin - nowNs;
         const bool     last = left <= LastNs;
         const uint64_t ns   = last ? left : left / 2u;
         const uint64_t target = nowNs + ns;
         sleepNs(ns);
-        nowNs = clockNs();
+        const uint64_t wake = clockNs();
+        if (m_policy != Policy::Default && (wake < nowNs || exceedsMaxWait(untilNs, wake)))
+          return wake;
+        nowNs = wake;
         // what the spin has to cover: the last piece's lateness, or any piece's that overslept
         // past the spin's start
-        if (last || nowNs + spin > untilNs) {
+        if (last || nowNs > untilNs - spin) {
           const uint64_t late = nowNs > target ? nowNs - target : 0u;
           m_lateNs = late > m_lateNs ? late : m_lateNs - (m_lateNs - late) / 64u;
         }
       }
-      while (nowNs < untilNs)
-        nowNs = clockNs();
+      while (nowNs < untilNs) {
+        const uint64_t tick = clockNs();
+        if (tick < nowNs && m_policy != Policy::Default)
+          return tick;
+        nowNs = tick;
+      }
       return nowNs;
     }
 
     template<typename ClockNs>
     uint64_t sleepUntil(uint64_t nowNs, uint64_t untilNs, ClockNs clockNs) {
-      return sleepUntil(nowNs, untilNs, clockNs, [] (uint64_t ns) { systemSleep(ns); });
+      return sleepUntil(nowNs, untilNs, clockNs, [this] (uint64_t ns) {
+        systemSleep(ns, m_policy != Policy::Default);
+      });
     }
 
   private:
 
     uint64_t m_floorNs;
+    Policy   m_policy;
     uint64_t m_lateNs = 0u;
 
   };
@@ -303,7 +326,12 @@ namespace dxvk::framecap {
   // The calling thread's Sleeper (its floor from the first call on that thread). Present sleeps
   // outside the device lock, so two threads presenting on one multithreaded device must not share
   // one.
-  inline Sleeper& threadSleeper(uint64_t floorNs) {
+  inline Sleeper& threadSleeper(uint64_t floorNs, bool lowSpin = false, bool background = false) {
+    if (lowSpin) {
+      thread_local Sleeper foreground(floorNs, Sleeper::Policy::LowSpin);
+      thread_local Sleeper hidden(0u, Sleeper::Policy::SleepOnly);
+      return background ? hidden : foreground;
+    }
     thread_local Sleeper s_sleeper(floorNs);
     return s_sleeper;
   }
