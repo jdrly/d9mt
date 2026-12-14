@@ -3106,7 +3106,7 @@ namespace dxvk {
           D3DPRIMITIVETYPE PrimitiveType,
           UINT             StartVertex,
           UINT             PrimitiveCount) {
-    D3D9DeviceLock lock = LockDevice();
+    auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
 
     if (unlikely(m_state.vertexDecl == nullptr))
       return D3DERR_INVALIDCALL;
@@ -3161,7 +3161,7 @@ namespace dxvk {
           UINT             NumVertices,
           UINT             StartIndex,
           UINT             PrimitiveCount) {
-    D3D9DeviceLock lock = LockDevice();
+    auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
 
     if (unlikely(m_state.vertexDecl == nullptr))
       return D3DERR_INVALIDCALL;
@@ -3230,7 +3230,7 @@ namespace dxvk {
           UINT             PrimitiveCount,
     const void*            pVertexStreamZeroData,
           UINT             VertexStreamZeroStride) {
-    D3D9DeviceLock lock = LockDevice();
+    auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
 
     if (unlikely(!VertexStreamZeroStride))
       return D3DERR_INVALIDCALL;
@@ -3289,7 +3289,7 @@ namespace dxvk {
           D3DFORMAT        IndexDataFormat,
     const void*            pVertexStreamZeroData,
           UINT             VertexStreamZeroStride) {
-    D3D9DeviceLock lock = LockDevice();
+    auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
 
     if (unlikely(!VertexStreamZeroStride))
       return D3DERR_INVALIDCALL;
@@ -3767,12 +3767,17 @@ namespace dxvk {
           IDirect3DVertexBuffer9* pStreamData,
           UINT                    OffsetInBytes,
           UINT                    Stride) {
-    D3D9DeviceLock lock = LockDevice();
+    D3D9VertexBuffer* buffer = static_cast<D3D9VertexBuffer*>(pStreamData);
+    auto lock = stats::lockAndCount(*this, [&] {
+      if (StreamNumber < caps::MaxStreams && !ShouldRecord()) {
+        const auto& vbo = m_state.vertexBuffers[StreamNumber];
+        m_statsWindow.frontend.noteStream(StreamNumber, vbo.vertexBuffer == buffer, buffer != nullptr,
+          vbo.offset, OffsetInBytes, vbo.stride, Stride);
+      }
+    });
 
     if (unlikely(StreamNumber >= caps::MaxStreams))
       return D3DERR_INVALIDCALL;
-
-    D3D9VertexBuffer* buffer = static_cast<D3D9VertexBuffer*>(pStreamData);
 
     if (unlikely(ShouldRecord())) {
       return m_recorder->SetStreamSource(
@@ -6060,6 +6065,7 @@ namespace dxvk {
       stats::ConstCounts cc;
       stats::LockWaitCounts lw;
       { D3D9DeviceLock lock = m_multithread.AcquireLock();
+        extra.frontend = m_statsWindow.frontend;
         fc = m_flushCounts;
         cc = m_constCounts;
         cc.wraps = GetConstantBuffer(CbvIndex::VSStaticConstants).GetWrapCount()
@@ -7593,7 +7599,12 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO, bool Indexed) {
-    ProfApi(rstore::Api::Draw);
+    if (unlikely(hitch::g_enabled)) {
+      ProfApi(rstore::Api::Draw);
+      if (PrimitiveType != D3DPT_FORCE_DWORD)
+        m_statsWindow.frontend.noteDraw(m_state.vertexDecl->GetStreamMask(), UploadVBOs,
+          m_dirty.test(D3D9DeviceDirtyFlag::VertexBuffers), m_vbSlotTracking.uploadPerDraw);
+    }
     // discardDepthAtPresent: a draw with the implicit depth-stencil bound uses it (false in every frame
     // once its first use is known, and always without the field)
     if (unlikely(m_dsGuard.watching()) && AutoDsBound())
@@ -8333,11 +8344,28 @@ namespace dxvk {
         StartRegister, pConstantData, Count);
     }
 
-    bool anyConstantDirty = UpdateStateConstants<ShaderType, ConstantType, T>(
-      &m_state, StartRegister, pConstantData, Count);
-
-    if (unlikely(hitch::g_enabled))
-      m_constCounts.noteWrite(uint32_t(ShaderType), anyConstantDirty);
+    auto update = [&] {
+      return UpdateStateConstants<ShaderType, ConstantType, T>(&m_state, StartRegister, pConstantData, Count);
+    };
+    bool anyConstantDirty;
+    if (unlikely(hitch::g_enabled)) {
+      constexpr uint32_t stage = uint32_t(ShaderType);
+      constexpr bool vs = ShaderType == D3D9ShaderType::VertexShader;
+      if constexpr (ConstantType == D3D9ConstantType::Bool) {
+        const auto* bits = vs ? m_state.vsConsts->bConsts : m_state.psConsts->bConsts;
+        m_constCounts.noteBools(stage, bits, StartRegister, pConstantData, Count);
+      } else if constexpr (ConstantType == D3D9ConstantType::Float) {
+        const auto* old = vs ? m_state.vsConsts->fConsts : m_state.psConsts->fConsts;
+        m_constCounts.noteVectors(stage, old + StartRegister, pConstantData, Count);
+      } else {
+        const auto* old = vs ? m_state.vsConsts->iConsts : m_state.psConsts->iConsts;
+        m_constCounts.noteVectors(stage, old + StartRegister, pConstantData, Count);
+      }
+      anyConstantDirty = update();
+      m_constCounts.noteWrite(stage, anyConstantDirty);
+    } else {
+      anyConstantDirty = update();
+    }
 
     if (unlikely(!anyConstantDirty))
       return D3D_OK;

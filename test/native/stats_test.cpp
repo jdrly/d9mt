@@ -2,6 +2,8 @@
 //   clang++ -std=c++17 -I driver/d3d9 test/native/stats_test.cpp -o /tmp/st && /tmp/st
 #include "d3d9_stats.h"
 #include "d3d9_present_resolve.h"
+#include "../backend/mtl_profiler_scope.h"
+#include <unistd.h>
 
 #include <cmath>
 #include <cstdio>
@@ -107,7 +109,76 @@ static void testPresentResolve() {
   CHECK(run() == "discard end flush ");
 }
 
-int main() {
+static void testFrontend() {
+  struct Device {
+    int locks = 0, profiled = 0;
+    int LockDevice() { return ++locks; }
+    int LockDeviceProfiled() { return ++profiled; }
+  } device;
+  stats::FrontendCounts f;
+  auto bind = [&] (uint32_t slot, bool same, bool bound, uint32_t offset, uint32_t stride = 16u) {
+    stats::lockAndCount(device, [&] { f.noteStream(slot, same, bound, 0, offset, 16, stride); });
+  };
+  bind(0, false, true, 0);
+  bind(0, true, true, 16);
+  bind(0, true, true, 32);
+  bind(0, true, true, 0);
+  bind(1, true, true, 16);
+  bind(2, true, true, 16);
+  bind(2, true, true, 16, 8);
+  bind(3, true, true, 16);
+  bind(3, false, false, 0);
+  bind(4, true, true, 16);
+  bind(4, false, true, 0);
+  bind(5, true, true, 16);
+  f.noteDraw(31, true, false, 0);
+  f.noteDraw(~0u, true, false, 0);
+  CHECK(f.pending == 0);
+
+  rstats::Snapshot rs;
+  const bool enabled = backend::prof::g_profEnabled;
+  rstats::countDrawArgs(enabled, rs.v, 4);
+  rstats::countDrawArgs(enabled, rs.v, 2);
+  enum class Kind { Cbv, Texture, Sampler };
+  struct Word { Kind kind; uint8_t reg; };
+  const Word words[] = { {Kind::Cbv, 0}, {Kind::Texture, 1}, {Kind::Sampler, 2} };
+  auto build = [&] (uint32_t stage, bool reusable, uint32_t c, uint32_t t, uint32_t s) {
+    rstats::countAbBuild(enabled, rs.v, stage, reusable, words, c, t, s);
+  };
+  build(0, false, 2, 0, 0);
+  build(0, true, 1, 0, 0);
+  build(0, true, 2, 2, 0);
+  build(1, true, 0, 0, 4);
+  build(0, true, 2, 0, 0);
+  build(1, true, 4, 1, 2);
+  CHECK(enabled == hitch::g_enabled);
+  if (!enabled) {
+    CHECK(device.locks == 12 && !device.profiled);
+    CHECK(!f.streamCalls && !f.streamBinds && !f.offsetOnly && !f.fusedCandidates);
+    for (auto v : rs.v) CHECK(v == 0);
+    return;
+  }
+  CHECK(!device.locks && device.profiled == 12);
+  CHECK(f.streamCalls == 12 && f.streamBinds == 10 && f.offsetOnly == 7 && f.fusedCandidates == 2);
+  bind(0, true, true, 16);
+  bind(1, true, true, 16);
+  bind(2, true, true, 16);
+  f.noteDraw(7, false, false, 2);
+  bind(0, true, true, 16);
+  f.noteDraw(1, true, true, 0);
+  CHECK(f.fusedCandidates == 3);
+  CHECK(rs.v[rstats::DrawArgs] == 6 && rs.v[rstats::AbBuild] == 6);
+  CHECK(rs.v[rstats::AbAvoidVs] == 1 && rs.v[rstats::AbAvoidPs] == 1);
+}
+
+int main(int, char** argv) {
+  testFrontend();
+  if (!hitch::g_enabled) {
+    if (g_fail) return 1;
+    setenv("D9MT_PROFILE", "1", 1);
+    execv(argv[0], argv);
+    return 1;
+  }
   testPresentResolve();
   constexpr uint64_t ms = 1000000u;
   stats::Window w;
@@ -237,7 +308,8 @@ int main() {
           + c[rstats::SplitBytesOther] == c[rstats::SplitBytes]);
     CHECK(c[rstats::SplitBytes] == 4124u && c[rstats::Draws] == 0u);
   }
-  const std::string tail = " demoted=1 readWait=1/2.00ms";
+  const std::string tail = " | drawCalls=0 streamCalls=0 streamBinds=0 offsetOnly=0 offsetToDraw=0 chunkRetry=1416"
+    " changedVsB=0 copiedVsB=422912 changedPsB=0 copiedPsB=15104 drawArgs=0 abBuild=0 abAvoidVs=0 abAvoidPs=0 newPairs=0";
   CHECK(line.compare(line.size() - tail.size(), tail.size(), tail) == 0);   // the end of the line
 
   // The next window reports deltas only, and a negative saving (restores).
@@ -254,7 +326,25 @@ int main() {
   for (int i = 0; i < 63 * 2; i++) fc.noteFlushed(stats::FlushOrigin::Wait);
   for (int i = 0; i < 63; i++) cc.noteWrite(1u, false);
   lw.noteWait(stats::LockWait::Buffer, false, 500000u);
+  const uint32_t old[] = { 0, 0, 0x7fc00000, 0, 0, 0, 0, 0 };
+  const uint32_t data[] = { 0, 0x80000000, 0x7fc00000, 0, 0, 3, 0, 0 };
+  cc.noteVectors(0, old, data, 2);
+  cc.noteVectors(1, data, data, 2);
+  const uint32_t bits[] = { 0x80000000, 0 };
+  const int values[] = { 2, 1 };
+  cc.noteBools(1, bits, 31, values, 2);
+  cc.noteUpload(0, 48, 256);
+  cc.noteUpload(1, 32, 32);
+  extra.frontend.drawCalls = 3;
+  extra.frontend.noteStream(0, true, true, 0, 16, 16, 16);
+  extra.frontend.noteDraw(1, true, false, 0);
+  rs.v[rstats::DrawArgs] = 2;
+  rs.v[rstats::AbBuild] = 3;
+  rs.v[rstats::AbAvoidPs] = 2;
+  rs.v[rstats::NewPairs] = 4;
   line = w.take(t, rs, ct, extra, fc, cc, lw);
+  CHECK(has(line, " | drawCalls=3 streamCalls=1 streamBinds=1 offsetOnly=1 offsetToDraw=1 chunkRetry=0"
+    " changedVsB=8 copiedVsB=48 changedPsB=4 copiedPsB=32 drawArgs=2 abBuild=3 abAvoidVs=0 abAvoidPs=2 newPairs=4"));
   std::printf("%s\n", line.c_str());
   // The flush fields are this window's only: 63 Presents, nothing carried over.
   CHECK(has(line, " presentFold=0 presentFallback=0 "));

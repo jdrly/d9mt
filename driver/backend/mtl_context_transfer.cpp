@@ -532,7 +532,11 @@ namespace dxvk::backend {
         b.dirtyCbvs = b.dirtyTextures = b.dirtySamplers = 0u;
 
         if (rebuild) {
-          prof::bump(prof::CntAbRebuild);
+          if (unlikely(prof::g_profEnabled)) {
+            prof::bump(prof::CntAbRebuild);
+            const bool reusable = !layoutChanged && b.abGpuAddress && b.abShadowWords.size() == fn->abWords.size();
+            rstats::countAbBuild(prof::g_profEnabled, m_rs, st, reusable, fn->abWords, dirtyCbvs, dirtyTexs, dirtySmps);
+          }
           const uint32_t words = uint32_t(fn->abWords.size());
           if (b.abShadowWords.size() != words) {
             b.abShadowWords.assign(words, 0u);

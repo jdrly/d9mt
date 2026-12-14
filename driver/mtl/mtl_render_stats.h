@@ -69,6 +69,11 @@ namespace dxvk::rstats {
     ShadowFbEarlyEnc,      // early encoder (4 MiB command chunk)
     ShadowFbOther,         // non-deferrable submit, Present, or switch to a third target mid-visit
     ShadowFbAllocation,
+    DrawArgs,
+    AbBuild,
+    AbAvoidVs,
+    AbAvoidPs,
+    NewPairs,
     Count
   };
 
@@ -95,6 +100,35 @@ namespace dxvk::rstats {
     } else {
       rs[SplitBytesOther] += loadBytes;
     }
+  }
+
+  inline void countDrawArgs(bool enabled, uint64_t (&rs)[Count], uint32_t count) {
+    if (enabled)
+      rs[DrawArgs] += count;
+  }
+
+  template<typename Words>
+  void countAbBuild(bool enabled, uint64_t (&rs)[Count], uint32_t stage, bool reusable, const Words& words,
+                    uint32_t cbvs, uint32_t textures, uint32_t samplers) {
+    if (!enabled)
+      return;
+    rs[AbBuild]++;
+    if (!reusable || !(cbvs | textures | samplers))
+      return;
+
+    for (const auto& word : words) {
+      using Kind = decltype(word.kind);
+      uint32_t mask;
+      switch (word.kind) {
+        case Kind::Cbv:     mask = cbvs; break;
+        case Kind::Texture: mask = textures; break;
+        case Kind::Sampler: mask = samplers; break;
+        default: return;
+      }
+      if (word.reg >= 32u || (mask & (1u << word.reg)))
+        return;
+    }
+    rs[stage ? AbAvoidPs : AbAvoidVs]++;
   }
 
   class Totals {
