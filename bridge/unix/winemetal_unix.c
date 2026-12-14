@@ -44,6 +44,7 @@
 #include "../winemetal_thunks.h"
 #include "../airconv_thunks.h"
 #include "present_ring.h"
+#include "exit_trace.h"
 #include "air_cache_lineage.h"
 
 #if DXMT_APITRACE_METAL
@@ -6248,10 +6249,10 @@ pso_remove_tree_at(int parentfd, const char *name, unsigned depth) {
 }
 
 /* Caller holds g_pso_lock exclusively. */
-static void
+static enum exit_flush
 pso_flush_locked(void) {
   if (!g_pso_serializer || !atomic_load(&g_pso_pending))
-    return;
+    return EXIT_SKIPPED;
   atomic_store(&g_pso_pending, 0u);
   const int dfd = g_pso_dir_fd;
   NSString *name = [NSString stringWithFormat:@"%@-%04u.mtl4archive", g_pso_session, g_pso_seq++];
@@ -6271,7 +6272,7 @@ pso_flush_locked(void) {
     fprintf(stderr, "d9mt: PSO archive flush failed: %s\n",
             err ? err.localizedDescription.UTF8String : "(no error)");
     unlinkat(dfd, tmp.fileSystemRepresentation, 0);
-    return;
+    return EXIT_FAILED;
   }
   NSData *sumData = [pso_sum_text(dfd, tmp) dataUsingEncoding:NSUTF8StringEncoding];
   bool ok = false;
@@ -6290,19 +6291,23 @@ pso_flush_locked(void) {
     unlinkat(dfd, sumTmp.fileSystemRepresentation, 0);
     pso_remove_archive(dfd, name);
     fprintf(stderr, "d9mt: PSO archive write failed (%s/%s)\n", g_pso_dir.UTF8String, name.UTF8String);
+    return EXIT_FAILED;
   }
+  return EXIT_COMPLETED;
 }
 
-static void
+static enum exit_flush
 pso_flush_uncontended(void) {
   /* Another thread may still be compiling (or died holding the lock while
    * the process tears down): never block exit on it. */
   if (pthread_rwlock_trywrlock(&g_pso_lock))
-    return;
+    return EXIT_BUSY;
+  enum exit_flush result;
   @autoreleasepool {
-    pso_flush_locked();
+    result = pso_flush_locked();
   }
   pthread_rwlock_unlock(&g_pso_lock);
+  return result;
 }
 
 static _Atomic bool g_pso_exit_tried;  /* _D9MT_processDetach ran: no flush from atexit */
@@ -6697,11 +6702,37 @@ static pthread_mutex_t g_pso_exit_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_pso_exit_cond = PTHREAD_COND_INITIALIZER;
 static bool            g_pso_exit_done;
 
+static struct exit_trace g_exit_trace;
+
+static inline void exit_mark(const char *event) {
+  if (g_exit_trace.lines)
+    exit_record(&g_exit_trace, clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
+                getpid(), pthread_mach_thread_np(pthread_self()), event);
+}
+
+static inline void exit_archive(enum exit_flush result) {
+  if (g_exit_trace.lines)
+    exit_mark(exit_flush_result(result));
+}
+
+static NTSTATUS
+_D9MT_exitTrace(void *obj) {
+  if (!obj) {
+    char path[] = "/tmp/d9mt-exit-XXXXXX";
+    if (exit_trace_open(&g_exit_trace, path))
+      return STATUS_UNSUCCESSFUL;
+    exit_mark("dll-attach");
+  } else {
+    exit_mark(obj);
+  }
+  return STATUS_SUCCESS;
+}
+
 static void *
 pso_exit_flush_thread(void *arg) {
   (void)arg;
   pthread_setname_np("d9mt-pso-exit");
-  pso_flush_uncontended();
+  exit_archive(pso_flush_uncontended());
   pthread_mutex_lock(&g_pso_exit_mutex);
   g_pso_exit_done = true;
   pthread_cond_signal(&g_pso_exit_cond);
@@ -6709,17 +6740,23 @@ pso_exit_flush_thread(void *arg) {
   return NULL;
 }
 
-static NTSTATUS
-_D9MT_processDetach(void *obj) {
-  (void)obj;
-  if (!g_pso_serializer || g_pso_async_flush)
-    return STATUS_SUCCESS;
+static void
+pso_exit_wait(void) {
+  if (!g_pso_serializer || g_pso_async_flush) {
+    exit_archive(g_pso_async_flush ? EXIT_ASYNC : EXIT_DISABLED);
+    return;
+  }
   atomic_store(&g_pso_exit_tried, true);
-  if (!atomic_load(&g_pso_pending))
-    return STATUS_SUCCESS;
+  if (!atomic_load(&g_pso_pending)) {
+    exit_archive(EXIT_EMPTY);
+    return;
+  }
   pthread_t thread;
-  if (pthread_create(&thread, NULL, pso_exit_flush_thread, NULL))
-    return STATUS_SUCCESS;
+  exit_archive(EXIT_ATTEMPTED);
+  if (pthread_create(&thread, NULL, pso_exit_flush_thread, NULL)) {
+    exit_archive(EXIT_START_FAILED);
+    return;
+  }
   pthread_detach(thread);
   const uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + D9MT_PSO_EXIT_WAIT_NS;
   pthread_mutex_lock(&g_pso_exit_mutex);
@@ -6730,7 +6767,17 @@ _D9MT_processDetach(void *obj) {
     const struct timespec ts = { (time_t)((end - now) / 1000000000ull), (long)((end - now) % 1000000000ull) };
     pthread_cond_timedwait_relative_np(&g_pso_exit_cond, &g_pso_exit_mutex, &ts);
   }
+  bool done = g_pso_exit_done;
   pthread_mutex_unlock(&g_pso_exit_mutex);
+  exit_archive(done ? EXIT_DONE : EXIT_TIMEOUT);
+}
+
+static NTSTATUS
+_D9MT_processDetach(void *obj) {
+  (void)obj;
+  exit_mark("unix-detach enter");
+  pso_exit_wait();
+  exit_mark("unix-detach leave");
   return STATUS_SUCCESS;
 }
 
@@ -8214,6 +8261,7 @@ const void *__wine_unix_call_funcs[] = {
     &_MetalPresentStream_create_pooled,
     &_MetalPresentStream_release_pooled,
     &_D9MT_processDetach,
+    &_D9MT_exitTrace,
 
 };
 
@@ -8440,6 +8488,7 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_MetalPresentStream_create_pooled,
     &_MetalPresentStream_release_pooled,
     &_D9MT_processDetach,
+    &_D9MT_exitTrace,
 
 };
 #endif

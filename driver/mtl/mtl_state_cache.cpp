@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "../util/log/log.h"
+#include "../util/util_exit_trace.h"
 #include "../util/util_likely.h"
 #include "../util/util_string.h"
 
@@ -906,6 +907,7 @@ namespace dxvk {
   void MtlStateCache::shutdown() {
     if (m_stopped.exchange(true))
       return;
+    ExitScope trace("state-cache enter", "state-cache leave");
 
     // Process exit (ExitProcess has already killed every other thread, which
     // may have died holding m_mutex or the writer's lock): no join, no lock,
