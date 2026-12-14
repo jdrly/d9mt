@@ -5,20 +5,19 @@ import sys
 
 
 def main():
+    root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Check the Ported rows in driver/UPSTREAM.")
-    parser.add_argument("tree", nargs="?", type=Path, default=Path.cwd(),
-                        help="source tree to check (default: current directory)")
+    parser.add_argument("tree", nargs="?", type=Path, default=root,
+                        help="source tree to check (default: this checkout)")
     args = parser.parse_args()
-    ledger = Path(__file__).resolve().parents[1] / "driver/UPSTREAM"
+    ledger = root / "driver/UPSTREAM"
     header = "Upstream commit and subject | d9mt PR | Source file | Literal\n"
-    rows = ledger.read_text(encoding="utf-8").partition(header)[2].partition("\nDXVK review snapshot")[0]
+    rows = ledger.read_text(encoding="utf-8").partition(header)[2].partition("\n\n")[0]
     if not rows.strip():
         sys.exit("driver/UPSTREAM: missing or empty Ported table")
 
     failed = False
     for row in rows.splitlines():
-        if not row.strip():
-            continue
         fields = row.split(" | ", 3)
         if len(fields) != 4 or not all(field.strip() for field in fields):
             print(f"Malformed Ported row: {row}", file=sys.stderr)

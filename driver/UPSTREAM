@@ -33,7 +33,9 @@ d9mt's own code (not from DXVK):
                d3d9_screen.h, d3d9_shader_compiler.cpp, d3d9_shader_compiler.h
                d3d9_stats.h, d3d9_xfer_stats.h
                shaders/d3d9_fixed_function_frag_flat.frag
-               d3d9_ff_metallib.h (generated from the adapted DXVK shaders)
+  util/        util_cheap_clock.h, util_d9mt_debug.h, util_exit_trace.h
+               util_fatal_log.cpp, util_fatal_log.h, util_fenced_pool.h
+               util_log_limit.h, util_rt_sample.cpp, util_rt_sample.h
 
 util/sha1/sha1.c is Steve Reid's public-domain SHA-1 (via OpenBSD), as in
 DXVK.
@@ -58,7 +60,7 @@ Applied in order from patches/dxbc-spirv/ (0004 is upstream f528e1e):
 
 Ported
 ------
-Run scripts/check-upstream-anchors.py from the repository root.
+Run scripts/check-upstream-anchors.py [source-tree] to check the rows below.
 The ir: rows are from dxbc-spirv. All others are from DXVK.
 Each literal is a drift check. Only a source review can confirm behaviour.
 The two hang fixes landed in #139 (issue #72) and #138 (issue #73).
