@@ -77,6 +77,10 @@ namespace dxvk {
     D3D9Multithread(BOOL Protected)
     : m_protected(Protected) { }
 
+    bool heldByCaller() const {
+      return m_protected && m_owner.load(std::memory_order_relaxed) == dxvk::this_thread::get_id();
+    }
+
     D3D9DeviceLock AcquireLock() {
       if (likely(!m_protected))
         return D3D9DeviceLock();

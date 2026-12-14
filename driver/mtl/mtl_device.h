@@ -127,6 +127,8 @@ namespace dxvk {
 
     virtual uint64_t getNextSerial();
 
+    virtual FrameWait waitFrameSlice(uint64_t) { return FrameWait::Cancelled; }
+
     // G1: a deferrable flush kept a pass open and its submission isn't complete-able until
     // the backend's next real submit (docs/g1-early-commit.md §4.5). Any thread.
     bool carryOpen() const { return m_carryOpen.load(std::memory_order_acquire); }

@@ -131,7 +131,7 @@ namespace dxvk {
      * (docs/g1-early-commit.md); the next flush that isn't deferrable completes it. */
     virtual void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false);
     virtual Rc<MtlCommandBuffer> beginExternalRendering();
-    virtual void synchronizeWsi(MtlPresenterSync sync);
+    virtual uint64_t synchronizeWsi(MtlPresenterSync sync);
     virtual void beginLatencyTracking(const Rc<MtlLatencyTracker>&, uint64_t frameId);
     virtual void endLatencyTracking(const Rc<MtlLatencyTracker>&);
 

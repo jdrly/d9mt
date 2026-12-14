@@ -7,6 +7,10 @@
 // D3D9 interval mapping, SCREEN-INFO (unknown values as "?"), the unprofiled SCREEN-INFO
 // cadence. The ring itself, and delayed handlers across drains: present_ring_test.cpp.
 #include "d3d9_screen.h"
+#include "d3d9_frame_lead.h"
+
+#include <future>
+#include <thread>
 
 #include <cmath>
 #include <cstdio>
@@ -24,7 +28,100 @@ static bool has(const std::string& line, const char* part) {
 
 static const double R60 = 1000.0 / 60.0, R120 = 1000.0 / 120.0;
 
+static void testFrameLead() {
+  CHECK(!FrameLead::create(0));
+  const auto running = [] { return false; };
+  for (uint32_t limit : { 1u, 2u, 3u }) {
+    auto lead = FrameLead::create(limit);
+    for (uint32_t i = 0; i < limit; ++i) {
+      auto id = lead->tryReserve();
+      CHECK(id != 0);
+      lead->resolve(id, 17 + 5 * i);
+    }
+    CHECK(!lead->tryReserve());
+    for (uint32_t i = 0; i < limit; ++i) {
+      int slices = 0;
+      CHECK(lead->waitForRoom([&] (uint64_t serial) {
+        CHECK(serial == 17 + 5 * i);
+        CHECK(!lead->tryReserve());
+        return ++slices == 3 ? FrameWait::Complete : FrameWait::Pending;
+      }, running));
+      CHECK(slices == 3);
+      CHECK(lead->tryReserve() != 0);
+      CHECK(!lead->tryReserve());
+    }
+  }
+
+  auto lead = FrameLead::create(2);
+  auto windowA = lead->tryReserve();
+  auto windowB = lead->tryReserve();
+  lead->resolve(windowB, 0);
+  CHECK(lead->tryReserve() != 0);
+  CHECK(!lead->tryReserve());
+  auto other = FrameLead::create(1);
+  CHECK(other->tryReserve() != 0);
+  lead->reset();
+  CHECK(!other->tryReserve());
+  auto first = lead->tryReserve();
+  auto second = lead->tryReserve();
+  lead->resolve(windowA, 91);
+  lead->resolve(first, 0);
+  CHECK(lead->tryReserve() != 0);
+  lead->resolve(second, 94);
+  bool sawNew = false;
+  CHECK(lead->waitForRoom([&] (uint64_t serial) {
+    if (serial == 99) {
+      sawNew = true;
+      return FrameWait::Complete;
+    }
+    CHECK(serial == 94);
+    lead->reset();
+    auto next = lead->tryReserve();
+    lead->resolve(next, 99);
+    CHECK(lead->tryReserve() != 0);
+    return FrameWait::Complete;
+  }, running));
+
+  CHECK(sawNew);
+  CHECK(lead->tryReserve() != 0);
+  CHECK(!lead->waitForRoom([] (uint64_t) { return FrameWait::Pending; }, running,
+    std::chrono::milliseconds(0)));
+
+  for (bool teardown : { false, true }) {
+    auto queue = FrameLead::create(1);
+    auto pending = queue->tryReserve();
+    std::promise<void> entered;
+    uint64_t waited = 0;
+    bool admitted = false;
+    std::thread producer([&] {
+      bool firstCheck = true;
+      admitted = queue->waitForRoom([&] (uint64_t serial) {
+        waited = serial;
+        return FrameWait::Complete;
+      }, [&] {
+        if (firstCheck)
+          entered.set_value();
+        firstCheck = false;
+        return false;
+      });
+    });
+    entered.get_future().wait();
+    if (teardown)
+      queue->reset(true);
+    queue->resolve(pending, 101);
+    producer.join();
+    CHECK(admitted == !teardown);
+    CHECK(waited == (teardown ? 0u : 101u));
+  }
+
+  auto stopped = FrameLead::create(1);
+  stopped->resolve(stopped->tryReserve(), 70);
+  CHECK(!stopped->waitForRoom([] (uint64_t) { return FrameWait::Cancelled; }, running));
+  CHECK(!stopped->waitForRoom([] (uint64_t) { return FrameWait::Complete; }, [] { return true; }));
+}
+
 int main() {
+  testFrameLead();
   {
     using screen::TraceMode;
     CHECK(screen::parseTrace(nullptr) == TraceMode::Off);

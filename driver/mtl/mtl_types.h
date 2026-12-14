@@ -467,6 +467,8 @@ namespace dxvk {
 
   namespace screen { class PresentTrace; }
 
+  enum class FrameWait { Complete, Pending, Cancelled };
+
   struct MtlPresenterSync {
     MtlObjectHandle acquire = MtlNullHandle;
     MtlObjectHandle release = MtlNullHandle;

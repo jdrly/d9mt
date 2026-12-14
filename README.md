@@ -296,6 +296,10 @@ profiles, the pipeline wait budget, the attachment load/store optimization, the 
 frame cap, the GPU canary and the diagnostic switches such as `D9MT_PROFILE`. For queue timing and display
 cadence alone, set [`D9MT_PRESENT_TRACE=1`](docs/configuration.md#present-trace).
 
+The experimental `D9MT_LIMIT_FRAME_LEAD` setting caps submitted frames awaiting GPU
+completion per swapchain. Try `1`, `2` or `3` to trade CPU/GPU overlap for potentially
+lower input latency. Both app profiles default to `0` (off).
+
 ## Tests
 
 The hash suite is the correctness gate of every pull request. It runs the D3D9 test programs

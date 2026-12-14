@@ -734,11 +734,11 @@ namespace dxvk::backend {
     }
   }
 
-  void MtlContextImpl::synchronizeWsi(MtlPresenterSync sync) {
+  uint64_t MtlContextImpl::synchronizeWsi(MtlPresenterSync sync) {
     prof::Scope profScope(prof::SynchronizeWsi);
     if (sync.drawable == MtlNullHandle) {
       Logger::warn("MtlContextImpl: synchronizeWsi without drawable");
-      return;
+      return 0;
     }
 
     realizeVisit();
@@ -770,8 +770,10 @@ namespace dxvk::backend {
     // d9mt's reference until the command buffer that wrote it has retired (Core Animation
     // holds its own until the drawable is on screen)
     const obj_handle_t drawable = sync.drawable;
-    m_device->submissions().retireAfter(m_device->submissions().lastSubmittedSerial(),
+    const uint64_t submitted = m_device->submissions().lastSubmittedSerial();
+    m_device->submissions().retireAfter(submitted,
       [drawable] () { NSObject_release(drawable); });
+    return submitted == m_currentSerial ? submitted : 0;
   }
 
 
