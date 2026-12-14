@@ -206,9 +206,9 @@ a submitted frame the slot counts until the GPU signals its command buffer seria
 even if the display never reports the drawable as shown. A reset clears the window.
 
 When full, Present waits outside the device lock for a slot. The wait checks for shutdown
-in short slices. A stall lasting 10 seconds returns `D3DERR_DEVICELOST` until reset.
-This pacing timeout never releases GPU resources. The driver's GPU hang policy still
-applies to resource waits.
+in short slices. After 10 seconds it returns `D3DERR_WASSTILLDRAWING`. A later call can
+retry without a reset. The timeout keeps the slot and never releases GPU resources.
+The driver's GPU hang policy still applies to resource waits.
 
 A smaller limit may reduce input latency and memory use at the cost of GPU idle time
 and lower 1% lows. Compare with `0` on the same display. The present trace's `app`

@@ -263,10 +263,11 @@ namespace dxvk {
             lock = { };
             if (m_parent->m_multithread.heldByCaller())
               return D3DERR_WASSTILLDRAWING;
-            if (!lead->waitForRoom(
-                [&] (uint64_t serial) { return device->waitFrameSlice(serial); },
-                this_thread::isInModuleDetachment))
-              return D3DERR_DEVICELOST;
+            const auto result = lead->waitForRoom(
+              [&] (uint64_t serial) { return device->waitFrameSlice(serial); },
+              this_thread::isInModuleDetachment);
+            if (result != FrameWait::Complete)
+              return result == FrameWait::Pending ? D3DERR_WASSTILLDRAWING : D3DERR_DEVICELOST;
             lock = m_parent->LockDevice();
           }
         }

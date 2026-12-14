@@ -45,7 +45,7 @@ static void testFrameLead() {
         CHECK(serial == 17 + 5 * i);
         CHECK(!lead->tryReserve());
         return ++slices == 3 ? FrameWait::Complete : FrameWait::Pending;
-      }, running));
+      }, running) == FrameWait::Complete);
       CHECK(slices == 3);
       CHECK(lead->tryReserve() != 0);
       CHECK(!lead->tryReserve());
@@ -80,22 +80,29 @@ static void testFrameLead() {
     lead->resolve(next, 99);
     CHECK(lead->tryReserve() != 0);
     return FrameWait::Complete;
-  }, running));
+  }, running) == FrameWait::Complete);
 
   CHECK(sawNew);
-  CHECK(lead->tryReserve() != 0);
-  CHECK(!lead->waitForRoom([] (uint64_t) { return FrameWait::Pending; }, running,
-    std::chrono::milliseconds(0)));
+  auto slow = FrameLead::create(1);
+  slow->resolve(slow->tryReserve(), 100);
+  CHECK(slow->waitForRoom([] (uint64_t) { return FrameWait::Pending; }, running,
+    std::chrono::milliseconds(0)) == FrameWait::Pending);
+  CHECK(!slow->tryReserve());
+  CHECK(slow->waitForRoom([] (uint64_t serial) {
+    CHECK(serial == 100);
+    return FrameWait::Complete;
+  }, running) == FrameWait::Complete);
+  CHECK(slow->tryReserve() != 0);
 
   for (bool teardown : { false, true }) {
     auto queue = FrameLead::create(1);
     auto pending = queue->tryReserve();
     std::promise<void> entered;
     uint64_t waited = 0;
-    bool admitted = false;
+    FrameWait result = FrameWait::Pending;
     std::thread producer([&] {
       bool firstCheck = true;
-      admitted = queue->waitForRoom([&] (uint64_t serial) {
+      result = queue->waitForRoom([&] (uint64_t serial) {
         waited = serial;
         return FrameWait::Complete;
       }, [&] {
@@ -110,14 +117,14 @@ static void testFrameLead() {
       queue->reset(true);
     queue->resolve(pending, 101);
     producer.join();
-    CHECK(admitted == !teardown);
+    CHECK(result == (teardown ? FrameWait::Cancelled : FrameWait::Complete));
     CHECK(waited == (teardown ? 0u : 101u));
   }
 
   auto stopped = FrameLead::create(1);
   stopped->resolve(stopped->tryReserve(), 70);
-  CHECK(!stopped->waitForRoom([] (uint64_t) { return FrameWait::Cancelled; }, running));
-  CHECK(!stopped->waitForRoom([] (uint64_t) { return FrameWait::Complete; }, [] { return true; }));
+  CHECK(stopped->waitForRoom([] (uint64_t) { return FrameWait::Cancelled; }, running) == FrameWait::Cancelled);
+  CHECK(stopped->waitForRoom([] (uint64_t) { return FrameWait::Complete; }, [] { return true; }) == FrameWait::Cancelled);
 }
 
 int main() {

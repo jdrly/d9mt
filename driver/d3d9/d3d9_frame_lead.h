@@ -48,17 +48,16 @@ namespace dxvk {
     }
 
     template<typename Wait, typename Stop>
-    bool waitForRoom(Wait waitSlice, Stop stop,
-                     std::chrono::milliseconds budget = std::chrono::seconds(10)) {
+    FrameWait waitForRoom(Wait waitSlice, Stop stop,
+                          std::chrono::milliseconds budget = std::chrono::seconds(10)) {
       using Clock = std::chrono::steady_clock;
       const auto deadline = Clock::now() + budget;
       std::unique_lock lock(m_mutex);
       while (!m_closed && m_count == m_limit) {
-        if (stop() || Clock::now() >= deadline) {
-          m_closed = true;
-          m_changed.notify_all();
-          return false;
-        }
+        if (stop())
+          return FrameWait::Cancelled;
+        if (Clock::now() >= deadline)
+          return FrameWait::Pending;
         const auto oldest = m_frames[0];
         if (!oldest.serial) {
           m_changed.wait_for(lock, std::chrono::milliseconds(16));
@@ -67,14 +66,14 @@ namespace dxvk {
         lock.unlock();
         const auto result = waitSlice(oldest.serial);
         if (result == FrameWait::Cancelled)
-          return false;
+          return result;
         lock.lock();
         if (result == FrameWait::Complete && m_count && m_frames[0].id == oldest.id) {
           remove(0);
           m_changed.notify_all();
         }
       }
-      return !m_closed;
+      return m_closed ? FrameWait::Cancelled : FrameWait::Complete;
     }
 
   private:
