@@ -1,12 +1,12 @@
 Upstream: DXVK (https://github.com/doitsujin/dxvk), zlib/libpng license
-Version:  DXVK 3.0 tree (extracted by neo773 in July 2026; the exact commit
-          was not recorded). d3d9/d3d9.def is identical to DXVK
-          v3.0.2-21-g3a4c6fa3.
-Synced:   d3d9/util: v3.0.2 (6b20f622); dxbc-spirv 76236b82 +
-          patches/dxbc-spirv 0001-0004 (scripts/fetch-deps.sh);
-          d3d9 fixed-function ports: ef81c30f + 836b6418 (linear fog with
-          start == end), 3a4c6fa3 (no clip planes for pre-transformed
-          vertices), 8d252af1 (DOTPRODUCT3 alpha op keeps colour stages)
+Base:     c2f9dfca (v3.0.1-2-gc2f9dfca, 2026-07-06)
+
+The extraction did not record its revision. Mapping each file's first
+committed version in driver/ back to DXVK src/{d3d9,util,wsi,dxvk} gives
+the smallest diff at c2f9dfca (53 modified files, 7,328 changed lines,
+all 66 util files identical). v3.0.1 lacks 00023717's lock-range option.
+v3.0.2 and 3a4c6fa3 include b5bebe57's Halo setting, absent here.
+d3d9.def is identical across those revisions.
 
 This directory is an ALTERED version of DXVK and is not the original
 software. DXVK's license notice is in ../LICENSES/DXVK-LICENSE.txt (verbatim)
@@ -25,14 +25,96 @@ Taken from DXVK and modified (Vulkan removed, retargeted to the Metal seam):
 d9mt's own code (not from DXVK):
   mtl/         the Metal context/device/presenter seam and memory profiles
   backend/     the Metal 4 backend on the winemetal bridge
-  d3d9/ files with no DXVK counterpart: d3d9_shader_compiler.*,
-               d3d9_debug.*, d3d9_buffer_tracking.h, d3d9_hitch.h, d3d9_pace.h,
-               d3d9_com_guid.cpp; plus the Metal-specific
-               parts of the DXVK-derived d3d9 files (see EXTRACTION-LOG.md
-               and the git history)
+  d3d9/        files without a counterpart at the base
+               d3d9_buffer_tracking.h, d3d9_com_guid.cpp
+               d3d9_debug.cpp, d3d9_debug.h, d3d9_diag_burn.h
+               d3d9_ds_discard.h, d3d9_fan_indices.h, d3d9_frame_cap.h
+               d3d9_hitch.h, d3d9_pace.h, d3d9_present_resolve.h
+               d3d9_screen.h, d3d9_shader_compiler.cpp, d3d9_shader_compiler.h
+               d3d9_stats.h, d3d9_xfer_stats.h
+               shaders/d3d9_fixed_function_frag_flat.frag
+               d3d9_ff_metallib.h (generated from the adapted DXVK shaders)
 
 util/sha1/sha1.c is Steve Reid's public-domain SHA-1 (via OpenBSD), as in
 DXVK.
 
-EXTRACTION-LOG.md documents the extraction and every deliberate deviation;
-later changes are in the git history.
+See EXTRACTION-LOG.md for the original Metal adaptations and git history
+for later changes. One local divergence is the tiler flush cap (#113,
+#222). The swtor app profile defaults to strong hints and generic to weak.
+
+dxbc-spirv (https://github.com/doitsujin/dxbc-spirv)
+---------------------------------------------------
+#168 advanced scripts/fetch-deps.sh from c5c1a5b9 to 76236b82.
+It includes dcd27e1 (unreachable loops), ff6673c (shared temporaries),
+1dfc1d0 (function side effects) and 02b6977 (nested max). DXVK 5870d2e2
+contributed the D3D9 constant bank change. The pin includes ed45371,
+which folds the bank into the register index.
+
+Applied in order from patches/dxbc-spirv/ (0004 is upstream f528e1e):
+  0001-sm3-crs-w-mask.patch
+  0002-sm3-Support-several-semantics-in-one-I-O-register.patch
+  0003-sm3-predicate-not-in-if-and-breakp.patch
+  0004-ir-Use-rewritten-operand-in-handleBooleanOp.patch
+
+Ported
+------
+Run scripts/check-upstream-anchors.py from the repository root.
+The ir: rows are from dxbc-spirv. All others are from DXVK.
+Each literal is a drift check. Only a source review can confirm behaviour.
+The two hang fixes landed in #139 (issue #72) and #138 (issue #73).
+
+Upstream commit and subject | d9mt PR | Source file | Literal
+7d248817 Revert "[d3d9] Return null vector when sampling null texture in fixed-function" | #37 | driver/d3d9/shaders/d3d9_fixed_function_frag.glsl | vec4 texVal = vec4(1.0f);
+d7ac2580 [d3d9] Ensure to always submit if ThrottleAllocation hits threshold | #138 | driver/d3d9/d3d9_device.cpp | ExecuteFlush(stats::FlushOrigin::Throttle, false);
+7e03c549 [dxvk] Notify all threads waiting for the CS thread | #139 | driver/cs/dxvk_cs.cpp | m_condOnSync.notify_all();
+5cc97888 [d3d9] Correctly set up flat shading mask for SM 1/2 | #169 | driver/d3d9/d3d9_shader_analysis.cpp | FindLocationInFixedFunctionIO({ dxbc_spv::sm3::SemanticUsage::eColor, index })
+5870d2e2 [meta] Update dxbc-spirv | #168 | driver/d3d9/d3d9_shader_analysis.cpp | case RegisterType::eConst: {
+76236b82 ir: More aggressively evaluate comparisons. | #168 | scripts/fetch-deps.sh | 76236b827e95381aa1b37bccfb31642896c427f8
+f528e1e8 ir: Use rewritten operand in handleBooleanOp instead of the original. | #168 | patches/dxbc-spirv/0004-ir-Use-rewritten-operand-in-handleBooleanOp.patch | m_builder.getOpForOperand(newOp, i ^ 1)
+ef81c30f [d3d9] Fix linear fog edge case | #173 | driver/d3d9/d3d9_device.cpp | 1.0f / (fogEnd - fogStart) : std::numeric_limits<float>::max()
+836b6418 [d3d9] Clean up fixed-function fog calculation | #173 | driver/d3d9/shaders/d3d9_fixed_function_frag.glsl | vec3 calculateFog(vec3 oColor)
+3a4c6fa3 [d3d9] Don't test clip planes for pre-transformed vertices | #173 | driver/d3d9/shaders/d3d9_fixed_function_vert.vert | !vertexHasPositionT() ? getClipPlaneCount() : 0u
+8d252af1 [d3d9] Preserve color inputs for D3DTOP_DOTPRODUCT3 | #173 | driver/d3d9/d3d9_device.cpp | if (alphaOp == D3DTOP_DOTPRODUCT3)
+
+DXVK review snapshot (c2f9dfca..2cb40186, through 2026-10-18)
+------------------------------------------------------------
+Decisions below account for d9mt changes through 6c947f2.
+
+Declined
+  D3D8 bridge and compatibility work (including 227b83b3, 2f0a0f62) — no D3D8 frontend.
+  Vulkan backend (including 1cad6cd1 submission sync) — Metal owns submission and resources.
+  Shared resources (d647fdf3, e2c890ca, ec93112f) — no D3D11 texture import.
+  DXGI hotpatches (9370ef15, fd666dae, 8c4fd272) — no DXGI entry points.
+  Vulkan dxvk.conf options — no CUDA interop, Vulkan extensions or present timing path.
+  D3D11 app profiles — only D3D9 runs here.
+  6bbca919, e5bf902d ScopedDeviceLock — loses hitch and PACE hooks, strengthens
+    the release store to sequential consistency on unlock and moves from the
+    wrong lock pointer in ScopedDeviceGuard's move constructor.
+  d2762330 zero-extent StretchRect — superseded by #21.
+  d263e090 StretchRect reorganisation — merges Vulkan commands absent on Metal.
+  macOS/clang build changes (260237cd, 2cb40186) — target different build paths.
+
+Open
+  e8c80a8d  Point scaling with unusual projection matrices
+  89e9eca9  Align cube face mappings to 16 bytes
+  40b2ed20, 7bcd0231  Validate texture dimensions and reject MANAGED surfaces
+  098e41a3  Restrict SetLOD to MANAGED textures
+  a57923a9  Device loss state after failed Reset validation
+  2ebe9a6f, 9692a69e, 39e5367f, 3a71f3cc  Late buffer padding and MemoryFile switch order
+  a25e33e9, 68530156  GetRenderTargetData validation and multisampling
+  b5bebe57  Halo lock-range profile
+  1db34b56  Missing util includes
+  2d0499f5  64-bit std::max in util_unmap
+
+Open for later review
+  6bc6d9ec, b2c2622c  Window handle changes on reset, including fullscreen
+  6753e0c4  StretchRect depth/stencil validation
+  17a85e6b  POSTBLENDSRGBCONVERT caps and render state
+  66f252f0  SWVP constant limits and banks beyond the parser change above
+  6cd3cbc9  UpdateTextureFromBuffer stall warning
+  44d1e38d  LockImage automatic resolve removal
+  89b5490f  FlushImage upload tracking
+  dc7f97df  D3DPERF return values without annotation
+  b419e808  Device child pointer initialisation
+  2c94c5f2  New Vegas vendor ID spoofing
+  6910e579  Texture debug names
