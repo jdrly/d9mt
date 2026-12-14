@@ -267,13 +267,21 @@ PROF_SUFFIX=".prof-$(printf '%s' "$INSTRUMENT_EXCLUDE" | shasum -a 256 | cut -c1
 # gate, which scans driver/ only. third_party/dxbc-spirv is a symlink to the
 # populated DXVK-3.0-uptsream/subprojects/dxbc-spirv submodule.
 DXBC="$V2/third_party/dxbc-spirv"
-FLAGS+=(-I"$DXBC")
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  FLAGS+=(-I./third_party/dxbc-spirv)
+else
+  FLAGS+=(-I"$DXBC")
+fi
 # d3d9.dll compiles the sm3 converter: never without patches/dxbc-spirv.
 bash "$V2/scripts/check-deps.sh"
 # airlib/ holds the pure-C AIR compile ABI header (d9mtair.h) that the real
 # shader module (d3d9_shader_compiler.cpp) marshals into. Header-only include;
 # the D9MTAir* thunk symbols resolve through the winemetal import lib below.
-FLAGS+=(-I"$V2/airlib")
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  FLAGS+=(-I./airlib)
+else
+  FLAGS+=(-I"$V2/airlib")
+fi
 
 # --- CORE source list (must compile) --------------------------------------
 # util: everything except TUs pulling not-yet-ported deps.
@@ -376,7 +384,9 @@ echo "=== [driver] CORE compile (${#CORE[@]} TUs) ==="
 OBJS=(); PIDS=(); RC=0
 compile_one() {
   local src="$1" obj="$2"; shift 2
-  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$MINGW" "${FLAGS[@]}" "$@" -MMD -MP -MF "$obj.d" -c "$src" -o "$obj"
+  local csrc="$src"
+  [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$MINGW" "${FLAGS[@]}" "$@" -MMD -MP -MF "$obj.d" -c "$csrc" -o "$obj"
 }
 # wait_batch <pid>...: wait for every compile of a batch; nonzero when any of them failed. A
 # single `wait <pid>...` returns only the last pid's status.
@@ -442,8 +452,10 @@ done
 SHA1C_OBJ="$OBJ/util_sha1_sha1.c.o"
 if stale "$SHA1C_OBJ" "$DRV/util/sha1/sha1.c"; then
   echo "[cc] util/sha1/sha1.c"
+  SHA1C_SRC="$DRV/util/sha1/sha1.c"
+  [ "${#D9MT_CCACHE[@]}" -gt 0 ] && SHA1C_SRC="./driver/util/sha1/sha1.c"
   ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "${MINGW/g++/gcc}" -std=c11 -O2 -g -ffile-prefix-map="$V2"=. -MMD -MP -MF "$SHA1C_OBJ.d" \
-    -c "$DRV/util/sha1/sha1.c" -o "$SHA1C_OBJ"
+    -c "$SHA1C_SRC" -o "$SHA1C_OBJ"
 fi
 OBJS+=("$SHA1C_OBJ")
 
@@ -506,7 +518,9 @@ while IFS= read -r f; do
   o="$DXBCSM3_OBJ/$(echo "${f#$DXBC/}" | tr '/' '_').o"
   SM3_OBJS+=("$o")
   if stale "$o" "$f"; then
-    ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$MINGW" "${FLAGS[@]}" -MMD -MP -MF "$o.d" -c "$f" -o "$o" & SM3_PIDS+=($!)
+    cf="$f"
+    [ "${#D9MT_CCACHE[@]}" -gt 0 ] && cf="$(d9mt_relpath "$V2" "$f")"
+    ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$MINGW" "${FLAGS[@]}" -MMD -MP -MF "$o.d" -c "$cf" -o "$o" & SM3_PIDS+=($!)
     if [ "${#SM3_PIDS[@]}" -ge "$JOBS" ]; then wait_batch "${SM3_PIDS[@]}" || SM3_RC=1; SM3_PIDS=(); fi
   fi
 done < <(find -L "$DXBC/sm3" "$DXBC/ir" "$DXBC/util" -name '*.cpp' | sort)

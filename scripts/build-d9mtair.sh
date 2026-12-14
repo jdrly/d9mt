@@ -37,9 +37,21 @@ mkdir -p "$OBJ"
 # core support` on a stock 15.0.7).
 [ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh first" >&2; exit 1; }
 
-CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden -ffile-prefix-map="$V2=."
-          -I"$DX" -I"$V2" -I"$LLVM/include"
-          -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+LLVM_MAP_FLAGS=()
+if [[ "$LLVM" != "$V2/"* ]]; then
+  LLVM_MAP_FLAGS=("-ffile-prefix-map=$LLVM=./toolchains/llvm-x86_64")
+fi
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
+            ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
+            -I./third_party/dxbc-spirv -I. -I"$(d9mt_relpath "$V2" "$LLVM/include")"
+            -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+else
+  CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden -ffile-prefix-map="$V2=."
+            ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
+            -I"$DX" -I"$V2" -I"$LLVM/include"
+            -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+fi
 # Link the full archive set (built with no codegen targets, so it is lean);
 # ld64 dead-strips unused members. Explicit subsetting kept missing
 # transitive deps (MC/Analysis/Object behind BitcodeWriter's symtab path).
@@ -70,7 +82,9 @@ compile() { # dstvar srcs...
     dst+=("$obj")
     if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
       echo "[cc] ${src#$V2/}"
-      ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS[@]}" -c "$src" -o "$obj" &
+      local csrc="$src"
+      [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
+      ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS[@]}" -c "$csrc" -o "$obj" &
       pids+=($!)
       if [ "${#pids[@]}" -ge "$JOBS" ]; then wait_batch "${pids[@]}" || rc=1; pids=(); fi
     fi
@@ -85,7 +99,7 @@ FRONT_OBJS=(); compile FRONT_OBJS "${FRONT[@]}"
 
 echo "[d9mtair] unix .so (x86_64: wine's unix side runs under Rosetta)"
 if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
-  "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c "$SRC/unix.cpp" -o "$OBJ/airlib_unix.cpp.o"
+  "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c ./airlib/unix.cpp -o "$OBJ/airlib_unix.cpp.o"
   UNIX_INPUT="$OBJ/airlib_unix.cpp.o"
 else
   UNIX_INPUT="$SRC/unix.cpp"
@@ -106,7 +120,7 @@ echo "  -> $OUT/d9mtair.so ($(wc -c < "$OUT/d9mtair.so") bytes)"
 
 echo "[d9mtair] loopback driver (x86_64 host)"
 if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
-  "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c "$SRC/loopback_main.cpp" -o "$OBJ/airlib_loopback_main.cpp.o"
+  "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c ./airlib/loopback_main.cpp -o "$OBJ/airlib_loopback_main.cpp.o"
   LOOPBACK_INPUT="$OBJ/airlib_loopback_main.cpp.o"
 else
   LOOPBACK_INPUT="$SRC/loopback_main.cpp"
@@ -138,11 +152,11 @@ echo "[d9mtair] PE dlls (builtin file-alignment, stripped: see d9mtmetal notes)"
 mkdir -p "$OUT/i386" "$OUT/x86_64"
 # Fixed image bases: ld's automatic one hashes the -o path (see IMAGE_BASE in build-driver.sh).
 if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
-  "${D9MT_CCACHE[@]}" i686-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I "$SRC" -c "$SRC/dll.c" -o "$OBJ/dll32.o"
+  "${D9MT_CCACHE[@]}" i686-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I ./airlib -c ./airlib/dll.c -o "$OBJ/dll32.o"
   i686-w64-mingw32-gcc -shared -O2 -s -o "$OUT/i386/d9mtair.dll" \
     "$OBJ/dll32.o" "$OUT/libntdll-cx32.a" \
     -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x6e000000
-  "${D9MT_CCACHE[@]}" x86_64-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I "$SRC" -c "$SRC/dll.c" -o "$OBJ/dll64.o"
+  "${D9MT_CCACHE[@]}" x86_64-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I ./airlib -c ./airlib/dll.c -o "$OBJ/dll64.o"
   x86_64-w64-mingw32-gcc -shared -O2 -s -o "$OUT/x86_64/d9mtair.dll" \
     "$OBJ/dll64.o" "$OUT/libntdll-cx64.a" \
     -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x380000000

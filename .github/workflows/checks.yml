@@ -68,7 +68,7 @@ jobs:
           docs_only=true
           for f in "${files[@]}"; do
             case "$f" in
-              *.md|docs/*|LICENSE|LICENSE.*|LICENSES/*|THIRD_PARTY_NOTICES*|.gitignore|.gitattributes) ;;
+              *.md|docs/*|LICENSE|LICENSE.*|LICENSES/*|THIRD_PARTY_NOTICES*|.gitignore) ;;
               *) docs_only=false; break ;;
             esac
           done
@@ -540,8 +540,6 @@ jobs:
   # says whether the tests that need a GPU (and later the hash suite under Wine) could run here.
   # A part of the probe that crashes is reported with its exit status and doesn't fail the job.
   metal-probe:
-    needs: lint
-    if: needs.lint.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:

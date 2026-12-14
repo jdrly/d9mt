@@ -45,10 +45,23 @@ cd "$V2"
 # link a stale air_builder.o into winemetal.so.
 bash "$V2/scripts/build-d9mtair.sh"
 
-CXXFLAGS_UNIX=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
-               -I"$DX" -I"$V2" -I"$LLVM/include" -I"$BR" -I"$V2/airlib"
-               -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
-CFLAGS_UNIX=(-ObjC -O2 -arch x86_64 "-ffile-prefix-map=$V2=." -I"$BR" -I"$BR/unix" -I"$V2/airlib")
+LLVM_MAP_FLAGS=()
+if [[ "$LLVM" != "$V2/"* ]]; then
+  LLVM_MAP_FLAGS=("-ffile-prefix-map=$LLVM=./toolchains/llvm-x86_64")
+fi
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  CXXFLAGS_UNIX=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
+                 ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
+                 -I./third_party/dxbc-spirv -I. -I"$(d9mt_relpath "$V2" "$LLVM/include")" -I./bridge -I./airlib
+                 -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+  CFLAGS_UNIX=(-ObjC -O2 -arch x86_64 "-ffile-prefix-map=$V2=." -I./bridge -I./bridge/unix -I./airlib)
+else
+  CXXFLAGS_UNIX=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
+                 ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
+                 -I"$DX" -I"$V2" -I"$LLVM/include" -I"$BR" -I"$V2/airlib"
+                 -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+  CFLAGS_UNIX=(-ObjC -O2 -arch x86_64 "-ffile-prefix-map=$V2=." -I"$BR" -I"$BR/unix" -I"$V2/airlib")
+fi
 # byte_order <glob>: its matches, one per line, sorted by byte value. A glob sorts by the caller's
 # locale, and the order of the lists below is part of the AIR codegen id and of winemetal.so's
 # link line: macOS 27's en_US.UTF-8 puts ir_ir_builder before ir_ir.cpp and BitstreamReader
@@ -59,10 +72,12 @@ mapfile -t LLVM_LIBS < <(byte_order "$LLVM/lib/libLLVM*.a")
 echo "[bridge] airlib compile core for the bridge (table symbols renamed:"
 echo "         airlib/unix.cpp also defines __wine_unix_call_funcs; the bridge"
 echo "         has its own tables, so airlib's are renamed out of the way)"
+UNIX_CPP_SRC="$V2/airlib/unix.cpp"
+[ "${#D9MT_CCACHE[@]}" -gt 0 ] && UNIX_CPP_SRC="./airlib/unix.cpp"
 ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS_UNIX[@]}" \
   -D__wine_unix_call_funcs=d9mtair_private_call_funcs \
   -D__wine_unix_call_wow64_funcs=d9mtair_private_wow64_funcs \
-  -c "$V2/airlib/unix.cpp" -o "$OBJ/airlib_unix_renamed.o"
+  -c "$UNIX_CPP_SRC" -o "$OBJ/airlib_unix_renamed.o"
 
 echo "[bridge] unix winemetal.so"
 for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/dxso_stubs.c" \
@@ -70,7 +85,9 @@ for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/dxso_stubs.c
   obj="$OBJ/$(basename "$src").o"
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
     echo "[cc] ${src#$BR/}"
-    ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$src" -o "$obj"
+    csrc="$src"
+    [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
+    ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$csrc" -o "$obj"
   fi
 done
 
@@ -99,7 +116,9 @@ CODEGEN_OBJS=("$OBJ/airlib_unix_renamed.o" "$OBJ/air_cache.c.o" "$OBJ/cache.c.o"
               "$AIRLIB_OUT/obj/air_air_builder.cpp.o" "$AIRLIB_OUT/obj/air_air_metallib.cpp.o" \
               "${LLVM_LIBS[@]}")
 AIR_ID=$(python3 -I "$V2/scripts/air-codegen-id.py" --c "$OBJ/air_codegen_id.c" "${CODEGEN_OBJS[@]}")
-${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$OBJ/air_codegen_id.c" -o "$OBJ/air_codegen_id.c.o"
+AIR_ID_SRC="$OBJ/air_codegen_id.c"
+[ "${#D9MT_CCACHE[@]}" -gt 0 ] && AIR_ID_SRC="$(d9mt_relpath "$V2" "$AIR_ID_SRC")"
+${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$AIR_ID_SRC" -o "$OBJ/air_codegen_id.c.o"
 
 clang++ -arch x86_64 -dynamiclib \
   -o "$OUT/winemetal.so" \
@@ -149,13 +168,20 @@ mkdir -p "$OUT/i386" "$OUT/x86_64" "$OBJ/pe32" "$OBJ/pe64"
 # Fixed image bases: ld's automatic one hashes the -o path (see IMAGE_BASE in build-driver.sh).
 PE32_OBJS=()
 PE64_OBJS=()
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  PE_INC=(-I./bridge -I./airlib)
+else
+  PE_INC=(-I"$BR" -I"$V2/airlib")
+fi
 for src in "${PE_SRC[@]}"; do
   name="$(basename "$src").o"
-  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} i686-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I"$BR" -I"$V2/airlib" \
-    -c "$src" -o "$OBJ/pe32/$name"
+  csrc="$src"
+  [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} i686-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." "${PE_INC[@]}" \
+    -c "$csrc" -o "$OBJ/pe32/$name"
   PE32_OBJS+=("$OBJ/pe32/$name")
-  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} x86_64-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I"$BR" -I"$V2/airlib" \
-    -c "$src" -o "$OBJ/pe64/$name"
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} x86_64-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." "${PE_INC[@]}" \
+    -c "$csrc" -o "$OBJ/pe64/$name"
   PE64_OBJS+=("$OBJ/pe64/$name")
 done
 i686-w64-mingw32-gcc -shared -O2 -s -o "$OUT/i386/winemetal.dll" \

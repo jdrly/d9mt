@@ -58,8 +58,6 @@ wait_slot() {
   done
 }
 
-# Build dxbc-spirv host IR/passes/util once into a shared static library so
-# conditions_*_test do not recompile every dxbc-spirv TU twice.
 DXBC_LIB="$OUT/libdxbc_ir_host.a"
 DXBC_LIB_OK=0
 build_dxbc_lib() {
@@ -117,7 +115,7 @@ fi
 
 is_timing_test() {
   case "$1" in
-    diag_burn_test|diag_burn_test_x64|prof_clock_test|prof_clock_test_x64|frame_cap_test) return 0 ;;
+    diag_burn_test|diag_burn_test_x64|prof_clock_test|prof_clock_test_x64|frame_cap_test|hitch_test) return 0 ;;
     *) return 1 ;;
   esac
 }

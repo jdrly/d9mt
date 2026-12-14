@@ -146,7 +146,7 @@ if [ "$USE_AUTO" = 1 ]; then
   fi
   for f in "${CHANGED_FILES[@]}"; do
     case "$f" in
-      *.md|docs/*|LICENSE|LICENSE.*|LICENSES/*|THIRD_PARTY_NOTICES*|.gitignore|.gitattributes)
+      *.md|docs/*|LICENSE|LICENSE.*|LICENSES/*|THIRD_PARTY_NOTICES*|.gitignore)
         AREA_DOCS=1 ;;
       scripts/*|.github/*|ci/*)
         AREA_SCRIPTS=1 ;;

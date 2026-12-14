@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Shared host cache, locking, ccache, and LLVM lookup helpers for d9mt scripts.
-# Intended to be sourced, not executed directly.
 
 D9MT_CACHE_DIR="${D9MT_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/d9mt}"
 export D9MT_CACHE_DIR
@@ -10,11 +9,12 @@ d9mt_cache_lock() {
   local timeout="${2:-${D9MT_LOCK_TIMEOUT:-120}}"
   local deadline=$((SECONDS + timeout))
   local missing_since=0
-  local pid stale
+  local pid pid2 reclaim="${lockdir}.reclaim"
   mkdir -p "$(dirname "$lockdir")"
   while true; do
     if mkdir "$lockdir" 2>/dev/null; then
-      printf '%s\n' "$$" > "$lockdir/pid"
+      printf '%s\n' "$$" > "$lockdir/pid.$$"
+      mv "$lockdir/pid.$$" "$lockdir/pid"
       return 0
     fi
     pid=""
@@ -22,9 +22,12 @@ d9mt_cache_lock() {
       missing_since=0
       pid="$(cat "$lockdir/pid" 2>/dev/null || true)"
       if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then
-        stale="${lockdir}.stale.$$"
-        if mv "$lockdir" "$stale" 2>/dev/null; then
-          rm -rf "$stale"
+        if mkdir "$reclaim" 2>/dev/null; then
+          pid2="$(cat "$lockdir/pid" 2>/dev/null || true)"
+          if [ "$pid2" = "$pid" ] && ! kill -0 "$pid2" 2>/dev/null; then
+            rm -rf "$lockdir"
+          fi
+          rmdir "$reclaim" 2>/dev/null || true
           continue
         fi
       fi
@@ -32,9 +35,11 @@ d9mt_cache_lock() {
       if [ "$missing_since" -eq 0 ]; then
         missing_since=$SECONDS
       elif [ $((SECONDS - missing_since)) -ge 5 ]; then
-        stale="${lockdir}.stale.$$"
-        if mv "$lockdir" "$stale" 2>/dev/null; then
-          rm -rf "$stale"
+        if mkdir "$reclaim" 2>/dev/null; then
+          if [ -d "$lockdir" ] && [ ! -f "$lockdir/pid" ]; then
+            rm -rf "$lockdir"
+          fi
+          rmdir "$reclaim" 2>/dev/null || true
           missing_since=0
           continue
         fi
@@ -53,7 +58,7 @@ d9mt_cache_unlock() {
   [ -d "$lockdir" ] || return 0
   local pid
   pid="$(cat "$lockdir/pid" 2>/dev/null || true)"
-  if [ -z "$pid" ] || [ "$pid" = "$$" ]; then
+  if [ "$pid" = "$$" ]; then
     rm -rf "$lockdir"
   fi
 }
@@ -68,6 +73,17 @@ d9mt_setup_ccache() {
     export CCACHE_NOHASHDIR=true
     export CCACHE_SLOPPINESS=time_macros
     D9MT_CCACHE=(ccache)
+  fi
+}
+
+d9mt_relpath() {
+  local root="$1" path="$2"
+  if [ "$path" = "$root" ]; then
+    printf '.\n'
+  elif [[ "$path" == "$root/"* ]]; then
+    printf './%s\n' "${path#"$root/"}"
+  else
+    printf '%s\n' "$path"
   fi
 }
 
