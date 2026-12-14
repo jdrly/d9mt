@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "../../bridge/winemetal.h"
+#include "../../driver/util/util_exit_trace.h"
 #include "commit_path_sig.h"
 
 #define unlikely(x) __builtin_expect(bool(x), 0)

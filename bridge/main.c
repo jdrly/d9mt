@@ -73,19 +73,37 @@ static void apply_fh4_bad_fiber_data_bypass(void) {
 
 
 static BOOL unix_ready;
+static BOOL exit_trace;
+
+static void exit_mark(const char *event) {
+  WINE_UNIX_CALL(219, (void *)event);
+}
+
+typedef void (*D9MTExitSink)(const char*);
+__declspec(dllexport) D9MTExitSink D9MT_getExitTrace(void) {
+  return exit_trace ? exit_mark : NULL;
+}
 
 BOOL WINAPI
 DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
   /* the process exits (reserved non-NULL): the PSO archive's exit flush, before wineserver's
    * exit kill can start (unix call 218, _D9MT_processDetach; #191) */
-  if (reason == DLL_PROCESS_DETACH && reserved && unix_ready)
+  if (reason == DLL_PROCESS_DETACH && reserved && unix_ready) {
+    if (exit_trace)
+      exit_mark("dll-detach enter");
     WINE_UNIX_CALL(218, NULL);
+    if (exit_trace)
+      exit_mark("dll-detach leave");
+  }
   if (reason != DLL_PROCESS_ATTACH)
     return TRUE;
 
   apply_fh4_bad_fiber_data_bypass();
   DisableThreadLibraryCalls(instance);
   unix_ready = !__wine_init_unix_call();
+  WCHAR value[2];
+  if (unix_ready && GetEnvironmentVariableW(L"D9MT_EXIT_TRACE", value, 2) == 1 && value[0] == L'1')
+    exit_trace = !WINE_UNIX_CALL(219, NULL);
   return unix_ready;
 }
 

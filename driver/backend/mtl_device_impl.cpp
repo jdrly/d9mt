@@ -13,6 +13,7 @@
 #include "../mtl/mtl_context.h"
 #include "../mtl/mtl_pfv.h"
 #include "../util/log/log.h"
+#include "../util/util_exit_trace.h"
 #include "../util/util_env.h"
 #include "../util/util_string.h"
 #include "../util/util_cheap_clock.h"
@@ -21,6 +22,8 @@
 namespace dxvk::backend {
 
   namespace {
+
+    const auto initExitTrace = (exitSink = D9MT_getExitTrace());
 
     constexpr uint64_t UploadRingChunkSize = 4u << 20;
 
@@ -344,6 +347,7 @@ namespace dxvk::backend {
   }
 
   MtlDeviceImpl::~MtlDeviceImpl() {
+    ExitScope trace("device-body enter", "device-body leave");
     // Normally done by ~D3D9DeviceEx; this covers a device whose D3D9 side
     // never got that far (e.g. its constructor threw after creating the
     // cache). Idempotent: prewarm threads must stop before the compiler goes.
@@ -352,7 +356,10 @@ namespace dxvk::backend {
     if (MtlStateCache* stateCache = this->stateCache())
       stateCache->shutdown();
 
-    m_compileWorkers = nullptr;
+    {
+      ExitScope workers("compile-stop enter", "compile-stop leave");
+      m_compileWorkers = nullptr;
+    }
 
     /* Retirement callbacks reach into the residency tracker, which is
      * destroyed after this body runs — the pump must be stopped and

@@ -44,6 +44,9 @@ typedef uint64_t obj_handle_t;
 typedef uint32_t mach_port_t;
 #endif
 
+typedef void (*D9MTExitSink)(const char*);
+WINEMETAL_API D9MTExitSink D9MT_getExitTrace(void);
+
 WINEMETAL_API void NSObject_retain(obj_handle_t obj);
 
 WINEMETAL_API void NSObject_release(obj_handle_t obj);

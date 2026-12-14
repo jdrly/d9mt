@@ -9,6 +9,7 @@
 #include "mtl_profiler.h"
 
 #include "../util/log/log.h"
+#include "../util/util_exit_trace.h"
 #include "../util/util_env.h"
 #include "../util/util_string.h"
 
@@ -25,6 +26,7 @@ SubmissionTracker::~SubmissionTracker() {
 }
 
 void SubmissionTracker::drainAndStopPump() {
+  ExitScope trace("pump-drain enter", "pump-drain leave");
   { std::lock_guard<std::mutex> lock(m_retireMutex);
     if (m_stop) {
       return;
@@ -32,10 +34,16 @@ void SubmissionTracker::drainAndStopPump() {
     m_stop = true;
   }
   m_retireCond.notify_all();
-  m_pump.join();
+  {
+    ExitScope wait("pump-join enter", "pump-join leave");
+    m_pump.join();
+  }
 
   // Drain the GPU, then run every remaining retirement here: dropping one would leak captured Rcs after the residency tracker is gone.
-  waitFor(lastSubmittedSerial());
+  {
+    ExitScope wait("gpu-wait enter", "gpu-wait leave");
+    waitFor(lastSubmittedSerial());
+  }
 
   std::vector<Retirement> remaining;
   std::deque<std::pair<uint64_t, std::unique_ptr<RetireBatch>>> batches;

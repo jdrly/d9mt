@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "../util/log/log.h"
+#include "../util/util_exit_trace.h"
 
 namespace dxvk::backend {
 
@@ -58,6 +59,7 @@ namespace dxvk::backend {
   }
 
   MtlResidencyTracker::~MtlResidencyTracker() {
+    ExitScope trace("residency enter", "residency leave");
     serialRetired(~0ull);
 
     // Pipelines: out of the set and committed (with the retired allocations) before they are released.

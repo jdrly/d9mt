@@ -5,6 +5,7 @@
 
 #include "../mtl/mtl_context.h"
 #include "../util/log/log.h"
+#include "../util/util_exit_trace.h"
 #include "../util/thread.h"
 #include "../util/util_env.h"
 #include "../util/util_log_limit.h"
@@ -392,6 +393,7 @@ namespace dxvk::backend {
     }
 
     void stopAcquirer() {
+      ExitScope trace("stopAcquirer enter", "stopAcquirer leave");
       if (!m_acqThread.joinable())
         return;
 
