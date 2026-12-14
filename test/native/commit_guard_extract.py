@@ -48,8 +48,29 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / 'commit_path.inc').write_text(body)
     (out / 'context_dtor.inc').write_text(dtor)
+    if 'm_clearVisitCarry' in src:
+        transfer = pathlib.Path(sys.argv[1]).with_name('mtl_context_transfer.cpp').read_text()
+
+        def method(text, name, through=None, tail=""):
+            anchor = ' MtlContextImpl::' + name + '('
+            if text.count(anchor) != 1:
+                fail(f'no unique {name}')
+            start = text.rindex('\n', 0, text.index(anchor))
+            body = text[start:text.index('\n  }', start)]
+            if through:
+                body = body[:body.index(through) + len(through)] + tail
+            return body.replace('MtlContextImpl::', '') + '\n  }\n'
+
+        carry = ''.join(method(src, name) for name in (
+            'flushCommandList', 'bindRenderTargets', 'resolveVisit', 'realizeVisit', 'closePass',
+            'carryOpenPass', 'closeClearVisitCarry', 'completeCarry', 'prepareDirectEncode'))
+        carry += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')
+        carry += method(transfer, 'endQuery')
+        carry += method(transfer, 'invalidateBuffer', 'ensureCommandBuffer();')
+        (out / 'carry.inc').write_text(carry)
     ret = 'bool' if found[0].startswith('  bool') else 'void'
     (out / 'commit_path_sig.h').write_text(
+        f'#define HAS_CLEAR_CARRY {int("m_clearVisitCarry" in src)}\n'
         f'#define COMMIT_RECORDED_RET {ret}\n'
         f'#define HAS_ABANDON_RECORDING {1 if "void MtlContextImpl::abandonRecording() {" in body else 0}\n')
 

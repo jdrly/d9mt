@@ -1800,7 +1800,7 @@ namespace dxvk {
     ConsiderFlush(RenderTargetIndex == 0
       ? GpuFlushType::ImplicitStrongHint
       : GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::RenderTarget,
-      RenderTargetIndex == 0 && m_d3d9Options.reorderShadowVisits);
+      RenderTargetIndex == 0 && (m_d3d9Options.reorderShadowVisits || m_d3d9Options.clearVisitCarry));
 
     m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
 

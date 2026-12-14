@@ -67,6 +67,7 @@ namespace dxvk {
     // hardware gates and 8 GB memory/A/B verification decide the swtor default.
     // D9MT_REORDER_SHADOW_VISITS.
     bool reorderShadowVisits = false;
+    bool clearVisitCarry = false;
     bool lowSpin = false;
     bool presentFoldResolve = false;
   };
@@ -190,7 +191,8 @@ namespace dxvk {
                                           AppProfileOverride discardDepthAtPresent = AppProfileOverride::Unset,
                                           AppProfileOverride dropUnusedDepthAttachment = AppProfileOverride::Unset,
                                           AppProfileOverride constUploadAlign16 = AppProfileOverride::Unset,
-                                          AppProfileOverride reorderShadowVisits = AppProfileOverride::Unset) {
+                                          AppProfileOverride reorderShadowVisits = AppProfileOverride::Unset,
+                                          AppProfileOverride clearVisitCarry = AppProfileOverride::Unset) {
     auto set = [] (AppProfileOverride how) {
       return how == AppProfileOverride::Used || how == AppProfileOverride::Legacy;
     };
@@ -214,7 +216,9 @@ namespace dxvk {
       + ", constUploadAlign16 " + (p.constUploadAlign16 ? "on" : "off")
       + (set(constUploadAlign16) ? " (D9MT_CONST_UPLOAD_ALIGN16)" : "")
       + ", reorderShadowVisits " + (p.reorderShadowVisits ? "on" : "off")
-      + (set(reorderShadowVisits) ? " (D9MT_REORDER_SHADOW_VISITS)" : "");
+      + (set(reorderShadowVisits) ? " (D9MT_REORDER_SHADOW_VISITS)" : "")
+      + ", clearVisitCarry " + (p.clearVisitCarry ? "on" : "off")
+      + (set(clearVisitCarry) ? " (D9MT_CLEAR_VISIT_CARRY)" : "");
   }
 
 }

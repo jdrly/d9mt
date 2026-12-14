@@ -251,6 +251,10 @@ namespace dxvk {
       env::getEnvVar("D9MT_REORDER_SHADOW_VISITS"), m_appProfile.reorderShadowVisits);
     if (reorderShadowHow == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_REORDER_SHADOW_VISITS is neither 0 nor 1, ignored");
+    const AppProfileOverride clearCarryHow = applyAppProfileSwitch(
+      env::getEnvVar("D9MT_CLEAR_VISIT_CARRY"), m_appProfile.clearVisitCarry);
+    if (clearCarryHow == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_CLEAR_VISIT_CARRY is neither 0 nor 1, ignored");
     if (applyPresentFoldResolve(m_appProfile, env::getEnvVar("D9MT_PRESENT_FOLD_RESOLVE")) == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_PRESENT_FOLD_RESOLVE is neither 0 nor 1, ignored");
     if (m_appProfile.presentFoldResolve)
@@ -260,7 +264,7 @@ namespace dxvk {
     if (m_appProfile.lowSpin)
       Logger::info("d9mt: lowSpin on (D9MT_LOW_SPIN)");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
-      discardDsHow, dropDsHow, align16How, reorderShadowHow));
+      discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow));
 
     // after the app profile: its staticBuffersDirect is one of the memory profile's inputs
     m_memProfile = resolveMemoryProfile(m_config, m_appProfile.staticBuffersDirect);
