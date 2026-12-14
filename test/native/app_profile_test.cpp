@@ -161,6 +161,16 @@ int main() {
     CHECK(r.dropUnusedDepthAttachment == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
     CHECK(!r.reorderShadowVisits);
+    CHECK(!r.lowSpin);
+  }
+  {
+    auto swtor = appProfileFor(S);
+    auto generic = appProfileFor(G);
+    CHECK(applyLowSpin(generic, "1") == Unset && !generic.lowSpin);
+    CHECK(applyLowSpin(swtor, "") == Unset && !swtor.lowSpin);
+    CHECK(applyLowSpin(swtor, "yes") == Unknown && !swtor.lowSpin);
+    CHECK(applyLowSpin(swtor, "1") == Used && swtor.lowSpin);
+    CHECK(applyLowSpin(swtor, "0") == Used && !swtor.lowSpin);
   }
   CHECK(!appProfileFor(S).reorderShadowVisits && !appProfileFor(G).reorderShadowVisits
         && !AppProfile().reorderShadowVisits);

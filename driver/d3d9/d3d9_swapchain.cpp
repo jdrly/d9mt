@@ -250,8 +250,8 @@ namespace dxvk {
       if (until != high_resolution_clock::time_point() || capUntilNs) {
         const bool bg = until != high_resolution_clock::time_point();
         hitch::Scope ss(m_parent->Hitch(), bg ? hitch::BgSleep : hitch::CapSleep);
-        framecap::threadSleeper(frameCapEnv().spinNs).sleepUntil(clockNs(),
-          bg ? clockNs(until) : capUntilNs, [] { return clockNs(); });
+        auto& sleeper = framecap::threadSleeper(frameCapEnv().spinNs, m_device->appProfile().lowSpin, bg);
+        sleeper.sleepUntil(clockNs(), bg ? clockNs(until) : capUntilNs, [] { return clockNs(); });
       }
     }
 
@@ -292,7 +292,8 @@ namespace dxvk {
     m_bgDeadline += std::chrono::duration_cast<high_resolution_clock::duration>(
       std::chrono::nanoseconds(1000000000ull / Fps));
 
-    if (m_bgDeadline <= now) {
+    if (m_bgDeadline <= now || (m_device->appProfile().lowSpin
+        && framecap::exceedsMaxWait(clockNs(now), clockNs(m_bgDeadline)))) {
       m_bgDeadline = now;
       return { };
     }
@@ -448,7 +449,7 @@ namespace dxvk {
         LogScreenInfo(m_wctx->presenter, true);
       PresentImage(presentInterval, capped ? m_capPlan.minDurationS : 0.0);
       if (capped)
-        m_capUntilNs = m_capCadence.next(clockNs(), m_capPlan.intervalNs);
+        m_capUntilNs = m_capCadence.next(clockNs(), m_capPlan.intervalNs, m_device->appProfile().lowSpin);
       else
         m_fpsLimiter.delay();
       return D3D_OK;

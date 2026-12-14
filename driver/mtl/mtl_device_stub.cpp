@@ -251,6 +251,10 @@ namespace dxvk {
       env::getEnvVar("D9MT_REORDER_SHADOW_VISITS"), m_appProfile.reorderShadowVisits);
     if (reorderShadowHow == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_REORDER_SHADOW_VISITS is neither 0 nor 1, ignored");
+    if (applyLowSpin(m_appProfile, env::getEnvVar("D9MT_LOW_SPIN")) == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_LOW_SPIN is neither 0 nor 1, ignored");
+    if (m_appProfile.lowSpin)
+      Logger::info("d9mt: lowSpin on (D9MT_LOW_SPIN)");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
       discardDsHow, dropDsHow, align16How, reorderShadowHow));
 
