@@ -387,7 +387,10 @@ namespace dxvk {
     if (hDestWindowOverride != nullptr)
       window = hDestWindowOverride;
 
+    const bool promotion = m_device->appProfile().promotion;
     if (m_window != window) {
+      if (promotion && m_wctx && m_wctx->presenter)
+        m_wctx->presenter->setSyncInterval(1u);
       m_window = window;
       m_displayRefreshRateDirty = true;
       m_screenInfoCadence.restart();
@@ -400,7 +403,8 @@ namespace dxvk {
     UpdatePresentParameters();
 
     if (m_wctx->presenter != nullptr) {
-      m_wctx->presenter->setSyncInterval(presentInterval);
+      if (!promotion)
+        m_wctx->presenter->setSyncInterval(presentInterval);
 
       RECT client = { };
       if (::GetClientRect(m_window, &client)) {
@@ -410,7 +414,18 @@ namespace dxvk {
       }
     }
 
-    if (wsi::isMinimized(m_window)) {
+    const bool minimized = wsi::isMinimized(m_window);
+#ifdef _WIN32
+    const bool useGDIFallback = m_partialCopy && !SwapWithFrontBuffer();
+#else
+    const bool useGDIFallback = false;
+#endif
+    if (promotion && (minimized || useGDIFallback) && m_wctx->presenter) {
+      m_wctx->presenter->setSyncInterval(1u);
+      m_screenCapMs = 0.0;
+      m_pacingScreen = m_wctx->presenter->screenState();
+    }
+    if (minimized) {
       Throttle = { s_minFps, "window minimized" };
       return D3D_OK;
     }
@@ -451,7 +466,6 @@ namespace dxvk {
     }
 
 #ifdef _WIN32
-    const bool useGDIFallback = m_partialCopy && !SwapWithFrontBuffer();
     if (useGDIFallback)
       return PresentImageGDI(m_window);
 #endif
@@ -471,19 +485,39 @@ namespace dxvk {
         m_wctx->presenter->setRefreshRate(hz);
       }
       UpdateTargetFrameRate(presentInterval);
+      double minDuration = capped ? m_capPlan.minDurationS : 0.0;
+      bool syncChanged = false;
+      if (unlikely(promotion) && m_wctx->presenter) {
+        const auto& presenter = m_wctx->presenter;
+        const auto st = presenter->screenState();
+        syncChanged = st.displaySync != m_pacingScreen.displaySync;
+        m_pacingScreen = st;
+        double fpsLimit = m_targetFrameRate;
+        if (fpsLimit <= 0.0 && !m_presentParams.Windowed)
+          fpsLimit = m_presentParams.FullScreen_RefreshRateInHz;
+        if (m_capPlan.fps && (fpsLimit <= 0.0 || m_capPlan.fps < fpsLimit))
+          fpsLimit = m_capPlan.fps;
+        const auto pacing = screen::promotionPacing(presentInterval,
+          st.foreground && m_hiddenSince == high_resolution_clock::time_point(),
+          Throttle.fps || presenter->isDrawableStalled(), capped, fpsLimit,
+          st.windowValid, st.minIntervalS, st.maxIntervalS);
+        presenter->setSyncInterval(pacing.displaySync ? 1u : 0u);
+        if (!pacing.displaySync)
+          minDuration = pacing.minDurationS;
+      }
       // SCREEN-INFO: every second under D9MT_PROFILE (LogScreen), otherwise at the cadence's
       // Presents (one decrement and compare per Present; d3d9_screen.h)
-      const bool screenInfoDue = !m_screenEnabled && m_screenInfoCadence.due();
+      const bool screenInfoDue = !m_screenEnabled && (m_screenInfoCadence.due() || syncChanged);
       if (unlikely(m_screenEnabled || screenInfoDue)) {
-        m_screenCapMs    = capped ? m_capPlan.minDurationS * 1e3 : 0.0;
+        m_screenCapMs    = minDuration * 1e3;
         // the game's D3DPRESENT_INTERVAL_* in refreshes; d3d9.presentInterval counts refreshes
         m_screenInterval = m_parent->GetOptions()->presentInterval >= 0
           ? presentInterval : screen::d3dIntervalRefreshes(presentInterval);
       }
       if (unlikely(screenInfoDue) && m_wctx->presenter != nullptr)
-        LogScreenInfo(m_wctx->presenter, true);
+        LogScreenInfo(m_wctx->presenter, !syncChanged);
       screen::timePresent(unlikely(m_presentTrace), screen::PresentTrace::now, [&] {
-        PresentImage(presentInterval, capped ? m_capPlan.minDurationS : 0.0, ticket);
+        PresentImage(presentInterval, minDuration, ticket);
       }, [&](uint64_t enter, uint64_t end) {
         if (auto* trace = m_wctx->presenter->trace())
           trace->returned(m_wctx->frameId, enter, end);
@@ -496,7 +530,7 @@ namespace dxvk {
       });
       if (capped)
         m_capUntilNs = m_capCadence.next(clockNs(), m_capPlan.intervalNs, m_device->appProfile().lowSpin);
-      else
+      else if (!minDuration)
         m_fpsLimiter.delay();
       return D3D_OK;
     } catch (const DxvkError& e) {
@@ -951,7 +985,7 @@ namespace dxvk {
 
   void D3D9SwapChainEx::LogScreenInfo(const Rc<MtlPresenter>& presenter, bool cadence) {
     // never blocks: the values AppKit published last (d3d9_screen.h, InfoCadence)
-    const MtlScreenState st = presenter->screenState();
+    const MtlScreenState st = m_device->appProfile().promotion ? m_pacingScreen : presenter->screenState();
     if (cadence && !m_screenInfoCadence.mayWrite(st.windowValid && st.screenMaxFps > 0.0))
       return;
     screen::Info info;

@@ -37,6 +37,7 @@
 #import <MetalFX/MetalFX.h>
 #import <QuartzCore/QuartzCore.h>
 #include "objc/objc-runtime.h"
+#import <objc/runtime.h>
 #include <bootstrap.h>
 #include <mach/mach_port.h>
 #include <pthread.h>
@@ -7822,11 +7823,52 @@ _MetalPresentStream_drain(void *obj) {
 static _Atomic uint32_t g_pinfo_valid, g_pinfo_fullscreen, g_pinfo_pending;
 static _Atomic double g_pinfo_max_fps, g_pinfo_min_iv, g_pinfo_max_iv;
 
+@interface D9mtViewPacing : NSObject {
+@public
+  _Atomic bool pending;
+}
+@property(atomic) struct WMTViewPresentInfo snapshot;
+@end
+
+@implementation D9mtViewPacing
+@end
+
+static struct WMTViewPresentInfo
+d9mt_read_present_info(NSView *view, bool promotion) {
+  NSWindow *win = view.window;
+  NSScreen *screen = win.screen;
+  return (struct WMTViewPresentInfo){
+    .valid = win != nil,
+    .fullscreen = (win.styleMask & NSWindowStyleMaskFullScreen) != 0,
+    .screen_max_fps = screen ? (double)screen.maximumFramesPerSecond : 0.0,
+    .screen_min_interval_s = screen ? (double)screen.minimumRefreshInterval : 0.0,
+    .screen_max_interval_s = screen ? (double)screen.maximumRefreshInterval : 0.0,
+    .foreground = promotion && win.isKeyWindow && win.isOnActiveSpace && !win.isMiniaturized
+               && (win.occlusionState & NSWindowOcclusionStateVisible),
+  };
+}
+
 static NTSTATUS
 _MetalView_presentInfo(void *obj) {
   struct unixcall_generic_obj_ptr_noret *params = obj;
   NSView *view = (NSView *)params->handle;
   struct WMTViewPresentInfo *info = params->arg.ptr;
+  if (info->promotion && view) {
+    static char pacing_key;
+    D9mtViewPacing *pacing = objc_getAssociatedObject(view, &pacing_key);
+    if (!pacing) {
+      pacing = [[[D9mtViewPacing alloc] init] autorelease];
+      objc_setAssociatedObject(view, &pacing_key, pacing, OBJC_ASSOCIATION_RETAIN);
+    }
+    *info = pacing.snapshot;
+    if (!atomic_exchange(&pacing->pending, true)) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        pacing.snapshot = d9mt_read_present_info(view, true);
+        atomic_store(&pacing->pending, false);
+      });
+    }
+    return STATUS_SUCCESS;
+  }
   info->valid = atomic_load(&g_pinfo_valid);
   info->fullscreen = atomic_load(&g_pinfo_fullscreen);
   info->screen_max_fps = atomic_load(&g_pinfo_max_fps);
@@ -7834,13 +7876,12 @@ _MetalView_presentInfo(void *obj) {
   info->screen_max_interval_s = atomic_load(&g_pinfo_max_iv);
   if (view && atomic_exchange(&g_pinfo_pending, 1) == 0) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      NSWindow *win = view.window;
-      NSScreen *screen = win.screen;
-      atomic_store(&g_pinfo_fullscreen, (win.styleMask & NSWindowStyleMaskFullScreen) ? 1u : 0u);
-      atomic_store(&g_pinfo_max_fps, screen ? (double)screen.maximumFramesPerSecond : 0.0);
-      atomic_store(&g_pinfo_min_iv, screen ? (double)screen.minimumRefreshInterval : 0.0);
-      atomic_store(&g_pinfo_max_iv, screen ? (double)screen.maximumRefreshInterval : 0.0);
-      atomic_store(&g_pinfo_valid, win ? 1u : 0u);
+      struct WMTViewPresentInfo next = d9mt_read_present_info(view, false);
+      atomic_store(&g_pinfo_fullscreen, next.fullscreen);
+      atomic_store(&g_pinfo_max_fps, next.screen_max_fps);
+      atomic_store(&g_pinfo_min_iv, next.screen_min_interval_s);
+      atomic_store(&g_pinfo_max_iv, next.screen_max_interval_s);
+      atomic_store(&g_pinfo_valid, next.valid);
       atomic_store(&g_pinfo_pending, 0);
     });
   }

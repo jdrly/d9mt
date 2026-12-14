@@ -96,6 +96,21 @@ namespace dxvk::screen {
     record(enter, clock());
   }
 
+  struct PromotionPacing {
+    bool displaySync = true;
+    double minDurationS = 0.0;
+  };
+
+  inline PromotionPacing promotionPacing(uint32_t interval, bool foreground, bool stalled,
+                                         bool capped, double fpsLimit, bool screenValid,
+                                         double minIntervalS, double maxIntervalS) {
+    if (interval == 1 && foreground && !stalled && !capped && screenValid
+     && minIntervalS > 0.0 && minIntervalS < maxIntervalS && std::isfinite(maxIntervalS)
+     && !(fpsLimit > 0.0 && fpsLimit * minIntervalS < 1.0))
+      return { false, minIntervalS };
+    return { };
+  }
+
   struct Record {
     uint64_t seq        = 0u;
     double   submitS    = 0.0; // host time, s

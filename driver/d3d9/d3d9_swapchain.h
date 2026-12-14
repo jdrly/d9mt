@@ -212,6 +212,7 @@ namespace dxvk {
     bool                      m_screenEnabled = false;
     uint64_t                  m_traceStart = 0;
     uint64_t                  m_traceLast = 0;
+    MtlScreenState            m_pacingScreen;
     screen::Window            m_screenWindow;
     screen::InfoCadence       m_screenInfoCadence;
     std::string               m_screenInfo;

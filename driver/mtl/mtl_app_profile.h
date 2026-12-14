@@ -70,6 +70,7 @@ namespace dxvk {
     bool clearVisitCarry = false;
     bool lowSpin = false;
     bool presentFoldResolve = false;
+    bool promotion = false;
     uint32_t limitFrameLead = 0;
   };
 
@@ -105,6 +106,14 @@ namespace dxvk {
     return profile.id == AppProfileId::Swtor
       ? applyAppProfileSwitch(value, profile.presentFoldResolve)
       : AppProfileOverride::Unset;
+  }
+
+  inline AppProfileOverride applyPromotion(AppProfile& profile, const char* value) {
+    if (!value)
+      return AppProfileOverride::Unset;
+    if (!*value)
+      return AppProfileOverride::Unknown;
+    return applyAppProfileSwitch(value, profile.promotion);
   }
 
   inline AppProfileOverride applyFrameLead(AppProfile& profile, const char* value) {

@@ -36,6 +36,7 @@ namespace dxvk {
     bool     displaySync   = true;
     uint32_t drawables     = 0u;  // CAMetalLayer.maximumDrawableCount
     bool     windowValid   = false;
+    bool     foreground    = false;
     bool     fullscreen    = false;
     double   screenMaxFps  = 0.0;
     double   minIntervalS  = 0.0;

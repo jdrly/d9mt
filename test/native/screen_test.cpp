@@ -127,7 +127,43 @@ static void testFrameLead() {
   CHECK(stopped->waitForRoom([] (uint64_t) { return FrameWait::Complete; }, [] { return true; }) == FrameWait::Cancelled);
 }
 
+static void testPromotion() {
+  constexpr double fast = 1.0 / 120, slow = 1.0 / 24, fixed = 1.0 / 60;
+  auto declined = [] (screen::PromotionPacing p) {
+    CHECK(p.displaySync && p.minDurationS == 0.0);
+  };
+  auto panel = [] (double minS, double maxS) {
+    return screen::promotionPacing(1, true, false, false, 0, true, minS, maxS);
+  };
+
+  auto p = panel(fast, slow);
+  CHECK(!p.displaySync && p.minDurationS == fast);
+  screen::Info info;
+  info.displaySync = p.displaySync;
+  info.capMs = p.minDurationS * 1000;
+  CHECK(has(screen::formatInfo(info), "displaySync=0 drawables=0 interval=1 cap=8.3 "));
+  declined(panel(fixed, fixed));
+  declined(panel(0, slow));
+  declined(panel(-fast, slow));
+  declined(panel(slow, fast));
+  declined(panel(fast, INFINITY));
+  declined(panel(NAN, slow));
+  p = panel(fast, slow);
+  CHECK(!p.displaySync && p.minDurationS == fast);
+  CHECK(panel(fixed, slow).minDurationS == fixed);
+
+  for (auto interval : { 0u, 2u })
+    declined(screen::promotionPacing(interval, true, false, false, 0, true, fast, slow));
+  declined(screen::promotionPacing(1, true, false, false, 0, false, fast, slow));
+  declined(screen::promotionPacing(1, false, false, false, 0, true, fast, slow));
+  declined(screen::promotionPacing(1, true, true, false, 0, true, fast, slow));
+  declined(screen::promotionPacing(1, true, false, true, 0, true, fast, slow));
+  declined(screen::promotionPacing(1, true, false, false, 60, true, fast, slow));
+  CHECK(!screen::promotionPacing(1, true, false, false, 120, true, fast, slow).displaySync);
+}
+
 int main() {
+  testPromotion();
   testFrameLead();
   {
     using screen::TraceMode;
