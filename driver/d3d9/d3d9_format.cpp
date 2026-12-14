@@ -137,7 +137,7 @@ namespace dxvk {
         { MtlSwizzle::Red, MtlSwizzle::Green,
           MtlSwizzle::Blue, MtlSwizzle::Alpha },
         { D3D9ConversionFormat_L6V5U5,
-          MtlFormat::RGBA16Float } };
+          MtlFormat::RGBA16Snorm } };
 
       case D3D9Format::X8L8V8U8: return {
         MtlFormat::BGRA8Unorm,
@@ -146,7 +146,7 @@ namespace dxvk {
         { MtlSwizzle::Red, MtlSwizzle::Green,
           MtlSwizzle::Blue, MtlSwizzle::One },
         { D3D9ConversionFormat_X8L8V8U8,
-          MtlFormat::RGBA16Float } };
+          MtlFormat::RGBA16Snorm } };
 
       case D3D9Format::Q8W8V8U8: return {
         MtlFormat::RGBA8Snorm,
@@ -167,7 +167,7 @@ namespace dxvk {
         { MtlSwizzle::Red, MtlSwizzle::Green,
           MtlSwizzle::Blue, MtlSwizzle::Alpha },
         { D3D9ConversionFormat_A2W10V10U10,
-          MtlFormat::RGBA16Float } };
+          MtlFormat::RGBA16Snorm } };
 
       case D3D9Format::W11V11U10: return {
         MtlFormat::RG11B10Float,

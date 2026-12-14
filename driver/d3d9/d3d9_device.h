@@ -49,7 +49,6 @@ namespace dxvk {
   class D3D9Initializer;
   class D3D9Query;
   class D3D9StateBlock;
-  class D3D9FormatHelper;
   class D3D9UserDefinedAnnotation;
 
   enum class D3D9CmdType : uint32_t {
@@ -1526,7 +1525,6 @@ namespace dxvk {
     uint32_t                        m_frameLatency = DefaultFrameLatency;
 
     D3D9Initializer*                m_initializer = nullptr;
-    D3D9FormatHelper*               m_converter   = nullptr;
 
     D3D9FFShaderModuleSet           m_ffModules;
     D3D9SWVPEmulator                m_swvpEmulator;
