@@ -275,6 +275,7 @@ namespace dxvk::backend {
     std::atomic<uint64_t> m_diagImagesCreated  { 0u };
 
     WmtDevice   m_device;
+    WmtRef<struct FxHeapTag> m_fxHeap;
     WmtQueue    m_queue;
     WmtCompiler m_compiler;
 

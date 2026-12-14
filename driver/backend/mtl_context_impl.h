@@ -4,12 +4,12 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
-#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "../mtl/mtl_context.h"
+#include "../mtl/mtl_metalfx.h"
 #include "../mtl/mtl_presenter.h"
 
 #include "mtl_attachment_opt.h"
@@ -514,10 +514,21 @@ namespace dxvk::backend {
     Rc<MtlBuffer>              m_fanIndices;
     bool ensureFanIndices();
 
-    bool presentUpscale(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) override;
-    struct FxScaler { obj_handle_t scaler; uint64_t lastUse; };
-    std::map<std::array<uint32_t, 6>, FxScaler> m_fxScalers;
-    bool m_fxChecked = false, m_fxUnsupported = false;
+    bool presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src) override;
+    struct FxSlot : MtlResource {
+      uint64_t serial = 0;
+      WmtAllocator allocator;
+      WmtRef<struct FxScalerTag> scaler;
+      Rc<MtlTextureView> output;
+    };
+    fx::Pool<Rc<FxSlot>> m_fx;
+    obj_handle_t m_fxPrefix = 0;
+    uint32_t m_fxLogged = 0;
+    Rc<FxSlot> createFxSlot(const Rc<FxSlot>& first);
+    void logFx(WMTFXStatus status);
+    bool tryBlitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
+                            const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
+                            MtlSamplerFilter filter);
     void clearDepthStencilRect(const Rc<MtlTextureView>& view, MtlOrigin offset,
                                MtlSize extent, MtlAspectMask aspects, MtlClearValue value);
     // The app profile's inpassClear (#129): a part-surface depth/stencil clear of the open pass's

@@ -3899,24 +3899,115 @@ _MTLCommandBuffer_encodeSpatialScale(void *obj) {
   return STATUS_SUCCESS;
 }
 
+static enum WMTFXStatus
+new_fx_slot(id<MTLDevice> device, id<MTL4Compiler> compiler, struct WMTFXSlot *slot) {
+  const struct WMTFXSpatialScalerInfo *info = &slot->info;
+  if (!device || !compiler || compiler.device != device ||
+      info->color_format != WMTPixelFormatBGRA8Unorm || info->output_format != WMTPixelFormatBGRA8Unorm ||
+      !info->input_width || !info->input_height ||
+      info->input_width >= info->output_width || info->input_height >= info->output_height ||
+      (uint64_t)info->input_width * info->output_height != (uint64_t)info->input_height * info->output_width)
+    return WMTFXInvalid;
+
+  Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+  if (![cls respondsToSelector:@selector(supportsDevice:)] || ![cls supportsDevice:device] ||
+      ![cls respondsToSelector:@selector(supportsMetal4FX:)] || ![cls supportsMetal4FX:device] ||
+      ![cls instancesRespondToSelector:@selector(newSpatialScalerWithDevice:compiler:)])
+    return WMTFXUnsupported;
+
+  MTLFXSpatialScalerDescriptor *desc = nil;
+  MTLHeapDescriptor *heapDesc = nil;
+  id<MTL4FXSpatialScaler> scaler = [(id<MTL4FXSpatialScaler>)slot->scaler retain];
+  id<MTLHeap> heap = (id<MTLHeap>)slot->heap;
+  id<MTLTexture> output = nil;
+  @try {
+    if (!scaler) {
+      desc = [[cls alloc] init];
+      if (!desc)
+        return WMTFXCreationFailed;
+      desc.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+      desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+      desc.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+      desc.inputWidth = info->input_width;
+      desc.inputHeight = info->input_height;
+      desc.outputWidth = info->output_width;
+      desc.outputHeight = info->output_height;
+      pthread_rwlock_rdlock(&g_pso_lock);
+      @try {
+        scaler = [desc newSpatialScalerWithDevice:device compiler:compiler];
+      } @finally {
+        pthread_rwlock_unlock(&g_pso_lock);
+      }
+    }
+    if (!scaler)
+      return WMTFXCreationFailed;
+    if (![scaler respondsToSelector:@selector(encodeToCommandBuffer:)])
+      return WMTFXUnsupported;
+    if (scaler.colorProcessingMode != MTLFXSpatialScalerColorProcessingModePerceptual ||
+        scaler.colorTextureFormat != MTLPixelFormatBGRA8Unorm || scaler.outputTextureFormat != MTLPixelFormatBGRA8Unorm ||
+        scaler.inputWidth != info->input_width || scaler.inputHeight != info->input_height ||
+        scaler.outputWidth != info->output_width || scaler.outputHeight != info->output_height)
+      return WMTFXInvalid;
+
+    MTLTextureDescriptor *tex = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:scaler.outputTextureFormat
+        width:scaler.outputWidth height:scaler.outputHeight mipmapped:NO];
+    tex.storageMode = MTLStorageModePrivate;
+    tex.usage = scaler.outputTextureUsage | MTLTextureUsageShaderRead;
+    if (!tex || !WMTFXFits(heap.usedSize, [device heapTextureSizeAndAlignWithDescriptor:tex].size))
+      return WMTFXPressure;
+    if (!heap) {
+      heapDesc = [[MTLHeapDescriptor alloc] init];
+      if (!heapDesc)
+        return WMTFXPressure;
+      heapDesc.size = WMT_FX_HEAP_BYTES;
+      heapDesc.storageMode = MTLStorageModePrivate;
+      heap = [device newHeapWithDescriptor:heapDesc];
+    }
+    if (!heap || heap.size > WMT_FX_HEAP_BYTES)
+      return WMTFXPressure;
+    output = [heap newTextureWithDescriptor:tex];
+    if (!output || !output.gpuResourceID._impl)
+      return WMTFXPressure;
+    slot->resource_id = output.gpuResourceID._impl;
+    slot->bytes = output.allocatedSize;
+    slot->usage = (uint32_t)output.usage;
+    slot->heap = (obj_handle_t)heap;
+    slot->output = (obj_handle_t)output;
+    slot->scaler = (obj_handle_t)scaler;
+    output = nil;
+    scaler = nil;
+    return WMTFXSuccess;
+  } @finally {
+    [output release];
+    if (!slot->heap)
+      [heap release];
+    [heapDesc release];
+    [scaler release];
+    [desc release];
+  }
+}
+
 static NTSTATUS
 _MTLDevice_newMTL4SpatialScaler(void *obj) {
   struct unixcall_mtldevice_new_mtl4fxspatialscaler *params = obj;
-  MTLFXSpatialScalerDescriptor *desc = [[MTLFXSpatialScalerDescriptor alloc] init];
-  const struct WMTFXSpatialScalerInfo *info = params->info.ptr;
-  desc.colorTextureFormat = to_metal_pixel_format(info->color_format);
-  desc.outputTextureFormat = to_metal_pixel_format(info->output_format);
-  desc.inputWidth = info->input_width;
-  desc.inputHeight = info->input_height;
-  desc.outputWidth = info->output_width;
-  desc.outputHeight = info->output_height;
-  /* MetalFX builds its pipelines through the (serializer-attached) compiler. */
-  pthread_rwlock_rdlock(&g_pso_lock);
-  params->ret = (obj_handle_t)[desc newMTL4SpatialScalerWithDevice:(id<MTLDevice>)params->device
-                                                          compiler:(id<MTL4Compiler>)params->compiler];
-  pthread_rwlock_unlock(&g_pso_lock);
-  [desc release];
+  @try {
+    params->status = params->slot.ptr ? new_fx_slot((id<MTLDevice>)params->device,
+        (id<MTL4Compiler>)params->compiler, params->slot.ptr) : WMTFXInvalid;
+  } @catch (NSException *exception) {
+    params->status = WMTFXCreationFailed;
+  }
   return STATUS_SUCCESS;
+}
+
+static bool
+fx_barrier(id<MTL4CommandBuffer> cmdbuf) {
+  id<MTL4ComputeCommandEncoder> encoder = [cmdbuf computeCommandEncoder];
+  if (!encoder)
+    return false;
+  [encoder barrierAfterStages:(MTLStages)WMTStageAll beforeQueueStages:(MTLStages)WMTStageAll
+            visibilityOptions:(MTL4VisibilityOptions)WMTVisibilityOptionDevice];
+  [encoder endEncoding];
+  return true;
 }
 
 static NTSTATUS
@@ -3924,9 +4015,39 @@ _MTL4CommandBuffer_encodeSpatialScale(void *obj) {
   struct unixcall_mtl4commandbuffer_spatial_scale *params = obj;
   id<MTL4CommandBuffer> cmdbuf = (id<MTL4CommandBuffer>)params->cmdbuf;
   id<MTL4FXSpatialScaler> scaler = (id<MTL4FXSpatialScaler>)params->scaler;
-  scaler.colorTexture = (id<MTLTexture>)params->color;
-  scaler.outputTexture = (id<MTLTexture>)params->output;
-  [scaler encodeToCommandBuffer:cmdbuf];
+  id<MTLTexture> color = (id<MTLTexture>)params->color;
+  id<MTLTexture> output = (id<MTLTexture>)params->output;
+  params->success = 0;
+  @try {
+    if (!cmdbuf || !params->allocator || !scaler || !color || !output || color == output ||
+        color.framebufferOnly || output.framebufferOnly || output.storageMode != MTLStorageModePrivate ||
+        color.textureType != MTLTextureType2D || output.textureType != MTLTextureType2D ||
+        color.sampleCount != 1 || output.sampleCount != 1 ||
+        color.pixelFormat != scaler.colorTextureFormat || output.pixelFormat != scaler.outputTextureFormat ||
+        color.width != scaler.inputWidth || color.height != scaler.inputHeight ||
+        output.width != scaler.outputWidth || output.height != scaler.outputHeight ||
+        (color.usage & scaler.colorTextureUsage) != scaler.colorTextureUsage ||
+        (output.usage & scaler.outputTextureUsage) != scaler.outputTextureUsage)
+      return STATUS_SUCCESS;
+    scaler.inputContentWidth = color.width;
+    scaler.inputContentHeight = color.height;
+    @try {
+      scaler.colorTexture = color;
+      scaler.outputTexture = output;
+      [cmdbuf beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)params->allocator];
+      if (fx_barrier(cmdbuf)) {
+        [scaler encodeToCommandBuffer:cmdbuf];
+        params->success = fx_barrier(cmdbuf);
+      }
+      if (!params->success)
+        [cmdbuf endCommandBuffer];
+    } @finally {
+      scaler.colorTexture = nil;
+      scaler.outputTexture = nil;
+    }
+  } @catch (NSException *exception) {
+    params->success = 0;
+  }
   return STATUS_SUCCESS;
 }
 
@@ -3979,9 +4100,11 @@ _DeveloperHUDProperties_remove(void *obj) {
 
 static NTSTATUS
 _MetalDrawable_texture(void *obj) {
-  struct unixcall_generic_obj_obj_ret *params = obj;
+  struct unixcall_drawable_texture *params = obj;
   id<MTLTexture> texture = [(id<CAMetalDrawable>)params->handle texture];
   params->ret = (obj_handle_t)texture;
+  params->framebuffer_only = texture.framebufferOnly;
+  params->format = texture.pixelFormat;
   if (getenv("D9MT_WSILOG"))
     fprintf(stderr, "D9MT-WSI[unix] drawable_texture drawable=%p -> tex=%p\n",
             (void *)params->handle, (void *)texture);

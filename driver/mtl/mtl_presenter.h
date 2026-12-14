@@ -18,6 +18,7 @@ namespace dxvk {
     MtlObjectHandle drawable = MtlNullHandle;
     MtlPresenterSync sync   = { };
     uint32_t        imageIndex = 0u;
+    bool            framebufferOnly = true;
     bool            valid   = false;
   };
 

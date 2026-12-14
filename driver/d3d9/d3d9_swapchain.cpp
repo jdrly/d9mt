@@ -5,6 +5,7 @@
 #include "d3d9_window.h"
 #include "d3d9_diag_burn.h"
 #include "d3d9_present_resolve.h"
+#include "../mtl/mtl_metalfx.h"
 
 #include "../util/util_sleep.h"
 #include "../util/util_time.h"
@@ -966,6 +967,7 @@ namespace dxvk {
       cResolveView  = resolveView,
       cResolveImage = resolveImage,
       cFolded       = std::move(folded),
+      cFullFrame    = !m_partialCopy && swapImage && present::fullExtent(m_srcRect, swapImage->info().extent),
       cDevice       = m_device,
       cFrameId      = m_wctx->frameId,
       cParamsW      = uint32_t(m_presentParams.BackBufferWidth),
@@ -1006,21 +1008,24 @@ namespace dxvk {
       if (cPresentView != nullptr && cPresentView->image != nullptr && cDrawable.texture != nullptr) {
         const MtlSize src = cPresentView->image->extent;
         const MtlSize dst = cDrawable.texture->extent;
-        if (src.width == dst.width && src.height == dst.height) {
+        const bool sameSize = src.width == dst.width && src.height == dst.height;
+        const bool copy = backend::fx::copyAllowed(cDrawable.framebufferOnly,
+          cPresentView->image->format, cDrawable.texture->format);
+        if (sameSize && copy) {
           MtlSize extent = { src.width, src.height, 1u };
           ctx->copyTexture(
             cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
             cPresentView->image,   MtlSubresourceLayers{ }, MtlOrigin{ }, extent);
         } else if (cDrawable.view != nullptr) {
-          if (!ctx->presentUpscale(cDrawable.texture, cPresentImage)) {
+          if (sameSize || !cFullFrame || !ctx->presentUpscale(cDrawable, cPresentImage)) {
             MtlOffset3D dstBox[2] = { { 0, 0, 0 },
               { int32_t(dst.width), int32_t(dst.height), 1 } };
             MtlOffset3D srcBox[2] = { { 0, 0, 0 },
               { int32_t(src.width), int32_t(src.height), 1 } };
             ctx->blitTextureView(cDrawable.view, dstBox, cPresentView, srcBox,
-              MtlSamplerFilter::Linear);
+              sameSize ? MtlSamplerFilter::Nearest : MtlSamplerFilter::Linear);
           }
-        } else {
+        } else if (copy) {
           MtlSize extent = {
             std::min(src.width,  dst.width  ? dst.width  : src.width),
             std::min(src.height, dst.height ? dst.height : src.height),

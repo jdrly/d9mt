@@ -771,10 +771,17 @@ DeveloperHUDProperties_remove(obj_handle_t obj, obj_handle_t label) {
 
 WINEMETAL_API obj_handle_t
 MetalDrawable_texture(obj_handle_t drawable) {
-  struct unixcall_generic_obj_obj_ret params;
-  params.handle = drawable;
-  params.ret = NULL_OBJECT_HANDLE;
+  return MetalDrawable_textureInfo(drawable, NULL, NULL);
+}
+
+WINEMETAL_API obj_handle_t
+MetalDrawable_textureInfo(obj_handle_t drawable, bool *framebuffer_only, uint32_t *format) {
+  struct unixcall_drawable_texture params = {drawable, 0, 1, 0};
   UNIX_CALL(66, &params);
+  if (framebuffer_only)
+    *framebuffer_only = params.framebuffer_only;
+  if (format)
+    *format = params.format;
   return params.ret;
 }
 
@@ -1921,25 +1928,28 @@ MTL4RenderCommandEncoder_encodeCommands(obj_handle_t encoder, const struct wmtcm
   UNIX_CALL(208, &params);
 }
 
-WINEMETAL_API obj_handle_t
-MTLDevice_newMTL4SpatialScaler(obj_handle_t device, obj_handle_t compiler, const struct WMTFXSpatialScalerInfo *info) {
+WINEMETAL_API enum WMTFXStatus
+MTLDevice_newMTL4SpatialScaler(obj_handle_t device, obj_handle_t compiler, struct WMTFXSlot *slot) {
   struct unixcall_mtldevice_new_mtl4fxspatialscaler params;
   params.device = device;
   params.compiler = compiler;
-  WMT_MEMPTR_SET(params.info, info);
-  params.ret = NULL_OBJECT_HANDLE;
+  WMT_MEMPTR_SET(params.slot, slot);
+  params.status = WMTFXCreationFailed;
   UNIX_CALL(209, &params);
-  return params.ret;
+  return params.status;
 }
 
-WINEMETAL_API void
+WINEMETAL_API bool
 MTL4CommandBuffer_encodeSpatialScale(
-    obj_handle_t cmdbuf, obj_handle_t scaler, obj_handle_t color, obj_handle_t output
+    obj_handle_t cmdbuf, obj_handle_t allocator, obj_handle_t scaler, obj_handle_t color, obj_handle_t output
 ) {
   struct unixcall_mtl4commandbuffer_spatial_scale params;
+  params.allocator = allocator;
   params.cmdbuf = cmdbuf;
   params.scaler = scaler;
   params.color = color;
   params.output = output;
+  params.success = 0;
   UNIX_CALL(210, &params);
+  return params.success;
 }

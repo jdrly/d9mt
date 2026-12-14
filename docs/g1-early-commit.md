@@ -157,8 +157,8 @@ What a carry does:
   - Two things happen before `closePass` and are correct:
     - the MSAA resolve folded into the carried pass's store (`resolveTo`, the stamps at
       `mtl_context_transfer.cpp` ~1052) belongs to the carried pass itself, so N is right;
-    - a MetalFX scaler evicted in `presentUpscale` goes into the open batch: it is released
-      after N, which is later than needed, never earlier.
+    - each MetalFX present keeps its scaler and output slot in the consuming serial's batch,
+      so a resize can drop the pool's references even with an open carry.
   - Hoisted uploads (`tryHoistBufferCopy`) don't end the pass. They go into N's init command
     buffer only if N doesn't use the destination, so they may run ahead of the continuation.
   - The test is §5's hash suite with G1 forced (`=always`, `D9MT_EARLY_COMMIT_MIN_MIB=0`) on

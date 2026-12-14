@@ -90,7 +90,6 @@ fanless one among them.
   most 1024 pipelines per game, about 390 KB.
 - macOS 26 has had little testing. `scripts/test-air-versions.sh` checks that d9mt's metallibs
   carry the same version tags Apple's `metallib` writes for the same bitcode.
-- A selector bug breaks MetalFX upscaling, `D9MT_METALFX`.
 - d9mt ignores `SetGammaRamp`, so brightness sliders that use it do nothing.
 - On GPUs before Apple10 (M1–M4), d9mt ignores a sampler's `D3DSAMP_MIPMAPLODBIAS`: their Metal
   samplers have no LOD bias. Apple10 GPUs (M5) apply it (`D9MT_SAMPLER_LOD_BIAS`).

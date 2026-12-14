@@ -16,6 +16,8 @@
 
 namespace dxvk {
 
+  struct MtlAcquiredDrawable;
+
   class MtlShaderFunction : public RcObject {
   public:
     MtlShaderStage  stage = MtlShaderStage::Vertex;
@@ -185,7 +187,7 @@ namespace dxvk {
     virtual void blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
                          MtlSamplerFilter filter);
-    virtual bool presentUpscale(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src);
+    virtual bool presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src);
     virtual void generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter filter);
     virtual void transformImage(const Rc<MtlTexture>& image, MtlSubresourceRange range, MtlBarrierScope scope);
 
