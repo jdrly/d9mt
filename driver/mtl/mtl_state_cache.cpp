@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <unordered_set>
 
 #include "../util/log/log.h"
@@ -1006,9 +1007,78 @@ namespace dxvk {
   }
 
 
+  struct MtlStateCache::MissProfile {
+    Database loaded;
+    std::array<uint64_t, NewPair + 1> counts = {};
+    uint64_t classified = 0u;
+    uint64_t fromLoad = 0u;
+    uint64_t fromSession = 0u;
+
+    static std::string name(uint32_t fields) {
+      if (fields == Exact)
+        return "exact-existing";
+      if (fields == NewPair)
+        return "new-pair";
+
+      std::string result;
+      for (auto [bit, label] : {
+          std::pair{ Attributes, "attributes" }, { Counts, "counts" },
+          { Strides, "strides" }, { Steps, "steps" }, { Formats, "formats" },
+          { Blend, "blend" }, { Other, "other" } }) {
+        if (fields & bit) {
+          if (!result.empty())
+            result += '+';
+          result += label;
+        }
+      }
+      return result;
+    }
+
+    void classify(const Entry& miss, const Database& db) {
+      const auto match = classifyMiss(miss, db.entries());
+      const char* source = "none";
+      if (match.nearest) {
+        if (loaded.get(*match.nearest)) {
+          source = "loaded";
+          fromLoad++;
+        } else {
+          source = "session";
+          fromSession++;
+        }
+      }
+      counts[match.fields]++;
+      classified++;
+      Logger::info(str::format("STATECACHE miss ms=", miss.firstUseMs,
+        " class=", name(match.fields), " source=", source));
+    }
+
+    void log(const Stats& s, bool final) const {
+      const uint64_t gap = s.misses - classified;
+      if (final) {
+        for (uint64_t i = 0; i < gap; i++)
+          Logger::info("STATECACHE miss class=ring-drop source=unknown");
+      }
+      for (uint32_t i = 0; i < counts.size(); i++) {
+        if (counts[i])
+          Logger::info(str::format("STATECACHE class ", name(i), "=", counts[i]));
+      }
+      Logger::info(str::format("STATECACHE summary misses=", s.misses, " classified=", classified,
+        " loaded=", fromLoad, " session=", fromSession, " ringDrops=", s.ringDrops,
+        final ? " ring-drop=" : " outstanding=", gap, " incomplete=", int(s.ringDrops || gap),
+        final ? " (final)" : ""));
+    }
+  };
+
+
   void MtlStateCache::writerMain() {
     nameThread("d9mt-statecache");
     load();
+
+    std::unique_ptr<MissProfile> profile;
+    if (std::getenv("D9MT_PROFILE") != nullptr) {
+      profile = std::make_unique<MissProfile>();
+      profile->loaded = m_db;
+    }
 
     while (true) {
       { std::unique_lock lock(m_writerMutex);
@@ -1021,7 +1091,7 @@ namespace dxvk {
           break;
       }
 
-      intake(false);
+      intake(false, profile.get());
 
       const auto now = Clock::now();
 
@@ -1030,15 +1100,15 @@ namespace dxvk {
         write();
 
       if (now - m_lastLog >= LogInterval)
-        logUse(false);
+        logUse(false, profile.get());
     }
 
-    intake(true);
+    intake(true, profile.get());
 
     if (m_dirty && !m_readOnly)
       write();
 
-    logUse(true);
+    logUse(true, profile.get());
   }
 
 
@@ -1253,7 +1323,7 @@ namespace dxvk {
   }
 
 
-  void MtlStateCache::intake(bool final) {
+  void MtlStateCache::intake(bool final, MissProfile* profile) {
     for (size_t i = 0u; i < m_pendingRecords.size(); ) {
       if (ingest(m_pendingRecords[i])) {
         m_pendingRecords[i] = std::move(m_pendingRecords.back());
@@ -1268,6 +1338,8 @@ namespace dxvk {
 
     while (m_ring.pop(r)) {
       m_lastIntake++;
+      if (profile && r.use == uint8_t(MtlPsoUse::Miss))
+        profile->classify(r.entry, m_db);
       if (!ingest(r))
         m_pendingRecords.push_back(std::move(r));
     }
@@ -1436,12 +1508,13 @@ namespace dxvk {
   }
 
 
-  void MtlStateCache::logUse(bool final) {
+  void MtlStateCache::logUse(bool final, const MissProfile* profile) {
     m_lastLog = Clock::now();
 
     const Stats s = stats();
     const uint64_t sum = s.hits + s.late + s.misses + s.unrecorded + s.recorded
-                       + s.built + s.dup + s.failed + s.skipped + s.ringDrops;
+                       + s.built + s.dup + s.failed + s.skipped + s.ringDrops
+                       + (profile ? profile->classified : 0u);
 
     if (!final && sum == m_loggedSum)
       return;
@@ -1461,6 +1534,8 @@ namespace dxvk {
       " buildMs=", uint64_t(m_buildNs.load() / 1000000u),
       " pausedMs=", uint64_t(m_pausedNs.load() / 1000000u), " boosts=", s.boosts, " ready=", ready,
       " | entries=", s.entries, " invalid=", s.invalid, final ? " (final)" : ""));
+    if (profile)
+      profile->log(s, final);
   }
 
 

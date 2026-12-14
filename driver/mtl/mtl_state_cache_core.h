@@ -63,6 +63,25 @@ namespace dxvk::statecache {
   uint64_t identityHash(const Entry& e);
   bool     sameIdentity(const Entry& a, const Entry& b);
 
+  enum MissClass : uint32_t {
+    Exact      = 0u,
+    Attributes = 1u << 0,
+    Counts     = 1u << 1,
+    Strides    = 1u << 2,
+    Steps      = 1u << 3,
+    Formats    = 1u << 4,
+    Blend      = 1u << 5,
+    Other      = 1u << 6,
+    NewPair    = 1u << 7,
+  };
+
+  struct MissMatch {
+    uint32_t     fields = NewPair;
+    const Entry* nearest = nullptr;
+  };
+
+  MissMatch classifyMiss(const Entry& miss, const std::vector<Entry>& recorded);
+
   /// 64-bit FNV-1a; the per-entry and header checks.
   uint64_t fnv1a(const void* data, size_t size, uint64_t h = 0xcbf29ce484222325ull);
 

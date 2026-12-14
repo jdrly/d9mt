@@ -21,6 +21,7 @@
 #include <unordered_set>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <memory>
 #include <random>
@@ -35,10 +36,17 @@
 #include "mtl/mtl_context.h"
 #include "backend/mtl_pso_key.h"
 
+static std::function<void(const std::string&)> captureInfo;
+
 namespace dxvk {
   void Logger::trace(const std::string&) { }
   void Logger::debug(const std::string&) { }
-  void Logger::info (const std::string& m) { if (std::getenv("SCT_VERBOSE")) std::fprintf(stderr, "info: %s\n", m.c_str()); }
+  void Logger::info(const std::string& m) {
+    if (captureInfo)
+      captureInfo(m);
+    if (std::getenv("SCT_VERBOSE"))
+      std::fprintf(stderr, "info: %s\n", m.c_str());
+  }
   void Logger::warn (const std::string& m) { std::fprintf(stderr, "warn: %s\n", m.c_str()); }
   void Logger::err  (const std::string& m) { std::fprintf(stderr, "err: %s\n",  m.c_str()); }
 }
@@ -1115,6 +1123,140 @@ static backend::RenderPsoKey drawShapedKey() {
   k.sampleCount = 1u;
   k.topologyClass = 0u;   // always 0 since kPsoKeyMappingVersion 4
   return k;
+}
+
+static void testMissClasses() {
+  const auto key = drawShapedKey();
+  auto entry = [](const backend::RenderPsoKey& k) {
+    auto e = makeEntry(1u);
+    std::memcpy(e.key, k.stateBytes(), KeyBytes);
+    return e;
+  };
+  const auto miss = entry(key);
+  auto changed = [&](auto mutate) {
+    auto k = key;
+    mutate(k);
+    return entry(k);
+  };
+  auto check = [&](uint32_t fields, auto mutate) {
+    CHECK(classifyMiss(miss, { changed(mutate) }).fields == fields);
+  };
+  check(Attributes, [](auto& k) { k.attrs[19].offset++; });
+  check(Counts, [](auto& k) { k.attrCount++; });
+  check(Counts, [](auto& k) { k.layoutCount++; });
+  check(Strides, [](auto& k) { k.layouts[19].stride = 256; });
+  check(Steps, [](auto& k) { k.layouts[0].stepFunction++; });
+  check(Steps, [](auto& k) { k.layouts[19].pad++; });
+  check(Formats, [](auto& k) { k.colors[3].pixelFormat++; });
+  check(Blend, [](auto& k) { k.colors[0].writeMask--; });
+  check(Blend, [](auto& k) { k.colors[3].alphaBlendOp++; });
+  check(Other, [](auto& k) { k.sampleCount++; });
+  check(Other, [](auto& k) { k.colorCount++; });
+  check(Formats | Blend, [](auto& k) { k.colors[1].pixelFormat++; k.colors[1].blendEnabled++; });
+
+  std::vector<Entry> unrelated(5, miss);
+  unrelated[0].vsOrigin++;
+  unrelated[1].psOrigin++;
+  unrelated[2].psLinked = 0;
+  unrelated[3].vsSha[19]++;
+  unrelated[4].psSha[19]++;
+  CHECK(classifyMiss(miss, unrelated).fields == NewPair);
+  auto same = miss;
+  same.lastSession++;
+  CHECK(classifyMiss(miss, {same}).fields == Exact);
+
+  auto two = changed([](auto& k) { k.layoutCount++; k.sampleCount++; });
+  auto threeBytes = changed([](auto& k) { k.attrs[1].format = 0xffffff; });
+  auto stride = changed([](auto& k) { k.layouts[0].stride++; });
+  auto blend = changed([](auto& k) { k.colors[0].writeMask--; });
+  CHECK(classifyMiss(miss, {two, threeBytes}).fields == Attributes);
+  CHECK(classifyMiss(miss, {threeBytes, stride}).fields == Strides);
+  CHECK(classifyMiss(miss, {stride, blend}).fields == Blend);
+  CHECK(classifyMiss(miss, {blend, stride}).fields == Blend);
+  CHECK(classifyMiss(miss, {stride, same}).fields == Exact);
+}
+
+static void testMissProfile() {
+  const char* old = std::getenv("D9MT_PROFILE");
+  const std::string saved = old ? old : "";
+  const bool wasSet = old != nullptr;
+  const auto cfg = configFor(tempDir(), 0u);
+  FakeBackend be;
+  auto vs = makeShader(MtlShaderStage::Vertex, 1u)->drawFunction(nullptr);
+  auto other = makeShader(MtlShaderStage::Vertex, 2u)->drawFunction(nullptr);
+  Rc<FakePso> done = new FakePso(), failed = new FakePso(), delayed = new FakePso();
+  done->wait();
+  failed->fail = true;
+  failed->wait();
+  auto key = drawShapedKey();
+  std::vector<std::string> lines;
+  std::atomic<bool> holdLoad = false;
+  captureInfo = [&](const std::string& line) {
+    if (!line.find("STATECACHE load "))
+      while (holdLoad.load())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!line.find("STATECACHE miss ") || !line.find("STATECACHE class ") || !line.find("STATECACHE summary "))
+      lines.push_back(line);
+  };
+  auto count = [&](const char* text) {
+    return std::count_if(lines.begin(), lines.end(), [&](const auto& line) {
+      return line.find(text) != std::string::npos;
+    });
+  };
+
+  unsetenv("D9MT_PROFILE");
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Miss);
+  sc->shutdown();
+  CHECK(lines.empty());
+
+  setenv("D9MT_PROFILE", "1", 1);
+  sc = new MtlStateCache(&be, cfg);
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Late);
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Hit);
+  sc->record(key.stateBytes(), nullptr, nullptr, done.ptr(), MtlPsoUse::Miss);
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Miss);
+  key.colors[0].writeMask--;
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, failed.ptr(), MtlPsoUse::Miss);
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, delayed.ptr(), MtlPsoUse::Miss);
+  sc->record(key.stateBytes(), other.ptr(), nullptr, done.ptr(), MtlPsoUse::Miss);
+  for (int i = 0; i < 5000 && !sc->stats().recorded; i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK(sc->stats().recorded == 1u);
+  delayed->wait();
+  for (int i = 0; i < 5000 && sc->stats().recorded < 2; i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK(sc->stats().recorded == 2u);
+  Rc<FakePso> pending = new FakePso();
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, pending.ptr(), MtlPsoUse::Miss);
+  sc->shutdown();
+  sc->shutdown();
+  CHECK(sc->stats().misses == 5u && count("STATECACHE miss ") == 5);
+  CHECK(count("class=exact-existing source=loaded") == 1);
+  CHECK(count("class=blend source=loaded") == 2);
+  CHECK(count("class=new-pair source=none") == 1);
+  CHECK(count("class=exact-existing source=session") == 1);
+  CHECK(count("STATECACHE class exact-existing=2") == 1);
+  CHECK(count("STATECACHE class blend=2") == 1);
+  CHECK(count("STATECACHE class new-pair=1") == 1);
+  CHECK(count("summary misses=5 classified=5 loaded=3 session=1 ringDrops=0 ring-drop=0 incomplete=0 (final)") == 1);
+
+  lines.clear();
+  holdLoad = true;
+  sc = new MtlStateCache(&be, cfg);
+  for (int i = 0; i < 1025; i++)
+    sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Miss);
+  sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Late);
+  holdLoad = false;
+  sc->shutdown();
+  CHECK(count("STATECACHE miss ") == 1025);
+  CHECK(count("class=ring-drop") == 1);
+  CHECK(count("ringDrops=2 ring-drop=1 incomplete=1 (final)") == 1);
+  captureInfo = {};
+  if (wasSet)
+    setenv("D9MT_PROFILE", saved.c_str(), 1);
+  else
+    unsetenv("D9MT_PROFILE");
 }
 
 // #60: a bound stride of 0 and a divisor of 0 or above 254 are constant; per vertex is 1;
@@ -2358,6 +2500,8 @@ int main(int argc, char** argv) {
   testTwoProcessesMerge();
   testConcurrency();
   testResolveConfig();
+  testMissClasses();
+  testMissProfile();
   testStepFunction();
   testKeyValidator();
   testLoadValidation();

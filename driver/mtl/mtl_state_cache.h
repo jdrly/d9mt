@@ -280,14 +280,16 @@ namespace dxvk {
     dxvk::thread              m_writer;
     std::vector<dxvk::thread> m_prewarmThreads;
 
+    struct MissProfile;
+
     void writerMain();
     void load();
-    void intake(bool final);
+    void intake(bool final, MissProfile* profile);
     bool ingest(Record& r);
     bool write();
     void appendJournal();
     std::string journalPath() const { return m_config.file + ".journal"; }
-    void logUse(bool final);
+    void logUse(bool final, const MissProfile* profile);
 
     void prewarmMain(uint32_t index);
     bool prewarmOne(uint32_t index, const statecache::Entry& e, const ShaderSlot& vs, const ShaderSlot& ps);
