@@ -2,7 +2,9 @@
 // window taken under the lock the adds use (#194), under ThreadSanitizer:
 //   clang++ -std=c++17 -g -O1 -fsanitize=thread -I driver/d3d9 test/native/xfer_stats_test.cpp -o /tmp/xst && /tmp/xst
 #include "d3d9_xfer_stats.h"
+#include "../mtl/mtl_render_stats.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -13,7 +15,39 @@ using namespace dxvk;
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 
+static void checkRenderSnapshots() {
+  rstats::Totals totals;
+  std::atomic<bool> ready = { false };
+  std::atomic<bool> stop = { false };
+  std::thread publisher([&] {
+    uint64_t local[rstats::Count] = { };
+    while (!stop.load()) {
+      for (auto& counter : local)
+        counter++;
+      totals.publish(local);
+      if (local[rstats::Frames] == 1u)
+        ready = true;
+    }
+  });
+
+  while (!ready.load())
+    std::this_thread::yield();
+  unsigned mixed = 0u;
+  for (unsigned i = 0u; i < 20000u; i++) {
+    const auto s = totals.snapshot();
+    if (!std::all_of(s.v, s.v + rstats::Count, [&](uint64_t n) { return n == s.v[rstats::Frames]; }))
+      mixed++;
+  }
+  stop = true;
+  publisher.join();
+  CHECK(totals.snapshot().v[rstats::Frames] > 0u);
+  std::printf("mixed snapshots: %u\n", mixed);
+  CHECK(mixed == 0u);
+}
+
 int main() {
+  checkRenderSnapshots();
+
   // The device lock's part: add() and the take both hold it.
   std::mutex m;
   auto acquire = [&m] { return std::unique_lock<std::mutex>(m); };

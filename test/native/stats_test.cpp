@@ -2,13 +2,10 @@
 //   clang++ -std=c++17 -I driver/d3d9 test/native/stats_test.cpp -o /tmp/st && /tmp/st
 #include "d3d9_stats.h"
 
-#include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <thread>
 
 using namespace dxvk;
 
@@ -19,38 +16,7 @@ static bool has(const std::string& line, const char* part) {
   return line.find(part) != std::string::npos;
 }
 
-static void checkSnapshots() {
-  rstats::Totals totals;
-  std::atomic<bool> ready = { false };
-  std::atomic<bool> stop = { false };
-  std::thread publisher([&] {
-    uint64_t local[rstats::Count] = { };
-    while (!stop.load()) {
-      for (auto& counter : local)
-        counter++;
-      totals.publish(local);
-      if (local[rstats::Frames] == 1u)
-        ready = true;
-    }
-  });
-
-  while (!ready.load())
-    std::this_thread::yield();
-  unsigned mixed = 0u;
-  for (unsigned i = 0u; i < 20000u; i++) {
-    const auto s = totals.snapshot();
-    if (!std::all_of(s.v, s.v + rstats::Count, [&](uint64_t n) { return n == s.v[rstats::Frames]; }))
-      mixed++;
-  }
-  stop = true;
-  publisher.join();
-  CHECK(totals.snapshot().v[rstats::Frames] > 0u);
-  std::printf("mixed snapshots: %u\n", mixed);
-  CHECK(mixed == 0u);
-}
-
 int main() {
-  checkSnapshots();
   constexpr uint64_t ms = 1000000u;
   stats::Window w;
   uint64_t t = 5000u * ms;
