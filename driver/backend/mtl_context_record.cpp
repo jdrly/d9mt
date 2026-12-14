@@ -672,7 +672,10 @@ namespace dxvk::backend {
       return;
     }
     m_submitReason = reason;
-    if (!closeClearVisitCarry()) {
+    if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
+      prof::bump(m_visitPending ? prof::CntPassCloseRt : prof::CntPassCloseSubmit);
+      closePass();
+    } else {
       submit(false);
       beginRecording();
     }
@@ -2194,14 +2197,6 @@ namespace dxvk::backend {
     return true;
   }
 
-
-  bool MtlContextImpl::closeClearVisitCarry() {
-    if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
-      closePass();
-      return true;
-    }
-    return false;
-  }
 
   void MtlContextImpl::completeCarry() {
     /* The carried pass has just ended: the flush it postponed happens now, before the

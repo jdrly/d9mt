@@ -63,9 +63,10 @@ def main():
 
         carry = ''.join(method(src, name) for name in (
             'flushCommandList', 'bindRenderTargets', 'resolveVisit', 'realizeVisit', 'closePass',
-            'carryOpenPass', 'closeClearVisitCarry', 'completeCarry', 'prepareDirectEncode'))
+            'carryOpenPass', 'completeCarry', 'prepareDirectEncode'))
         carry += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')
-        carry += method(transfer, 'endQuery')
+        carry += method(transfer, 'beginQuery', 'ensureVisBuffer();')
+        carry += method(transfer, 'signalGpuEvent')
         carry += method(transfer, 'invalidateBuffer', 'ensureCommandBuffer();')
         (out / 'carry.inc').write_text(carry)
     ret = 'bool' if found[0].startswith('  bool') else 'void'

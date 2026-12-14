@@ -186,7 +186,8 @@ namespace dxvk::backend {
     FakeRing&        uploadRing()  { return ring; }
     obj_handle_t wmtDevice() const { return 0xd1u; }
     obj_handle_t wmtQueue()  const { return 0x9u; }
-    void setCarryOpen(bool) { }
+    bool carryOpen = false;
+    void setCarryOpen(bool open) { carryOpen = open; }
   };
 
   namespace d9mtdbg { enum { NoSameViewSkip = 1 }; int flags() { return 0; } }
@@ -211,6 +212,8 @@ namespace dxvk::backend {
   enum class MtlQueryType { Occlusion };
   struct MtlQuery { uint64_t serial = 0; FakeSubmissions* tracker; MtlQueryType type = MtlQueryType::Occlusion; };
   using MtlBackendQuery = MtlQuery;
+  using MtlEvent = MtlQuery;
+  using MtlBackendEvent = MtlEvent;
   struct MtlBuffer {};
   struct MtlAllocation {};
   static bool sameAttachment(const Rc<MtlTextureView>& a, const Rc<MtlTextureView>& b) { return a == b; }
@@ -297,8 +300,7 @@ namespace dxvk::backend {
     void noteReorderFallback(ShadowFallbackReason) { std::abort(); }
     bool drawWritesAnyColor(const PendingPass&) { return false; }
     bool drawSamplesTarget(const PendingPass&, const MtlTexture*) { return false; }
-    bool removeActiveOcclusion(MtlQuery*) { return false; }
-    void newVisSegment() {}
+    void ensureVisBuffer() { firstWork = m_currentSerial; }
 #include "carry.inc"
 #else
     void closePass() { }
@@ -386,16 +388,18 @@ static void testClearCarry() {
       if (test == Keep || test == Always) {
         c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), 0);
         assert(c.m_pass.active && !c.m_visitPending && c.m_completePending && c.m_rs[rstats::VisitsKept] == 1);
+        c.invalidateBuffer(nullptr, new MtlAllocation());
+        Rc<MtlEvent> event = new MtlEvent();
+        c.signalGpuEvent(event);
+        assert(c.m_pass.active && s.dev.carryOpen && event->serial == 2 && !g.onSubmit);
+        c.flushCommandList(nullptr, nullptr, false);
+        assert(!s.dev.carryOpen && g.onSubmit == 1 && event->serial < s.dev.subs.next);
         continue;
       }
       if (test == Draw) c.prepareDraw();
       if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer);
       if (test == Lock) c.invalidateBuffer(nullptr, new MtlAllocation());
-      if (test == Query) {
-        Rc<MtlQuery> q = new MtlQuery();
-        c.endQuery(q);
-        assert(q->serial == 3);
-      }
+      if (test == Query) c.beginQuery(new MtlQuery());
       if (test == Flush || test == Cap) {
         c.flushCommandList(nullptr, nullptr, test == Cap);
         assert(c.m_rs[rstats::CarryCapped] == (test == Cap));

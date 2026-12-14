@@ -721,7 +721,6 @@ namespace dxvk::backend {
     void commitPrefix();
     bool carryOpenPass(bool isRtFlush = false);
     void completeCarry();
-    bool closeClearVisitCarry();
     static constexpr uint32_t kMaxCarriesPerSerial = 2u;
     static constexpr uint32_t kMaxCarriesPerSerialReorder = 64u;
     bool     m_earlyCommit         = false;       // D9MT_EARLY_COMMIT (default on with attOpt)

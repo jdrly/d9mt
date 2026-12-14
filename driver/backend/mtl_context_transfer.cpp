@@ -892,7 +892,6 @@ namespace dxvk::backend {
 
   void MtlContextImpl::emitGraphicsBarrier(MtlStageMask, MtlBarrierScope,
                                            MtlStageMask, MtlBarrierScope) {
-    closeClearVisitCarry();
     if (unlikely(m_visitDrawing))
       abortDrawingVisit(ShadowFallbackReason::Transfer);
     else
@@ -960,7 +959,7 @@ namespace dxvk::backend {
       const char* v = std::getenv("D9MT_XFER_HOIST");
       return v != nullptr && v[0] == '1';
     }();
-    if (!on || (m_clearVisitCarry && (m_completePending || m_visitPending)))
+    if (!on || (m_clearVisitCarry && m_visitPending))
       return false;
     const uint32_t vbib = uint32_t(MtlUsage::VertexBuffer) | uint32_t(MtlUsage::IndexBuffer);
     if (!(uint32_t(d->info.usage) & vbib)
@@ -1122,7 +1121,10 @@ namespace dxvk::backend {
     const fx::Key key = { se.width, se.height, de.width, de.height };
     if (m_fx.blocked && m_fx.key == key)
       return false;
-    closeClearVisitCarry();
+    if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
+      prof::bump(prof::CntPassCloseXfer);
+      closePass();
+    }
     auto& submissions = m_device->submissions();
     uint64_t completed = submissions.completedSerialCached();
     if (m_fx.key == key && m_fx.slots.front() &&
@@ -1271,7 +1273,6 @@ namespace dxvk::backend {
 
   bool MtlContextImpl::tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) {
     if (!m_attOpt || !m_pass.active || m_pass.encoder || m_visitPending || m_visitDrawing
-     || (m_clearVisitCarry && m_completePending)
      || (d9mtdbg::flags() & d9mtdbg::NoAttachOpt))
       return false;
     auto matchesExtent = [&] (const Rc<MtlTextureView>& view) {
@@ -1314,7 +1315,6 @@ namespace dxvk::backend {
                                       MtlResolveRegion region, MtlFormat format,
                                       MtlResolveMode color, MtlResolveMode stencil) {
     (void)stencil;
-    closeClearVisitCarry();
     if (unlikely(m_visitDrawing))
       abortDrawingVisit(ShadowFallbackReason::Transfer);
     else
@@ -2090,7 +2090,8 @@ namespace dxvk::backend {
   void MtlContextImpl::invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& slice) {
     if (slice == nullptr)
       return;
-    closeClearVisitCarry();
+    if (unlikely(m_clearVisitCarry && m_visitPending && m_completePending))
+      realizeVisit();
     ensureCommandBuffer();
 
     /* The tracking serial answers "is the GPU still using what the CPU maps":
@@ -2151,7 +2152,6 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q || q->type != MtlQueryType::Occlusion)
       return;
-    closeClearVisitCarry();
     if (unlikely(m_visitDrawing)) {
       abortDrawingVisit(ShadowFallbackReason::Query);
     } else {
@@ -2225,7 +2225,6 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q)
       return;
-    closeClearVisitCarry();
     ensureCommandBuffer();
     q->serial  = m_currentSerial;
     q->tracker = &m_device->submissions();
@@ -2245,7 +2244,6 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q)
       return;
-    closeClearVisitCarry();
     ensureCommandBuffer();
     q->serial  = m_currentSerial;
     q->tracker = &m_device->submissions();
@@ -2260,7 +2258,6 @@ namespace dxvk::backend {
     auto* e = static_cast<MtlBackendEvent*>(event.ptr());
     if (!e)
       return;
-    closeClearVisitCarry();
     ensureCommandBuffer();
     e->serial  = m_currentSerial;
     e->tracker = &m_device->submissions();
