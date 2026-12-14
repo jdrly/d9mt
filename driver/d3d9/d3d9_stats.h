@@ -495,6 +495,12 @@ namespace dxvk::stats {
         (unsigned long long)d[rstats::NewPairs]);
       line += buf;
 
+      if (d[rstats::AbEqual]) {
+        std::snprintf(buf, sizeof(buf), " abEqual=%llu abEqualB=%llu",
+          (unsigned long long)d[rstats::AbEqual], (unsigned long long)d[rstats::AbEqualBytes]);
+        line += buf;
+      }
+
       m_frontend = f;
       m_rs = rs;
       m_ct = ct;

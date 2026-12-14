@@ -249,6 +249,7 @@ namespace dxvk::backend {
     uint32_t         m_carries = 0u;
     uint32_t         m_dirty = 0u;
     bool             m_abUsedMask = false;
+    bool             m_abSkipEqual = false;
     bool             m_prefixWork = true, m_serialPrefixCommitted = false, m_completePending = false, m_frameEnding = false;
     uint64_t         m_rs[rstats::Count] = { };
     std::array<StageBinding, 2> m_bindings = { };
@@ -580,10 +581,11 @@ int main(int argc, char** argv) {
       if (s.kept.expired()) { g_fail++; std::printf("FAIL %s: a kept-alive resource was released\n", what); }
     }
 
-    { // A normal prefix: committed, retired after the serial.
+    for (bool skipEqual : { false, true }) {
       std::snprintf(what, sizeof(what), "prefix%s", tag);
       Setup s(true, withInit);
-      s.ctx.m_abUsedMask = true;
+      s.ctx.m_abUsedMask = !skipEqual;
+      s.ctx.m_abSkipEqual = skipEqual;
       s.ctx.m_bindings[1].abGpuAddress = 128;
       s.ctx.commitPrefix();
       assert(!s.ctx.m_bindings[1].abGpuAddress && (s.ctx.m_dirty & DirtyResources));

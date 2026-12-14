@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 
 namespace dxvk::rstats {
@@ -73,6 +74,8 @@ namespace dxvk::rstats {
     AbBuild,
     AbAvoidVs,
     AbAvoidPs,
+    AbEqual,
+    AbEqualBytes,
     NewPairs,
     Count
   };
@@ -109,10 +112,15 @@ namespace dxvk::rstats {
 
   template<typename Words>
   void countAbBuild(bool enabled, uint64_t (&rs)[Count], uint32_t stage, bool reusable, const Words& words,
-                    uint32_t cbvs, uint32_t textures, uint32_t samplers) {
+                    uint32_t cbvs, uint32_t textures, uint32_t samplers, bool upload = true) {
     if (!enabled)
       return;
-    rs[AbBuild]++;
+    if (upload) {
+      rs[AbBuild]++;
+    } else {
+      rs[AbEqual]++;
+      rs[AbEqualBytes] += std::size(words) * sizeof(uint64_t);
+    }
     if (!reusable || !(cbvs | textures | samplers))
       return;
 

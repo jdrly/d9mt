@@ -524,14 +524,16 @@ namespace dxvk::backend {
         const uint64_t fnId = uint64_t(fn->library);
         bool layoutChanged = b.abFnId != fnId;
         uint32_t dirtyCbvs = b.dirtyCbvs;
-        if (unlikely(m_abUsedMask)) {
+        if (unlikely(m_abUsedMask || m_abSkipEqual)) {
+          const bool current = !m_abSkipEqual || (m_dirty != DirtyEverything
+            && m_device->uploadRing().inCurrentChunk(b.abGpuAddress));
           const auto refresh = ab::refresh(b, fnId, fn->abWords.size(), fn->abCbvMask,
-                                           m_cmdbuf ? m_currentSerial : 0u);
+                                           m_cmdbuf ? m_currentSerial : 0u, current);
           layoutChanged = refresh == ab::Refresh::Full;
           if (layoutChanged) {
             b.abGpuAddress = 0u;
             b.abSerial = m_currentSerial;
-          } else if (refresh == ab::Refresh::Keep && dirtyCbvs) {
+          } else if (m_abUsedMask && refresh == ab::Refresh::Keep && dirtyCbvs) {
             if (unlikely(prof::g_profEnabled))
               m_rs[st ? rstats::AbAvoidPs : rstats::AbAvoidVs]++;
             dirtyCbvs = 0u;
@@ -548,11 +550,6 @@ namespace dxvk::backend {
         b.dirtyCbvs = b.dirtyTextures = b.dirtySamplers = 0u;
 
         if (rebuild) {
-          if (unlikely(prof::g_profEnabled)) {
-            prof::bump(prof::CntAbRebuild);
-            const bool reusable = !layoutChanged && b.abGpuAddress && b.abShadowWords.size() == fn->abWords.size();
-            rstats::countAbBuild(prof::g_profEnabled, m_rs, st, reusable, fn->abWords, dirtyCbvs, dirtyTexs, dirtySmps);
-          }
           const uint32_t words = uint32_t(fn->abWords.size());
           if (b.abShadowWords.size() != words) {
             b.abShadowWords.assign(words, 0u);
@@ -562,13 +559,12 @@ namespace dxvk::backend {
           b.abFnId = fnId;
           uint64_t* sw = b.abShadowWords.data();
           const texkind::NullIds nulls = { m_null2DId, m_nullCubeId, m_null3DId };
-          for (uint32_t i = 0u; i < words; i++) {
+          const auto resolve = [&](uint32_t i, uint64_t& v) __attribute__((always_inline)) {
             const MtlShaderFunction::AbWord& e = fn->abWords[i];
-            uint64_t v;
             switch (e.kind) {
               case MtlShaderFunction::AbWordKind::Cbv: {
                 if (!full && !(dirtyCbvs & (1u << e.reg)))
-                  continue;
+                  return false;
                 // unbound: #38's null buffer, as in the argument table
                 v = m_nullAddress;
                 if (e.reg < b.cbvs.size()) {
@@ -580,7 +576,7 @@ namespace dxvk::backend {
               } break;
               case MtlShaderFunction::AbWordKind::Texture: {
                 if (!full && !(dirtyTexs & (1u << e.reg)))
-                  continue;
+                  return false;
                 // unbound, or a view of another kind than the declared one: the null texture
                 // of the slot's declared kind (2D, cube, 3D; mtl_texture_kind.h)
                 v = texkind::nullOf(e.dim, nulls);
@@ -597,7 +593,7 @@ namespace dxvk::backend {
               } break;
               case MtlShaderFunction::AbWordKind::Sampler: {
                 if (!full && !(dirtySmps & (1u << e.reg)))
-                  continue;
+                  return false;
                 v = m_nullSamplerId;
                 if (e.reg < b.samplers.size() && b.samplers[e.reg] != nullptr)
                   v = static_cast<MtlSamplerStateImpl*>(
@@ -607,13 +603,23 @@ namespace dxvk::backend {
                 v = 0u;
                 break;
             }
-            sw[i] = v;
+            return true;
+          };
+          const bool upload = unlikely(m_abSkipEqual && !full)
+            ? ab::updateWords<true>(sw, words, resolve)
+            : ab::updateWords<false>(sw, words, resolve);
+          if (unlikely(prof::g_profEnabled)) {
+            if (upload)
+              prof::bump(prof::CntAbRebuild);
+            rstats::countAbBuild(true, m_rs, st, !full && b.abGpuAddress, fn->abWords,
+                                 dirtyCbvs, dirtyTexs, dirtySmps, upload);
           }
-          RingSlice rs = m_device->uploadRing().allocate(
-            uint64_t(words) * 8u, 16u);
-          if (rs.cpuPtr) {
-            std::memcpy(rs.cpuPtr, sw, uint64_t(words) * 8u);
-            b.abGpuAddress = rs.gpuAddress;
+          if (upload) {
+            RingSlice rs = m_device->uploadRing().allocate(uint64_t(words) * 8u, 16u);
+            if (rs.cpuPtr) {
+              std::memcpy(rs.cpuPtr, sw, uint64_t(words) * 8u);
+              b.abGpuAddress = rs.gpuAddress;
+            }
           }
         }
         appendTableAddress(shadow, table, b.abGpuAddress, kAbIndex);

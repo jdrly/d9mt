@@ -30,16 +30,37 @@ namespace dxvk::ab {
     return mask;
   }
 
+  template<typename Bindings>
+  void invalidateLayout(Bindings& b) {
+    b.abFnId = 0u;
+    b.abGpuAddress = 0u;
+  }
+
   enum class Refresh { Full, Update, Keep };
 
   template<typename Bindings>
-  Refresh refresh(const Bindings& b, uint64_t fnId, size_t words, uint32_t mask, uint64_t serial) {
-    if (!fnId || b.abFnId != fnId || !b.abGpuAddress || !serial || b.abSerial != serial
+  Refresh refresh(const Bindings& b, uint64_t fnId, size_t words, uint32_t mask, uint64_t serial,
+                  bool currentChunk = true) {
+    if (!currentChunk || !fnId || b.abFnId != fnId || !b.abGpuAddress || !serial || b.abSerial != serial
      || b.abShadowWords.size() != words || mask == Unknown || (b.dirtyCbvs >> b.cbvs.size()))
       return Refresh::Full;
     if (b.dirtyTextures || b.dirtySamplers || (b.dirtyCbvs & mask))
       return Refresh::Update;
     return Refresh::Keep;
+  }
+
+  template<bool Compare, typename Resolve>
+  bool updateWords(uint64_t* shadow, uint32_t words, const Resolve& resolve) {
+    bool changed = !Compare;
+    for (uint32_t i = 0u; i < words; i++) {
+      uint64_t value;
+      if (!resolve(i, value))
+        continue;
+      if constexpr (Compare)
+        changed |= shadow[i] != value;
+      shadow[i] = value;
+    }
+    return changed;
   }
 
 }
