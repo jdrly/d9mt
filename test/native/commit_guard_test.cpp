@@ -39,6 +39,7 @@
 static int g_fail = 0;
 
 struct Counts {
+  uint32_t timed = 0;
   uint32_t queueCommits = 0u, residencyCommits = 0u, onSubmit = 0u, retireBatch = 0u, retireAfter = 0u;
   uint32_t waits = 0u, processed = 0u, serialRetired = 0u, canaryChecks = 0u, canaryArms = 0u;
   uint32_t abandons = 0u, logs = 0u, cmdbufReleases = 0u, newCmdbufs = 0u, ringSubmits = 0u, allocReleases = 0u;
@@ -56,6 +57,12 @@ static std::vector<obj_handle_t> committed;
 extern "C" void MTL4CommandQueue_commit(obj_handle_t, const obj_handle_t* buffers, uint64_t count) {
   g.queueCommits++;
   committed.assign(buffers, buffers + count);
+}
+
+extern "C" void MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handle_t* buffers, uint64_t count,
+                                            WMTOverlayTiming*) {
+  g.timed++;
+  MTL4CommandQueue_commit(queue, buffers, count);
 }
 
 namespace dxvk {
@@ -236,6 +243,7 @@ namespace dxvk::backend {
     obj_handle_t     m_allocator = 0xa1u;
     std::vector<uint64_t> m_allocatorSerial = std::vector<uint64_t>(4u, 0u);
     uint32_t         m_allocatorSlot = 0u;
+    WMTOverlayTiming m_overlayTiming = {};
     uint64_t         m_currentSerial = 1u;
     uint64_t         m_frameLastSerial = 0u;
     uint32_t         m_carries = 0u;
@@ -537,9 +545,11 @@ int main(int argc, char** argv) {
     { // A normal submit.
       std::snprintf(what, sizeof(what), "submit%s", tag);
       Setup s(true, withInit);
+      s.ctx.m_overlayTiming.frame = withInit;
       s.ctx.m_bindings[0].abGpuAddress = 128;
       s.ctx.submit(true);
       assert(!s.ctx.m_bindings[0].abGpuAddress);
+      EXPECT(what, timed, unsigned(withInit));
       EXPECT(what, residencyCommits, 1u); EXPECT(what, queueCommits, 1u); EXPECT(what, onSubmit, 1u);
       EXPECT(what, retireBatch, 1u); EXPECT(what, waits, 1u); EXPECT(what, canaryChecks, 1u);
       EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);

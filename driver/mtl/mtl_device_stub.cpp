@@ -52,7 +52,12 @@ namespace dxvk {
     return uint32_t(c) < uint32_t(MtlMemCategory::Count) ? names[uint32_t(c)] : "?";
   }
 
-  MtlDevice::MtlDevice() { }
+  MtlDevice::MtlDevice() {
+    static const auto config = overlay::parse(std::getenv("D9MT_OVERLAY"), std::getenv("D9MT_OVERLAY_POS"),
+      std::getenv("D9MT_OVERLAY_OFFSET"), std::getenv("D9MT_OVERLAY_SCALE"),
+      [](const char* warning) { Logger::warn(warning); });
+    m_overlay = config;
+  }
   MtlDevice::~MtlDevice() { }
 
   void MtlDevice::setStateCache(const Rc<MtlStateCache>& cache) {

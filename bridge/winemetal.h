@@ -2177,6 +2177,24 @@ WINEMETAL_API void MTL4CommandBuffer_beginCommandBuffer(obj_handle_t cmdbuf, obj
 WINEMETAL_API void MTL4CommandBuffer_endCommandBuffer(obj_handle_t cmdbuf);
 WINEMETAL_API void MTL4CommandBuffer_useResidencySet(obj_handle_t cmdbuf, obj_handle_t residency_set);
 
+#pragma pack(push, 8)
+struct WMTOverlayPipeline {
+  obj_handle_t pipeline, atlas;
+  uint64_t texture_id;
+  uint32_t build, format;
+};
+
+struct WMTOverlayTiming {
+  obj_handle_t storage;
+  uint64_t frame;
+  double ms;
+};
+#pragma pack(pop)
+
+WINEMETAL_API void MTLDevice_newOverlayPipeline(obj_handle_t device, obj_handle_t compiler, struct WMTOverlayPipeline *out);
+WINEMETAL_API float MetalDrawable_overlayScale(obj_handle_t drawable);
+WINEMETAL_API void MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count,
+                                                struct WMTOverlayTiming *timing);
 WINEMETAL_API void MTL4CommandQueue_commit(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count);
 WINEMETAL_API void MTL4CommandQueue_waitForDrawable(obj_handle_t queue, obj_handle_t drawable);
 WINEMETAL_API void MTL4CommandQueue_signalDrawable(obj_handle_t queue, obj_handle_t drawable);

@@ -45,6 +45,7 @@
 #include "../winemetal_thunks.h"
 #include "../airconv_thunks.h"
 #include "present_ring.h"
+#include "overlay_timing.h"
 #include "exit_trace.h"
 #include "pso_health.h"
 #include "air_cache_lineage.h"
@@ -4100,6 +4101,118 @@ _DeveloperHUDProperties_remove(void *obj) {
 }
 
 static NTSTATUS
+_MetalDrawable_overlayScale(void *obj) {
+  struct unixcall_overlay_scale *params = obj;
+  params->scale = [(id<CAMetalDrawable>)params->drawable layer].contentsScale;
+  return STATUS_SUCCESS;
+}
+
+static uint32_t
+overlay_build(void) {
+  Dl_info info;
+  if (!dladdr((void *)&overlay_build, &info))
+    return 0;
+  const struct mach_header_64 *header = info.dli_fbase;
+  const struct load_command *cmd = (const struct load_command *)(header + 1);
+  for (uint32_t i = 0; i < header->ncmds; ++i) {
+    if (cmd->cmd == LC_UUID) {
+      const uint8_t *u = ((const struct uuid_command *)cmd)->uuid;
+      return ((uint32_t)u[0] << 24) | (u[1] << 16) | (u[2] << 8) | u[3];
+    }
+    cmd = (const struct load_command *)((const char *)cmd + cmd->cmdsize);
+  }
+  return 0;
+}
+
+static id<MTLTexture>
+overlay_atlas(id<MTLDevice> device) {
+  static const uint8_t columns[91][5] = {
+    ['%'] = {3,67,56,100,96}, ['.'] = {0,96,96}, ['/'] = {64,48,8,6,1},
+    ['0'] = {62,81,73,69,62}, ['1'] = {0,66,127,64}, ['2'] = {98,81,73,73,70},
+    ['3'] = {34,65,73,73,54}, ['4'] = {24,20,18,127,16}, ['5'] = {39,69,69,69,57},
+    ['6'] = {62,73,73,73,50}, ['7'] = {1,113,9,5,3}, ['8'] = {54,73,73,73,54},
+    ['9'] = {38,73,73,73,62},
+    ['A'] = {126,9,9,9,126}, ['B'] = {127,73,73,73,54}, ['C'] = {62,65,65,65,34},
+    ['D'] = {127,65,65,65,62}, ['E'] = {127,73,73,73,65}, ['F'] = {127,9,9,9,1},
+    ['G'] = {62,65,73,73,58}, ['H'] = {127,8,8,8,127}, ['I'] = {0,65,127,65},
+    ['J'] = {32,64,65,63,1}, ['K'] = {127,8,20,34,65}, ['L'] = {127,64,64,64,64},
+    ['M'] = {127,2,12,2,127}, ['N'] = {127,4,8,16,127}, ['O'] = {62,65,65,65,62},
+    ['P'] = {127,9,9,9,6}, ['Q'] = {62,65,81,33,94}, ['R'] = {127,9,25,41,70},
+    ['S'] = {38,73,73,73,50}, ['T'] = {1,1,127,1,1}, ['U'] = {63,64,64,64,63},
+    ['V'] = {31,32,64,32,31}, ['W'] = {127,32,24,32,127}, ['X'] = {99,20,8,20,99},
+    ['Y'] = {3,4,120,4,3}, ['Z'] = {97,81,73,69,67}
+  };
+  uint8_t pixels[7][91 * 5];
+  for (unsigned y = 0; y < 7; ++y)
+    for (unsigned x = 0; x < sizeof(pixels[0]); ++x)
+      pixels[y][x] = (columns[x / 5][x % 5] >> y) & 1 ? 255 : 0;
+  MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+      width:sizeof(pixels[0]) height:7 mipmapped:NO];
+  desc.storageMode = MTLStorageModeShared;
+  desc.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> atlas = [device newTextureWithDescriptor:desc];
+  [atlas replaceRegion:MTLRegionMake2D(0, 0, desc.width, desc.height) mipmapLevel:0
+             withBytes:pixels bytesPerRow:sizeof(pixels[0])];
+  return atlas;
+}
+
+static NTSTATUS
+_MTLDevice_newOverlayPipeline(void *obj) {
+  struct unixcall_overlay_pipeline *params = obj;
+  struct WMTOverlayPipeline *out = params->out.ptr;
+  id<MTLDevice> device = (id<MTLDevice>)params->device;
+  NSString *source =
+    @"#include <metal_stdlib>\nusing namespace metal;\n"
+    "struct V { float4 position [[position]]; float2 uv; float glyph [[flat]]; };\n"
+    "vertex V overlayVS(uint v [[vertex_id]], uint i [[instance_id]], device const float4 *q [[buffer(0)]]) {\n"
+    "  float2 corner = float2(v & 1, v >> 1);\n"
+    "  float2 p = i ? (q[i].xy + corner * float2(5,7)) / q[0].xy : corner;\n"
+    "  return V{float4(p * float2(2,-2) + float2(-1,1), 0, 1), corner, q[i].z};\n"
+    "}\n"
+    "fragment float4 overlayFS(V in [[stage_in]], texture2d<float, access::read> atlas [[texture(0)]]) {\n"
+    "  if (in.glyph == 0) return float4(0.01,0.02,0.04,0.76);\n"
+    "  uint2 t = uint2(clamp(in.uv * float2(5,7), float2(0), float2(4,6)));\n"
+    "  float a = atlas.read(t + uint2(uint(in.glyph)*5,0)).r;\n"
+    "  return float4(1,1,1,a);\n"
+    "}\n";
+  NSError *err = nil;
+  id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&err];
+  if (library) {
+    MTL4RenderPipelineDescriptor *desc = [[MTL4RenderPipelineDescriptor alloc] init];
+    MTL4LibraryFunctionDescriptor *vs = [[MTL4LibraryFunctionDescriptor alloc] init];
+    MTL4LibraryFunctionDescriptor *fs = [[MTL4LibraryFunctionDescriptor alloc] init];
+    vs.library = fs.library = library;
+    vs.name = @"overlayVS";
+    fs.name = @"overlayFS";
+    desc.vertexFunctionDescriptor = vs;
+    desc.fragmentFunctionDescriptor = fs;
+    desc.rasterizationEnabled = YES;
+    desc.rasterSampleCount = 1;
+    desc.colorAttachments[0].pixelFormat = to_metal_pixel_format(out->format);
+    desc.colorAttachments[0].blendingState = MTL4BlendStateEnabled;
+    desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+    desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    out->pipeline = (obj_handle_t)[(id<MTL4Compiler>)params->compiler newRenderPipelineStateWithDescriptor:desc
+        compilerTaskOptions:nil error:&err];
+    [fs release];
+    [vs release];
+    [desc release];
+    [library release];
+  }
+  if (out->pipeline) {
+    id<MTLTexture> atlas = overlay_atlas(device);
+    out->atlas = (obj_handle_t)atlas;
+    out->texture_id = atlas.gpuResourceID._impl;
+    out->build = overlay_build();
+  } else {
+    fprintf(stderr, "D9MT: overlay pipeline unavailable: %s\n", err.localizedDescription.UTF8String);
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
 _MetalDrawable_texture(void *obj) {
   struct unixcall_drawable_texture *params = obj;
   id<MTLTexture> texture = [(id<CAMetalDrawable>)params->handle texture];
@@ -7226,6 +7339,25 @@ commit_feedback_handler(void) {
   return handler;
 }
 
+static void
+overlay_feedback(MTL4CommitOptions *options, struct WMTOverlayTiming *sample) {
+  if (!sample->storage)
+    sample->storage = (obj_handle_t)[[NSMutableData alloc] initWithLength:sizeof(struct OverlayTiming)];
+  NSMutableData *owner = (NSMutableData *)sample->storage;
+  struct OverlayTiming *timing = owner.mutableBytes;
+  if (!timing)
+    return;
+  sample->ms = overlay_span(timing, sample->frame);
+  struct OverlayFrame *frame = &timing->frames[sample->frame % 8];
+  struct OverlayCommit *commit = overlay_reserve(frame, sample->frame);
+  if (commit) {
+    [options addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+      (void)owner;
+      overlay_complete(frame, commit, fb.error ? 0 : fb.GPUStartTime, fb.GPUEndTime);
+    }];
+  }
+}
+
 static NTSTATUS
 _MTL4CommandQueue_commit(void *obj) {
   struct unixcall_mtl4_queue_commit *params = obj;
@@ -7245,6 +7377,8 @@ _MTL4CommandQueue_commit(void *obj) {
      * session's first commit and stay silent on every later fault. Don't hoist this. */
     MTL4CommitOptions *options = [[MTL4CommitOptions alloc] init];
     [options addFeedbackHandler:handler];
+    if (params->timing.ptr)
+      overlay_feedback(options, params->timing.ptr);
     [(id<MTL4CommandQueue>)params->queue commit:(const id<MTL4CommandBuffer> _Nonnull *)handles count:count
                                         options:options];
     [options release];
@@ -8184,6 +8318,8 @@ D9MT_POOLED(_MTLDevice_sparseTileSize)
 D9MT_POOLED(_MTLDevice_supportsBCTextureCompression)
 D9MT_POOLED(_MTLDevice_supportsFXSpatialScaler)
 D9MT_POOLED(_MTLDevice_supportsFXTemporalScaler)
+D9MT_POOLED(_MTLDevice_newOverlayPipeline)
+D9MT_POOLED(_MetalDrawable_overlayScale)
 D9MT_POOLED(_MTLDevice_newMTL4SpatialScaler)
 D9MT_POOLED(_MTL4CommandBuffer_encodeSpatialScale)
 D9MT_POOLED(_MTLDevice_supportsFamily)
@@ -8520,6 +8656,8 @@ const void *__wine_unix_call_funcs[] = {
     &_MetalPresentStream_release_pooled,
     &_D9MT_processDetach,
     &_D9MT_exitTrace,
+    &_MTLDevice_newOverlayPipeline_pooled,
+    &_MetalDrawable_overlayScale_pooled,
 
 };
 
@@ -8747,6 +8885,8 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_MetalPresentStream_release_pooled,
     &_D9MT_processDetach,
     &_D9MT_exitTrace,
+    &_MTLDevice_newOverlayPipeline_pooled,
+    &_MetalDrawable_overlayScale_pooled,
 
 };
 #endif

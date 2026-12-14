@@ -39,6 +39,10 @@ namespace dxvk::backend {
   MtlContextImpl::MtlContextImpl(Rc<MtlDeviceImpl> device)
   : MtlContext(device), m_device(std::move(device)),
     m_psoCache(m_device->wmtCompiler(), m_device.ptr(), &m_device->m_psoRegistry, &m_device->residency()) {
+    const auto lines = m_device->overlayConfig().lines;
+    m_countDrawArgs = prof::g_profEnabled || (lines & overlay::Draws);
+    if (lines & overlay::Gpu)
+      m_overlayTiming.frame = 1;
     // D9MT_ASYNC_SKIP=1 wins and is the same as a wait budget of 0.
     const int32_t budgetMs = m_device->memoryProfile().pipelineWaitBudgetMs;
     const bool workers = m_device->m_compileWorkers->maxThreads() != 0u;
@@ -388,7 +392,10 @@ namespace dxvk::backend {
 
     gpuCaptureBeforeCommit(m_device->wmtDevice());
     fatal::breadcrumb("command buffer commit");
-    MTL4CommandQueue_commit(m_device->wmtQueue(), cbs, cbCount);
+    if (unlikely(m_overlayTiming.frame))
+      MTL4CommandQueue_commitTimed(m_device->wmtQueue(), cbs, cbCount, &m_overlayTiming);
+    else
+      MTL4CommandQueue_commit(m_device->wmtQueue(), cbs, cbCount);
     gpuCaptureAfterCommit();
     if (unlikely(prof::g_profEnabled))
       m_rs[rstats::CmdBufs] += cbCount;
@@ -759,6 +766,13 @@ namespace dxvk::backend {
     m_submitReason = "present";
     submit(false);
 
+    if (unlikely(m_overlayTiming.frame)) {
+      ++m_overlayTiming.frame;
+      if (std::exchange(m_overlayTiming.discontinuity, false)) {
+        m_overlayTiming.frame += 8;
+        m_overlayTiming.ms = 0;
+      }
+    }
     MTL4CommandQueue_signalDrawable(m_device->wmtQueue(), sync.drawable);
     // D9MT_PROFILE: the same present with a presented handler (the SCREEN line, d3d9_screen.h)
     if (unlikely(sync.screenStream)) {
@@ -2989,7 +3003,7 @@ namespace dxvk::backend {
     if (!prepareDraw())
       return;
     prof::Scope profScope(prof::EncodeDraw);
-    rstats::countDrawArgs(prof::g_profEnabled, m_rs, count);
+    rstats::countDrawArgs(m_countDrawArgs, m_rs, count);
     if (unlikely(m_drawLimitsDirty))
       updateDrawLimits();
     const drawbounds::Limits limits = m_drawLimits;
@@ -3042,7 +3056,7 @@ namespace dxvk::backend {
     if (m_indexBuffer.storage() == nullptr)
       return;
     prof::Scope profScope(prof::EncodeDraw);
-    rstats::countDrawArgs(prof::g_profEnabled, m_rs, count);
+    rstats::countDrawArgs(m_countDrawArgs, m_rs, count);
     if (m_indexBuffer.buffer() != nullptr
      && m_indexBuffer.buffer()->trackingSerial() != m_currentSerial)
       m_indexBuffer.buffer()->setTrackingSerial(m_currentSerial);

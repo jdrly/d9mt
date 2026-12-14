@@ -296,6 +296,16 @@ profiles, the pipeline wait budget, the attachment load/store optimization, the 
 frame cap, the GPU canary and the diagnostic switches such as `D9MT_PROFILE`. For queue timing and display
 cadence alone, set [`D9MT_PRESENT_TRACE=1`](docs/configuration.md#present-trace).
 
+For an on-screen readout that appears in recordings, set `D9MT_OVERLAY=1`.
+The [performance overlay](docs/configuration.md#performance-overlay) is off by default.
+
+| Variable | Setting |
+|---|---|
+| `D9MT_OVERLAY` | Choose any of `fps,frametime,gpu,draws,cpu,switches,version`. Both `1` and `full` select `fps,frametime,draws,version`. |
+| `D9MT_OVERLAY_POS` | One of nine anchors, default `top-left`. Both `bottom-right` and `bottomright` work. |
+| `D9MT_OVERLAY_OFFSET` | Signed `x,y` in points, default `0,0`. Try `-12,12` from the top right. |
+| `D9MT_OVERLAY_SCALE` | Text scale from `0.5` to `4`, default `1`. |
+
 The experimental `D9MT_LIMIT_FRAME_LEAD` setting caps submitted frames awaiting GPU
 completion per swapchain. Try `1`, `2` or `3` to trade CPU/GPU overlap for potentially
 lower input latency. Both app profiles default to `0` (off).

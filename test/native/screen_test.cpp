@@ -7,6 +7,8 @@
 // D3D9 interval mapping, SCREEN-INFO (unknown values as "?"), the unprofiled SCREEN-INFO
 // cadence. The ring itself, and delayed handlers across drains: present_ring_test.cpp.
 #include "d3d9_screen.h"
+#include "../../driver/mtl/mtl_overlay.h"
+#include "../../bridge/unix/overlay_timing.h"
 #include "d3d9_frame_lead.h"
 
 #include <future>
@@ -162,7 +164,113 @@ static void testPromotion() {
   CHECK(!screen::promotionPacing(1, true, false, false, 120, true, fast, slow).displaySync);
 }
 
+static void testOverlay() {
+  using namespace overlay;
+  unsigned warnings = 0;
+  auto warn = [&](const char*) { ++warnings; };
+  for (auto list : {static_cast<const char*>(nullptr), "", " ", " 0 "}) {
+    Display d(parse(list, "bad", "bad", "bad", warn), {});
+    d.update(1, 1, 1, 1, 1);
+    CHECK(!d.config.lines && !d.intervals.last && !d.count && !warnings);
+  }
+  CHECK(!parse("bad,BAD", nullptr, nullptr, nullptr, warn).lines && warnings == 1);
+  auto cfg = parse("fPs, fps, ,Frametime,1,wrong,full", "wrong", "8,", "NaN", warn);
+  CHECK(cfg.lines == Full && !cfg.anchor && !cfg.x && !cfg.y && cfg.scale == 1 && warnings == 5);
+  for (auto alias : {"1", " FULL "})
+    CHECK(parse(alias, nullptr, nullptr, nullptr, warn).lines == Full);
+  for (auto bad : {"1", "1.5,2", ",2", "1, 2x", "2,4,0"}) {
+    auto c = parse("gpu", nullptr, bad, "1.2x", warn);
+    CHECK(!c.x && !c.y && c.scale == 1);
+  }
+  CHECK(warnings == 15);
+  cfg = parse("gpu,SWITCHES, CPU,draws,version,frametime,fps", " TopRight ", "-5000, +9000", "9", warn);
+  CHECK(cfg.lines == 127 && cfg.anchor == 2 && cfg.x == -4096 && cfg.y == 4096 && cfg.scale == 4);
+  CHECK(parse("cpu", nullptr, nullptr, "-1", warn).scale == .5f);
+  const char* names[] = {"top-left","top-center","top-right","center-left","center","center-right",
+    "bottom-left","bottom-center","bottom-right","topleft","topcenter","topright","centerleft",
+    "CENTERED","centerright","bottomleft","bottomcenter","bottomright"};
+  for (unsigned i = 0; i < std::size(names); ++i) {
+    auto c = parse("fps", names[i], " 10, -5 ", " 1.5 ", warn);
+    CHECK(c.anchor == i % 9 && c.x == 10 && c.y == -5 && c.scale == 1.5f);
+    auto r = layout(c, 10, 4, 990, 640, 2);
+    CHECK(r.pixel == 6 && r.width == 390 && r.height == 240);
+    CHECK(r.x == std::min(600, int(i % 3) * 300 + 20));
+    CHECK(r.y == std::max(0, int(i / 3 % 3) * 200 - 10));
+    auto tiny = layout(c, 47, 7, 2, 1, 1);
+    CHECK(tiny.x >= 0 && tiny.y >= 0 && tiny.width > 0 && tiny.height > 0);
+    CHECK(tiny.x + tiny.width <= 2 && tiny.y + tiny.height <= 1);
+  }
+  CHECK(warnings == 15 && !layout(cfg, 1, 1, 0, 100, 1).width);
+  CHECK(layout(cfg, 2, 1, 800, 600, 0).pixel == 8);
+
+  Intervals history;
+  uint64_t now = 1;
+  CHECK(!history.sample(now) && !history.low());
+  for (int i = 0; i < 99; ++i)
+    CHECK(history.sample(now += 10000000) == 10);
+  history.sample(now += 40000000);
+  CHECK(history.low() == 25);
+  history.sample(now += 10000000);
+  CHECK(history.low() == 40);
+  for (int i = 0; i < 300; ++i)
+    history.sample(now += 20000000);
+  CHECK(history.count == 300 && history.low() == 50);
+  CHECK(!history.sample(now) && !history.count);
+  CHECK(!history.sample(--now));
+  CHECK(!history.sample(now += 1000000001));
+
+  Display d(cfg, appProfileFor(AppProfileId::Swtor));
+  auto row = [&](unsigned index) {
+    std::string result;
+    for (unsigned i = 1; i < d.count; ++i) {
+      auto q = d.quads[i];
+      CHECK(q.x >= 3 && q.y >= 3 && q.x + 5 <= d.quads[0].x && q.y + 7 <= d.quads[0].y);
+      if (q.y == 3 + 9 * index) {
+        result.resize(size_t((q.x - 3) / 6), ' ');
+        result += char(q.glyph);
+      }
+    }
+    return result;
+  };
+  d.update(now, 0, 1, 0, 0x1234abcd);
+  CHECK(d.rows == 7 && row(2) == "GPU N/A" && row(6) == "D9MT BUILD 1234ABCD");
+  for (unsigned i = 1; i <= 24; ++i)
+    d.update(now += 10000000, i, 2, 5, 0);
+  CHECK(row(0) == "FPS N/A");
+  d.update(now += 10000000, 67, 2, 5, 0);
+  CHECK(row(0) == "FPS 100.0" && row(1) == "10.00 MS  1% LOW 100.0");
+  CHECK(row(2) == "GPU 5.00 MS" && row(3) == "DRAWS 43" && row(4) == "CPU PRESENT 2.00 MS");
+  CHECK(has(row(5), "SWTOR FLUSH 1"));
+  d.reset();
+  d.update(++now, 100, 1, 9, 0);
+  CHECK(!d.intervals.count && row(0) == "FPS N/A" && row(2) == "GPU N/A" && row(3) == "DRAWS N/A");
+}
+
+static void testOverlayFeedback() {
+  OverlayTiming ring = {};
+  auto& frame = ring.frames[1];
+  auto a = overlay_reserve(&frame, 1);
+  auto b = overlay_reserve(&frame, 1);
+  overlay_complete(&frame, b, 1.002, 1.006);
+  CHECK(!overlay_span(&ring, 2));
+  overlay_complete(&frame, a, 1, 1.004);
+  CHECK(std::abs(overlay_span(&ring, 2) - 6) < 1e-8);
+  auto& next = ring.frames[2];
+  auto delayed = overlay_reserve(&next, 2);
+  CHECK(std::abs(overlay_span(&ring, 3) - 6) < 1e-8);
+  CHECK(!overlay_reserve(&next, 10));
+  overlay_complete(&next, delayed, 2, 3);
+  CHECK(!overlay_reserve(&next, 10) && !overlay_span(&ring, 11));
+  overlay_complete(&next, overlay_reserve(&next, 18), 0, 3);
+  CHECK(!overlay_span(&ring, 19));
+  for (unsigned i = 0; i < 64; ++i)
+    overlay_complete(&next, overlay_reserve(&next, 26), 5, 5.01);
+  CHECK(!overlay_reserve(&next, 26) && !overlay_span(&ring, 27));
+}
+
 int main() {
+  testOverlay();
+  testOverlayFeedback();
   testPromotion();
   testFrameLead();
   {

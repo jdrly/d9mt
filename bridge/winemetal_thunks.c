@@ -1433,7 +1433,14 @@ MTL4CommandBuffer_useResidencySet(obj_handle_t cmdbuf, obj_handle_t residency_se
 
 WINEMETAL_API void
 MTL4CommandQueue_commit(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count) {
+  MTL4CommandQueue_commitTimed(queue, cmdbufs, count, NULL);
+}
+
+WINEMETAL_API void
+MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count,
+                             struct WMTOverlayTiming *timing) {
   struct unixcall_mtl4_queue_commit params;
+  WMT_MEMPTR_SET(params.timing, timing);
   params.queue = queue;
   WMT_MEMPTR_SET(params.cmdbufs, cmdbufs);
   params.count = count;
@@ -1952,4 +1959,20 @@ MTL4CommandBuffer_encodeSpatialScale(
   params.success = 0;
   UNIX_CALL(210, &params);
   return params.success;
+}
+
+WINEMETAL_API void
+MTLDevice_newOverlayPipeline(obj_handle_t device, obj_handle_t compiler, struct WMTOverlayPipeline *out) {
+  struct unixcall_overlay_pipeline params;
+  params.device = device;
+  params.compiler = compiler;
+  WMT_MEMPTR_SET(params.out, out);
+  UNIX_CALL(220, &params);
+}
+
+WINEMETAL_API float
+MetalDrawable_overlayScale(obj_handle_t drawable) {
+  struct unixcall_overlay_scale params = { drawable, 1 };
+  UNIX_CALL(221, &params);
+  return (float)params.scale;
 }

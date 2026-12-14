@@ -186,9 +186,10 @@ namespace dxvk {
     virtual bool tryFoldPresentResolve(const Rc<MtlTexture>&, const Rc<MtlTexture>&) { return false; }
     virtual void resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region,
                         MtlFormat format, MtlResolveMode color, MtlResolveMode stencil);
-    virtual void blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
+    virtual bool blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
                          MtlSamplerFilter filter);
+    virtual void drawOverlay(const MtlAcquiredDrawable&, overlay::Display&, uint64_t) { }
     virtual bool presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src);
     virtual void generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter filter);
     virtual void transformImage(const Rc<MtlTexture>& image, MtlSubresourceRange range, MtlBarrierScope scope);
