@@ -111,7 +111,7 @@ namespace dxvk::backend {
         { std::lock_guard<dxvk::mutex> lock(m_descMutex);
           m_desc.vsync = vsync;
         }
-        applyProps(vsync ? "vsync on" : "vsync off");
+        applyProps(vsync ? "vsync on" : "vsync off", m_device->appProfile().promotion);
       }
     }
 
@@ -157,6 +157,8 @@ namespace dxvk::backend {
       m_geomSeenW = m_geomSeenH = 0.0;
 
       WMTLayerProps props = cur;
+      if (m_device->appProfile().promotion)
+        props.display_sync_enabled = m_desc.vsync;
       props.drawable_width  = w;
       props.drawable_height = h;
       MetalLayer_setProps(m_layer, &props);
@@ -307,7 +309,9 @@ namespace dxvk::backend {
       }
       if (m_view) {
         WMTViewPresentInfo info = { };
+        info.promotion = m_device->appProfile().promotion;
         MetalView_presentInfo(m_view, &info);
+        st.foreground   = info.foreground != 0u;
         st.windowValid  = info.valid != 0u;
         st.fullscreen   = info.fullscreen != 0u;
         st.screenMaxFps = info.screen_max_fps;
@@ -554,14 +558,14 @@ namespace dxvk::backend {
       return 0u;
     }
 
-    void applyProps(const char* why) {
+    void applyProps(const char* why, bool keepSize = false) {
       if (!m_layer)
         return;
       WMTLayerProps props = {};
       props.device               = m_wmtDevice;
       props.contents_scale       = 0.0;
-      props.drawable_width       = double(m_desc.imageExtent.width);
-      props.drawable_height      = double(m_desc.imageExtent.height);
+      props.drawable_width       = keepSize ? 0.0 : double(m_desc.imageExtent.width);
+      props.drawable_height      = keepSize ? 0.0 : double(m_desc.imageExtent.height);
       props.opaque               = true;
       props.display_sync_enabled = m_desc.vsync;
       /* The present path copies into the drawable via a compute encoder

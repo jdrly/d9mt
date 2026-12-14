@@ -111,6 +111,13 @@ static AppProfile unknownIsGeneric(const std::string& path, const std::string& v
 int main() {
   for (auto id : { G, S }) {
     auto profile = appProfileFor(id);
+    CHECK(!profile.promotion);
+    CHECK(applyPromotion(profile, nullptr) == Unset && !profile.promotion);
+    CHECK(applyPromotion(profile, "1") == Used && profile.promotion);
+    for (auto value : { "", "2", "true", "+1", "01", " 1", "1 ", "0x" })
+      CHECK(applyPromotion(profile, value) == Unknown && profile.promotion);
+    CHECK(applyPromotion(profile, "0") == Used && !profile.promotion);
+
     CHECK(applyFrameLead(profile, nullptr) == Unset && profile.limitFrameLead == 0);
     for (auto value : { "1", "2", "3", "0" }) {
       CHECK(applyFrameLead(profile, value) == Used);

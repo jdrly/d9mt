@@ -269,8 +269,13 @@ namespace dxvk {
       Logger::warn("d9mt: invalid D9MT_LIMIT_FRAME_LEAD ignored (expected 0, 1, 2 or 3)");
     if (lead == AppProfileOverride::Used)
       Logger::info("d9mt: limitFrameLead " + std::to_string(m_appProfile.limitFrameLead) + " (D9MT_LIMIT_FRAME_LEAD)");
+    const auto promotion = applyPromotion(m_appProfile, std::getenv("D9MT_PROMOTION"));
+    if (promotion == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_PROMOTION is neither 0 nor 1, ignored");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
-      discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow));
+      discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow)
+      + ", promotion " + (m_appProfile.promotion ? "on" : "off")
+      + (promotion == AppProfileOverride::Used ? " (D9MT_PROMOTION)" : ""));
 
     // after the app profile: its staticBuffersDirect is one of the memory profile's inputs
     m_memProfile = resolveMemoryProfile(m_config, m_appProfile.staticBuffersDirect);

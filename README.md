@@ -300,6 +300,10 @@ The experimental `D9MT_LIMIT_FRAME_LEAD` setting caps submitted frames awaiting 
 completion per swapchain. Try `1`, `2` or `3` to trade CPU/GPU overlap for potentially
 lower input latency. Both app profiles default to `0` (off).
 
+On a variable-refresh display, try [`D9MT_PROMOTION=1`](docs/configuration.md#promotion)
+with vsync at interval 1. This experiment uses the panel's shortest refresh interval
+to pace presentation. Both app profiles default to `0` (off). Watch for tearing.
+
 ## Tests
 
 The hash suite is the correctness gate of every pull request. It runs the D3D9 test programs

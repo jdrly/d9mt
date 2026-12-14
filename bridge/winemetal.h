@@ -2280,6 +2280,8 @@ struct WMTViewPresentInfo {
   double screen_max_fps;        /* NSScreen.maximumFramesPerSecond */
   double screen_min_interval_s; /* NSScreen.minimumRefreshInterval */
   double screen_max_interval_s; /* NSScreen.maximumRefreshInterval (> min: adaptive sync) */
+  uint32_t promotion;
+  uint32_t foreground;
 };
 
 /* a presented-time stream (one per presenter; 0 if out of memory) and its owner's release; a
