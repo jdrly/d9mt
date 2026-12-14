@@ -65,6 +65,7 @@ namespace dxvk::rstats {
     ShadowFbRestore,       // attachment restore mid-window
     ShadowFbEarlyEnc,      // early encoder (4 MiB command chunk)
     ShadowFbOther,         // non-deferrable submit, Present, or switch to a third target mid-visit
+    ShadowFbAllocation,
     Count
   };
 

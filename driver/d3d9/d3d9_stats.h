@@ -381,6 +381,10 @@ namespace dxvk::stats {
         (unsigned long long)d[rstats::ShadowFbEarlyEnc],
         (unsigned long long)d[rstats::ShadowFbOther]);
       line += buf;
+      if (d[rstats::ShadowFbAllocation]) {
+        std::snprintf(buf, sizeof(buf), " shFbAlloc=%llu", (unsigned long long)d[rstats::ShadowFbAllocation]);
+        line += buf;
+      }
 
       // Lock waits: the window's totals, not per frame (a few in a second are worth seeing).
       std::snprintf(buf, sizeof(buf),
