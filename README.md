@@ -293,7 +293,8 @@ reach the game only through the bottle's `cxbottle.conf`, not through a shell `e
 
 [docs/configuration.md](docs/configuration.md) lists every option and variable: memory
 profiles, the pipeline wait budget, the attachment load/store optimization, the caches, the
-frame cap, the GPU canary and the diagnostic switches such as `D9MT_PROFILE`.
+frame cap, the GPU canary and the diagnostic switches such as `D9MT_PROFILE`. For queue timing and display
+cadence alone, set [`D9MT_PRESENT_TRACE=1`](docs/configuration.md#present-trace).
 
 ## Tests
 

@@ -86,6 +86,102 @@ static bool has(const std::string& line, const char* part) {
 }
 
 int main() {
+  {
+    using namespace dxvk::screen;
+    PresentTrace trace;
+    Window w;
+    auto* r = d9mt_present_ring_create();
+    auto submit = [&](uint64_t frame, bool marker) {
+      trace.returned(frame, 0, 1000000);
+      trace.dequeue(frame, 1000000);
+      trace.submitted(marker, frame * 1000000, 20, 18);
+      if (marker)
+        d9mt_present_ring_record(r, d9mt_present_ring_issue(r), -1, -1);
+      return d9mt_present_ring_issue(r);
+    };
+    auto drain = [&](double t) {
+      d9mt_present_rec buf[8];
+      uint64_t pending, lost;
+      auto n = d9mt_present_ring_drain(r, buf, 8, t, &pending, &lost);
+      Record records[8];
+      for (uint32_t i = 0; i < n; ++i) {
+        records[i] = { buf[i].seq, buf[i].submit_s, buf[i].presented_s };
+        w.add(records[i]);
+      }
+      w.addLost(lost);
+      w.traceBatch(trace, records, n, lost);
+      auto line = w.takeTrace(t, pending, trace.takeOverflow());
+      w.take(t, 60, 0, pending);
+      return line;
+    };
+    w.bindStream(1);
+    auto first = submit(10, false);
+    auto late = submit(11, false);
+    auto third = submit(12, false);
+    d9mt_present_ring_record(r, third, 800, 800.020);
+    d9mt_present_ring_record(r, first, 700, 700.010);
+    auto line = drain(1);
+    CHECK(has(line, "matched=1 shown=1 dropped=0 pend=2 lost=0"));
+    CHECK(has(line, "total=20.00/20.00/20.00"));
+    w.bindStream(2);
+    PresentTrace other;
+    other.dequeue(10, 0);
+    other.skipped(true);
+    other.returned(10, 0, 4000000);
+    w.traceBatch(other, static_cast<Record*>(nullptr), 0, 0);
+    CHECK(has(w.takeTrace(2, 0, 0), "hidden=1 noDrawable=0 overflow=0 appLost=0 app=4.00"));
+    w.take(2, 60, 0, 0);
+    w.bindStream(1);
+    trace.dequeue(13, 0);
+    trace.acquired(6000000);
+    trace.skipped(false);
+    trace.returned(13, 0, 7000000);
+    auto drop = submit(14, true);
+    d9mt_present_ring_record(r, drop, 900, 0);
+    auto last = submit(15, false);
+    d9mt_present_ring_record(r, last, 901, 901.030);
+    line = drain(3);
+    CHECK(has(line, "matched=3 shown=2 dropped=1 pend=0 lost=1 hidden=0 noDrawable=1"));
+    CHECK(has(line, "acquire=0.00/6.00/6.00"));
+    CHECK(has(line, "total=32.00/45.00/45.00 onscreen=n/a"));
+    d9mt_present_ring_record(r, late, 740, 740.030);
+    CHECK(has(drain(4), "matched=0 shown=0 dropped=0 pend=0 lost=0"));
+    CHECK(d9mt_present_ring_unref(r) == 1);
+  }
+
+  {
+    using dxvk::screen::PresentTrace;
+    PresentTrace trace;
+    constexpr uint32_t cap = PresentTrace::Capacity;
+    for (uint32_t i = 1; i <= cap + 1; ++i) {
+      trace.returned(i, i, i + 1);
+      trace.dequeue(i, i);
+      trace.submitted(false, i + 2, i, i - 1);
+    }
+    CHECK(trace.takeOverflow() == 1 && trace.takeOverflow() == 0);
+    uint32_t consumed = 0;
+    trace.retire(cap + 1, [&](const auto& task, const auto* app) {
+      CHECK(task.seq == ++consumed);
+      CHECK(task.seq == 1 ? !app : app && app->enter == task.seq);
+    });
+    CHECK(consumed == cap);
+    std::thread cs([&] {
+      for (uint32_t i = 1; i <= cap * 10; ++i) {
+        trace.dequeue(i, i);
+        trace.submitted(false, i + 3, i, 0);
+      }
+    });
+    consumed = 0;
+    for (uint32_t i = 0; i <= cap * 10; ++i) {
+      if (i == cap * 10) cs.join();
+      trace.retire(1, [&](const auto& task, const auto*) {
+        CHECK(task.seq == cap + 1 + task.frameId && task.submit == task.frameId + 3);
+        ++consumed;
+      });
+    }
+    CHECK(consumed + trace.takeOverflow() == cap * 10);
+  }
+
   const double R = 1.0 / 60.0;
 
   // 1. in order, nothing lost, nothing pending

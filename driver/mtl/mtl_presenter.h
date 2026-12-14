@@ -2,6 +2,9 @@
 
 #include <cstdint>
 
+#include <memory>
+
+#include "mtl_present_trace.h"
 #include "mtl_types.h"
 #include "mtl_resource.h"
 
@@ -44,12 +47,15 @@ namespace dxvk {
     MtlFormat   imageFormat  = MtlFormat::BGRA8Unorm;
     uint32_t    imageCount   = 3u;
     bool        vsync        = true;
+    bool        presentTrace = false;
     intptr_t    hwnd         = 0;
   };
 
   class MtlPresenter : public RcObject {
 
   public:
+
+    screen::PresentTrace* trace() const { return m_trace.get(); }
 
     virtual ~MtlPresenter() { }
 
@@ -112,6 +118,10 @@ namespace dxvk {
     // D9MT_PROFILE only, CS thread: the next tracked present puts a break marker into the stream
     // first (a window switch back to this presenter, or presents skipped in between).
     virtual void markScreenBreak() { }
+
+  protected:
+
+    std::unique_ptr<screen::PresentTrace> m_trace;
   };
 
   Rc<MtlPresenter> createMtlPresenter(const Rc<MtlDevice>& device, const MtlPresenterDesc& desc);

@@ -25,6 +25,43 @@ static bool has(const std::string& line, const char* part) {
 static const double R60 = 1000.0 / 60.0, R120 = 1000.0 / 120.0;
 
 int main() {
+  {
+    using screen::TraceMode;
+    CHECK(screen::parseTrace(nullptr) == TraceMode::Off);
+    CHECK(screen::parseTrace("0") == TraceMode::Off);
+    CHECK(screen::parseTrace("1") == TraceMode::On);
+    for (auto value : { "", "01", "10", "-1", "1 ", " 1", "true", "2" })
+      CHECK(screen::parseTrace(value) == TraceMode::Invalid);
+
+    int ticks = 0, calls = 0, samples = 0;
+    for (auto mode : { TraceMode::Invalid, TraceMode::Off, TraceMode::On }) {
+      screen::timePresent(mode == TraceMode::On, [&] { return ++ticks; }, [&] { ++calls; },
+        [&](int start, int end) { CHECK(start == 1 && end == 2 && calls == 3); ++samples; });
+    }
+    CHECK(ticks == 2 && calls == 3 && samples == 1);
+  }
+
+  {
+    screen::PresentTrace trace;
+    screen::Window w;
+    screen::Record recs[10];
+    for (uint64_t id = 1; id <= 10; id++) {
+      trace.dequeue(id, 2000000);
+      trace.acquired(id * 100000);
+      trace.submitted(false, 5000000, id + 7, 7);
+      trace.returned(id, 1000000, 1000000 + id * 1000000);
+      recs[id - 1] = { id, 1000.0 + id, 1000.01 + id };
+      w.add(recs[id - 1]);
+    }
+    w.traceBatch(trace, recs, 10, 0);
+    auto line = w.takeTrace(1, 0, 0);
+    CHECK(has(line, "matched=10 shown=10"));
+    CHECK(has(line, "app=5.00/9.00/10.00 dequeue=1.00/1.00/1.00 acquire=0.50/0.90/1.00"));
+    CHECK(has(line, "submit=3.00/3.00/3.00 outstanding=5/9/10 display=10.00/10.00/10.00 total=14.00/14.00/14.00"));
+    w.take(1, 60, R60, 0);
+    CHECK(has(w.takeTrace(2, 0, 0), "app=n/a dequeue=n/a acquire=n/a"));
+  }
+
   const double P60 = 1.0 / 60.0;
 
   // 1. steady 60 fps on 60 Hz, swap interval 1, latency 25 ms, 60 frames: one interval less than

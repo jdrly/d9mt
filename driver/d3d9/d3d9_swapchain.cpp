@@ -156,6 +156,14 @@ namespace dxvk {
     m_presentParams = *pPresentParams;
     m_window = m_presentParams.hDeviceWindow;
 
+    static const bool trace = [] {
+      const auto mode = screen::parseTrace(std::getenv("D9MT_PRESENT_TRACE"));
+      if (mode == screen::TraceMode::Invalid)
+        Logger::warn("D9MT: invalid D9MT_PRESENT_TRACE ignored (expected 0 or 1)");
+      return mode == screen::TraceMode::On;
+    }();
+    m_presentTrace = trace;
+    m_screenEnabled = trace || hitch::g_enabled;
     UpdateWindowCtx();
 
     UpdatePresentRegion(nullptr, nullptr);
@@ -440,8 +448,8 @@ namespace dxvk {
       UpdateTargetFrameRate(presentInterval);
       // SCREEN-INFO: every second under D9MT_PROFILE (LogScreen), otherwise at the cadence's
       // Presents (one decrement and compare per Present; d3d9_screen.h)
-      const bool screenInfoDue = !hitch::g_enabled && m_screenInfoCadence.due();
-      if (unlikely(hitch::g_enabled || screenInfoDue)) {
+      const bool screenInfoDue = !m_screenEnabled && m_screenInfoCadence.due();
+      if (unlikely(m_screenEnabled || screenInfoDue)) {
         m_screenCapMs    = capped ? m_capPlan.minDurationS * 1e3 : 0.0;
         // the game's D3DPRESENT_INTERVAL_* in refreshes; d3d9.presentInterval counts refreshes
         m_screenInterval = m_parent->GetOptions()->presentInterval >= 0
@@ -449,7 +457,18 @@ namespace dxvk {
       }
       if (unlikely(screenInfoDue) && m_wctx->presenter != nullptr)
         LogScreenInfo(m_wctx->presenter, true);
-      PresentImage(presentInterval, capped ? m_capPlan.minDurationS : 0.0);
+      screen::timePresent(unlikely(m_presentTrace), screen::PresentTrace::now, [&] {
+        PresentImage(presentInterval, capped ? m_capPlan.minDurationS : 0.0);
+      }, [&](uint64_t enter, uint64_t end) {
+        if (auto* trace = m_wctx->presenter->trace())
+          trace->returned(m_wctx->frameId, enter, end);
+        if (!m_traceStart)
+          m_traceStart = m_traceLast = enter;
+        if (end - m_traceLast >= 1000000000ull) {
+          m_traceLast = end;
+          LogScreen(double(end - m_traceStart) / 1e9);
+        }
+      });
       if (capped)
         m_capUntilNs = m_capCadence.next(clockNs(), m_capPlan.intervalNs, m_device->appProfile().lowSpin);
       else
@@ -883,6 +902,8 @@ namespace dxvk {
     uint64_t pending = 0u, lostNew = 0u;
     for (uint32_t round = 0u; round < 8u; round++) {
       const uint32_t n = presenter->drainPresented(recs, 256u, &pending, &lostNew);
+      if (auto* trace = presenter->trace())
+        m_screenWindow.traceBatch(*trace, recs, n, lostNew);
       m_screenWindow.addLost(lostNew);
       for (uint32_t i = 0u; i < n; i++)
         m_screenWindow.add({ recs[i].seq, recs[i].submitS, recs[i].presentedS });
@@ -893,6 +914,8 @@ namespace dxvk {
     LogScreenInfo(presenter, false);
     // an unknown display mode: judged against 60 Hz, printed as "?" (take)
     const double hz = screen::hzKnown(m_displayRefreshRate) ? m_displayRefreshRate : 60.0;
+    if (auto* trace = presenter->trace())
+      Logger::warn(m_screenWindow.takeTrace(t, pending, trace->takeOverflow()));
     Logger::warn(m_screenWindow.take(t, m_displayRefreshRate,
       screen::requestedMs(m_screenInterval, m_screenCapMs, 1e3 / hz), pending));
   }
@@ -949,7 +972,7 @@ namespace dxvk {
     // D9MT_PROFILE (SCREEN line): back on a presenter after another window's (A -> B -> A): its
     // stream gets a break marker before the next present, so no interval spans the switch
     bool screenBreak = false;
-    if (unlikely(hitch::g_enabled) && m_wctx->presenter != nullptr) {
+    if (unlikely(m_screenEnabled) && m_wctx->presenter != nullptr) {
       const uint64_t id = m_wctx->presenter->screenStreamId();
       screenBreak = m_screenPresentId != 0u && id != m_screenPresentId;
       m_screenPresentId = id;
@@ -976,6 +999,9 @@ namespace dxvk {
       cMinDuration  = MinDuration,
       cScreenBreak  = screenBreak
     ] (MtlContext* ctx) {
+      auto* trace = cPresenter->trace();
+      if (unlikely(trace != nullptr))
+        trace->dequeue(cFrameId, screen::PresentTrace::now());
       if (unlikely(cScreenBreak))
         cPresenter->markScreenBreak();
       present::resolveAfterFlush(ctx, cFolded, cResolveImage, cSrcImage);
@@ -985,8 +1011,10 @@ namespace dxvk {
       DumpBackbufferIfRequested(ctx, cDevice, cPresentImage, cParamsW, cParamsH);
 
       if (!cPresenter->isVisible()) {
-        if (unlikely(hitch::g_enabled))
-          cPresenter->markScreenBreak(); // the SCREEN line's chain breaks over skipped presents
+        if (unlikely(trace != nullptr))
+          trace->skipped(true);
+        if (unlikely(hitch::g_enabled || trace))
+          cPresenter->markScreenBreak();
         ctx->flushCommandList("present-skipped-not-visible", nullptr);
         cPresenter->signalFrameLatency(cFrameId);
         if (cSignal != nullptr)
@@ -996,7 +1024,9 @@ namespace dxvk {
 
       MtlAcquiredDrawable cDrawable = cPresenter->acquireNextImage(cFrameId);
       if (!cDrawable.valid) {
-        if (unlikely(hitch::g_enabled))
+        if (unlikely(trace != nullptr))
+          trace->skipped(false);
+        if (unlikely(hitch::g_enabled || trace))
           cPresenter->markScreenBreak();
         ctx->flushCommandList("present-skipped-no-drawable", nullptr);
         cPresenter->signalFrameLatency(cFrameId);
@@ -1043,6 +1073,7 @@ namespace dxvk {
       // the N-th vsync after the previous one (visible windows only: presents are skipped
       // above while hidden, where a held drawable would never retire).
       cDrawable.sync.minDuration = cMinDuration;
+      cDrawable.sync.trace = trace;
       ctx->synchronizeWsi(cDrawable.sync);
       cPresenter->present(cDrawable);
       Logger::debug("D3D9: frame presented");
@@ -1072,6 +1103,7 @@ namespace dxvk {
     desc.imageFormat = GetSurfaceFormat();
     desc.imageCount  = m_presentParams.BackBufferCount + 1u;
     desc.vsync       = true;
+    desc.presentTrace = m_presentTrace;
     desc.hwnd        = reinterpret_cast<intptr_t>(Window);
 
     return createMtlPresenter(m_device, desc);

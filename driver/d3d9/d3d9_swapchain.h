@@ -111,6 +111,10 @@ namespace dxvk {
     // D9MT_PROFILE: logs the SCREEN line for the second that ends now (and SCREEN-INFO first
     // and whenever it changes); `t` is PACE's t (d3d9_screen.h).
     void LogScreen(double t);
+    void LogProfileScreen(double t) {
+      if (!m_presentTrace)
+        LogScreen(t);
+    }
 
     // SCREEN-INFO (d3d9_screen.h): reads `presenter`'s screen state (never blocks) and writes
     // the line when it changed. `cadence`: Present's unprofiled call, which InfoCadence decides
@@ -202,6 +206,10 @@ namespace dxvk {
     // D9MT_PROFILE (LogScreen): the SCREEN window; the last SCREEN-INFO line, the cap's
     // minimum duration (ms, 0 = none) and the swap interval of the last Present (with or without
     // D9MT_PROFILE, LogScreenInfo), and without it the Presents that read for SCREEN-INFO
+    bool                      m_presentTrace = false;
+    bool                      m_screenEnabled = false;
+    uint64_t                  m_traceStart = 0;
+    uint64_t                  m_traceLast = 0;
     screen::Window            m_screenWindow;
     screen::InfoCadence       m_screenInfoCadence;
     std::string               m_screenInfo;
