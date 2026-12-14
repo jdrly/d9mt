@@ -188,6 +188,7 @@ namespace dxvk::backend {
       uint32_t dirtySamplers = ~0u;
       uint32_t dirtyCbvs     = ~0u;
       uint64_t abGpuAddress = 0u;
+      uint64_t abSerial = 0u;
       std::vector<uint64_t> abShadowWords;
       uint64_t abFnId = 0u;
       uint64_t tableFnId = 0u;   // the shader whose texture kinds the unbound table slots hold
@@ -551,6 +552,7 @@ namespace dxvk::backend {
     // D9MT_NO_ATTACHMENT_OPT=1 / d9mt.attachmentOpt = False and under
     // D9MT_DEFERRED (deferred passes decide their own load/store actions).
     bool         m_attOpt = false;
+    bool         m_abUsedMask = false;
     bool         m_inpassClear = false;   // the app profile's inpassClear, without D9MT_DEFERRED
     bool         m_keepPassOverVisit = false;  // keepPassOverClearVisit (or reorderShadowVisits), with m_attOpt
     bool         m_clearVisitCarry = false;

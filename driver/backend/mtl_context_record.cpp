@@ -64,6 +64,7 @@ namespace dxvk::backend {
       Logger::warn(str::format("D9MT: attachment load/store optimization off (",
         deferredPassesEnabled() ? "D9MT_DEFERRED" : "D9MT_NO_ATTACHMENT_OPT / d9mt.attachmentOpt", ")"));
 
+    m_abUsedMask = m_device->appProfile().abUsedMask;
     m_inpassClear = m_device->appProfile().inpassClear && !deferredPassesEnabled();
     m_reorderShadowVisits = m_device->appProfile().reorderShadowVisits && m_attOpt;
     m_clearVisitCarry = m_device->appProfile().clearVisitCarry && m_attOpt;
@@ -428,6 +429,11 @@ namespace dxvk::backend {
     MTL4CommandBuffer_beginCommandBuffer(m_cmdbuf.handle(), m_allocator);
     m_prefixWork = false;
     m_serialPrefixCommitted = true;
+    if (unlikely(m_abUsedMask)) {
+      for (auto& b : m_bindings)
+        b.abGpuAddress = 0u;
+      m_dirty |= DirtyResources;
+    }
   }
 
   void MtlContextImpl::submit(bool waitCompleted) {
@@ -2717,6 +2723,8 @@ namespace dxvk::backend {
     Rc<MtlShaderFunction>& slot = (stage == MtlShaderStage::Vertex ? m_vs : m_fs);
     if (slot == fn)
       return;
+    if (unlikely(m_abUsedMask))
+      m_bindings[uint32_t(stage)].abFnId = 0u;
     slot = std::move(fn);
     m_dirty |= DirtyPso;
 

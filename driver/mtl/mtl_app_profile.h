@@ -72,6 +72,7 @@ namespace dxvk {
     bool presentFoldResolve = false;
     bool promotion = false;
     bool drawVbRange = false;
+    bool abUsedMask = false;
     uint32_t limitFrameLead = 0;
   };
 

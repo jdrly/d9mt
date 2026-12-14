@@ -5,6 +5,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "mtl_ab.h"
 #include "mtl_types.h"
 #include "mtl_resource.h"
 #include "mtl_device.h"
@@ -39,6 +40,7 @@ namespace dxvk {
       uint8_t    dim = 0u;   // a texture's: 0 2D, 1 cube, 2 3D (the null texture of an unbound one)
     };
     uint8_t             abTableIndex = 21u;
+    uint32_t            abCbvMask = ab::Unknown;
     std::vector<AbWord> abWords;
     // The kind of each argument-table texture slot the shader declares: 0 2D, 1 cube, 2 3D,
     // NoTextureDim when it declares none or has no reflection (the fixed-function shaders).
