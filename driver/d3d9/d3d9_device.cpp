@@ -9096,6 +9096,9 @@ namespace dxvk {
       cSize = m_state.textures->size()
     ] (MtlContext* ctx) {
       for (uint32_t i = 0; i < cSize; i++) {
+        if (i == caps::MaxTexturesPS)
+          continue;
+
         auto [stage, slot] = D3D9ShaderResourceMapping::getTextureSlotInfo(i);
         ctx->bindTexture(stage, slot, nullptr);
       }
@@ -9121,7 +9124,8 @@ namespace dxvk {
       state[D3DSAMP_ELEMENTINDEX]  = 0;
       state[D3DSAMP_DMAPOFFSET]    = 0;
 
-      BindSampler(i);
+      if (i != caps::MaxTexturesPS)
+        BindSampler(i);
     }
 
     m_textureSlotTracking.samplerStateDirty = 0;
