@@ -71,6 +71,7 @@ namespace dxvk {
     bool lowSpin = false;
     bool presentFoldResolve = false;
     bool promotion = false;
+    bool drawVbRange = false;
     uint32_t limitFrameLead = 0;
   };
 
@@ -108,12 +109,16 @@ namespace dxvk {
       : AppProfileOverride::Unset;
   }
 
-  inline AppProfileOverride applyPromotion(AppProfile& profile, const char* value) {
+  inline AppProfileOverride applyStrictSwitch(const char* value, bool& field) {
     if (!value)
       return AppProfileOverride::Unset;
     if (!*value)
       return AppProfileOverride::Unknown;
-    return applyAppProfileSwitch(value, profile.promotion);
+    return applyAppProfileSwitch(value, field);
+  }
+
+  inline AppProfileOverride applyPromotion(AppProfile& profile, const char* value) {
+    return applyStrictSwitch(value, profile.promotion);
   }
 
   inline AppProfileOverride applyFrameLead(AppProfile& profile, const char* value) {

@@ -304,6 +304,10 @@ On a variable-refresh display, try [`D9MT_PROMOTION=1`](docs/configuration.md#pr
 with vsync at interval 1. This experiment uses the panel's shortest refresh interval
 to pace presentation. Both app profiles default to `0` (off). Watch for tearing.
 
+The experimental `D9MT_DRAW_VB_RANGE=1` combines a stream 0 vertex buffer offset
+change with the next draw in one command when no other command intervenes.
+Both app profiles default to `0` (off).
+
 ## Tests
 
 The hash suite is the correctness gate of every pull request. It runs the D3D9 test programs
