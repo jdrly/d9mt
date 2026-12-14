@@ -287,6 +287,7 @@ struct unixcall_mtldevice_new_mtl4fxspatialscaler {
 };
 
 struct unixcall_mtl4commandbuffer_spatial_scale {
+  obj_handle_t allocator;
   obj_handle_t cmdbuf;
   obj_handle_t scaler;
   obj_handle_t color;

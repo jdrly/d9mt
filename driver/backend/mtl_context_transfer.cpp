@@ -1046,6 +1046,10 @@ namespace dxvk::backend {
   }
 
   void MtlContextImpl::logFx(WMTFXStatus status) {
+    const char* reasons[] = { "", "unsupported device or selector", "invalid configuration",
+      "scaler creation failed", "output pool busy or out of memory", "encoding failed" };
+    if (uint32_t(status) >= std::size(reasons))
+      status = WMTFXInvalid;
     const uint32_t bit = 1u << status;
     if (m_fxLogged & bit)
       return;
@@ -1054,8 +1058,6 @@ namespace dxvk::backend {
       Logger::info("MetalFX spatial scaling enabled");
       return;
     }
-    const char* reasons[] = { "", "unsupported device or selector", "invalid configuration",
-      "scaler creation failed", "output pool busy or out of memory", "encoding failed" };
     Logger::warn(str::format("MetalFX: ", reasons[status], ", using linear blit"));
   }
 
@@ -1119,7 +1121,13 @@ namespace dxvk::backend {
     const fx::Key key = { se.width, se.height, de.width, de.height };
     if (m_fx.blocked && m_fx.key == key)
       return false;
-    auto slot = m_fx.acquire(key, m_device->submissions().completedSerial(),
+    auto& submissions = m_device->submissions();
+    uint64_t completed = submissions.completedSerialCached();
+    if (m_fx.key == key && m_fx.slots.front() &&
+        std::none_of(m_fx.slots.begin(), m_fx.slots.end(),
+          [completed](const auto& entry) { return entry && entry->serial <= completed; }))
+      completed = submissions.completedSerial();
+    auto slot = m_fx.acquire(key, completed,
       [this](const Rc<FxSlot>& first) { return createFxSlot(first); });
     if (!slot) {
       if (m_fx.slots.back())
@@ -1129,13 +1137,10 @@ namespace dxvk::backend {
 
     auto tail = WmtCommandBuffer::adopt(MTLDevice_newMTL4CommandBuffer(m_device->wmtDevice()));
     const auto& output = slot->output->image;
-    if (tail) {
-      if (slot->serial)
-        MTL4CommandAllocator_reset(slot->allocator.handle());
-      MTL4CommandBuffer_beginCommandBuffer(tail.handle(), slot->allocator.handle());
-    }
-    if (!tail || !MTL4CommandBuffer_encodeSpatialScale(tail.handle(), slot->scaler.handle(),
-          src->texture.tex, output->texture.tex)) {
+    if (tail && slot->serial)
+      MTL4CommandAllocator_reset(slot->allocator.handle());
+    if (!tail || !MTL4CommandBuffer_encodeSpatialScale(tail.handle(), slot->allocator.handle(),
+          slot->scaler.handle(), src->texture.tex, output->texture.tex)) {
       m_fx.blocked = true;
       logFx(WMTFXEncodeFailed);
       return false;

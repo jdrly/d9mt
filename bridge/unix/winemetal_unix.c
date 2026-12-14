@@ -3911,6 +3911,7 @@ new_fx_slot(id<MTLDevice> device, id<MTL4Compiler> compiler, struct WMTFXSlot *s
 
   Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
   if (![cls respondsToSelector:@selector(supportsDevice:)] || ![cls supportsDevice:device] ||
+      ![cls respondsToSelector:@selector(supportsMetal4FX:)] || ![cls supportsMetal4FX:device] ||
       ![cls instancesRespondToSelector:@selector(newSpatialScalerWithDevice:compiler:)])
     return WMTFXUnsupported;
 
@@ -4018,7 +4019,7 @@ _MTL4CommandBuffer_encodeSpatialScale(void *obj) {
   id<MTLTexture> output = (id<MTLTexture>)params->output;
   params->success = 0;
   @try {
-    if (!cmdbuf || !scaler || !color || !output || color == output ||
+    if (!cmdbuf || !params->allocator || !scaler || !color || !output || color == output ||
         color.framebufferOnly || output.framebufferOnly || output.storageMode != MTLStorageModePrivate ||
         color.textureType != MTLTextureType2D || output.textureType != MTLTextureType2D ||
         color.sampleCount != 1 || output.sampleCount != 1 ||
@@ -4030,12 +4031,20 @@ _MTL4CommandBuffer_encodeSpatialScale(void *obj) {
       return STATUS_SUCCESS;
     scaler.inputContentWidth = color.width;
     scaler.inputContentHeight = color.height;
-    scaler.colorTexture = color;
-    scaler.outputTexture = output;
-    if (!fx_barrier(cmdbuf))
-      return STATUS_SUCCESS;
-    [scaler encodeToCommandBuffer:cmdbuf];
-    params->success = fx_barrier(cmdbuf);
+    @try {
+      scaler.colorTexture = color;
+      scaler.outputTexture = output;
+      [cmdbuf beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)params->allocator];
+      if (fx_barrier(cmdbuf)) {
+        [scaler encodeToCommandBuffer:cmdbuf];
+        params->success = fx_barrier(cmdbuf);
+      }
+      if (!params->success)
+        [cmdbuf endCommandBuffer];
+    } @finally {
+      scaler.colorTexture = nil;
+      scaler.outputTexture = nil;
+    }
   } @catch (NSException *exception) {
     params->success = 0;
   }

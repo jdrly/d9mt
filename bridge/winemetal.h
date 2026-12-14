@@ -1862,7 +1862,7 @@ struct WMTFXSlot {
 };
 
 WINEMETAL_API enum WMTFXStatus MTLDevice_newMTL4SpatialScaler(obj_handle_t device, obj_handle_t compiler, struct WMTFXSlot *slot);
-WINEMETAL_API bool MTL4CommandBuffer_encodeSpatialScale(obj_handle_t cmdbuf, obj_handle_t scaler, obj_handle_t color, obj_handle_t output);
+WINEMETAL_API bool MTL4CommandBuffer_encodeSpatialScale(obj_handle_t cmdbuf, obj_handle_t allocator, obj_handle_t scaler, obj_handle_t color, obj_handle_t output);
 
 WINEMETAL_API bool MTLDevice_supportsFXTemporalScaler(obj_handle_t device);
 

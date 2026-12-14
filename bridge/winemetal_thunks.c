@@ -1941,9 +1941,10 @@ MTLDevice_newMTL4SpatialScaler(obj_handle_t device, obj_handle_t compiler, struc
 
 WINEMETAL_API bool
 MTL4CommandBuffer_encodeSpatialScale(
-    obj_handle_t cmdbuf, obj_handle_t scaler, obj_handle_t color, obj_handle_t output
+    obj_handle_t cmdbuf, obj_handle_t allocator, obj_handle_t scaler, obj_handle_t color, obj_handle_t output
 ) {
   struct unixcall_mtl4commandbuffer_spatial_scale params;
+  params.allocator = allocator;
   params.cmdbuf = cmdbuf;
   params.scaler = scaler;
   params.color = color;

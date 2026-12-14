@@ -967,6 +967,7 @@ namespace dxvk {
       cResolveView  = resolveView,
       cResolveImage = resolveImage,
       cFolded       = std::move(folded),
+      cFullFrame    = !m_partialCopy && swapImage && present::fullExtent(m_srcRect, swapImage->info().extent),
       cDevice       = m_device,
       cFrameId      = m_wctx->frameId,
       cParamsW      = uint32_t(m_presentParams.BackBufferWidth),
@@ -1016,7 +1017,7 @@ namespace dxvk {
             cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
             cPresentView->image,   MtlSubresourceLayers{ }, MtlOrigin{ }, extent);
         } else if (cDrawable.view != nullptr) {
-          if (sameSize || !ctx->presentUpscale(cDrawable, cPresentImage)) {
+          if (sameSize || !cFullFrame || !ctx->presentUpscale(cDrawable, cPresentImage)) {
             MtlOffset3D dstBox[2] = { { 0, 0, 0 },
               { int32_t(dst.width), int32_t(dst.height), 1 } };
             MtlOffset3D srcBox[2] = { { 0, 0, 0 },
