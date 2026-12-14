@@ -49,8 +49,18 @@ expect_refused() {
 
 echo "[fetch-deps test] source $SRC, patches: ${ALL[*]##*/}"
 use_patches "${ALL[@]}"
+mtime_of() {
+  python3 -I -c 'import os, sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"
+}
 expect_ok "fresh clone"
+mt_unpatched_before="$(mtime_of "$D/README.md")"
+mt_patched_before="$(mtime_of "$D/sm3/sm3_converter.cpp")"
 expect_ok "re-run, fully patched"
+if [ "$(mtime_of "$D/README.md")" = "$mt_unpatched_before" ] && [ "$(mtime_of "$D/sm3/sm3_converter.cpp")" = "$mt_patched_before" ]; then
+  ok "no-op re-run preserves mtimes of patched and unpatched files"
+else
+  bad "no-op re-run modified file mtimes"
+fi
 
 rm -rf "$D/.git/d9mt-patches"
 expect_ok "re-run, fully patched without a record (older script)"
@@ -66,8 +76,15 @@ expect_ok "partially patched with a record (first patch only), patch added since
 # edited patch: the recorded old version is undone, the new one applied
 sed 's/^\(+.*\)\*\/$/\1 (edited) *\//' "${ALL[1]}" > "$T/edited.patch"
 cmp -s "$T/edited.patch" "${ALL[1]}" && { echo "could not edit $SECOND"; exit 2; }
+touch -t 202601010000 "$D/README.md"
+mt_unchanged="$(mtime_of "$D/README.md")"
 use_patches "${ALL[0]}" && cp "$T/edited.patch" "$P/$SECOND"
 expect_ok "patch edited (record holds the old version)"
+if [ "$(mtime_of "$D/README.md")" = "$mt_unchanged" ]; then
+  ok "patch re-apply preserves mtime of unchanged file"
+else
+  bad "patch re-apply modified mtime of unchanged file"
+fi
 use_patches "${ALL[@]}"
 expect_ok "patch edited back"
 

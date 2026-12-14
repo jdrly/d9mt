@@ -30,6 +30,16 @@ fi
 # time, for a build that must stay within a memory budget.
 JOBS="${D9MT_JOBS:-12}"
 [[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
+if [ -n "${D3D9DEF:-}" ] && [[ "$D3D9DEF" != /* ]]; then
+  D3D9DEF="$PWD/$D3D9DEF"
+fi
+D9MT_CCACHE=()
+if [ -f "$V2/scripts/cache-env.sh" ]; then
+  # shellcheck source=scripts/cache-env.sh
+  source "$V2/scripts/cache-env.sh"
+  d9mt_setup_ccache "$V2"
+fi
+cd "$V2"
 OBJ="$BUILD/obj"
 mkdir -p "$OBJ"
 # Every embedded metallib comes in two builds: one for the SDK's newest Metal language (MSL
@@ -366,7 +376,7 @@ echo "=== [driver] CORE compile (${#CORE[@]} TUs) ==="
 OBJS=(); PIDS=(); RC=0
 compile_one() {
   local src="$1" obj="$2"; shift 2
-  "$MINGW" "${FLAGS[@]}" "$@" -MMD -MP -MF "$obj.d" -c "$src" -o "$obj"
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$MINGW" "${FLAGS[@]}" "$@" -MMD -MP -MF "$obj.d" -c "$src" -o "$obj"
 }
 # wait_batch <pid>...: wait for every compile of a batch; nonzero when any of them failed. A
 # single `wait <pid>...` returns only the last pid's status.
@@ -432,7 +442,7 @@ done
 SHA1C_OBJ="$OBJ/util_sha1_sha1.c.o"
 if stale "$SHA1C_OBJ" "$DRV/util/sha1/sha1.c"; then
   echo "[cc] util/sha1/sha1.c"
-  "${MINGW/g++/gcc}" -std=c11 -O2 -g -ffile-prefix-map="$V2"=. -MMD -MP -MF "$SHA1C_OBJ.d" \
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "${MINGW/g++/gcc}" -std=c11 -O2 -g -ffile-prefix-map="$V2"=. -MMD -MP -MF "$SHA1C_OBJ.d" \
     -c "$DRV/util/sha1/sha1.c" -o "$SHA1C_OBJ"
 fi
 OBJS+=("$SHA1C_OBJ")
@@ -496,7 +506,7 @@ while IFS= read -r f; do
   o="$DXBCSM3_OBJ/$(echo "${f#$DXBC/}" | tr '/' '_').o"
   SM3_OBJS+=("$o")
   if stale "$o" "$f"; then
-    "$MINGW" "${FLAGS[@]}" -MMD -MP -MF "$o.d" -c "$f" -o "$o" & SM3_PIDS+=($!)
+    ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$MINGW" "${FLAGS[@]}" -MMD -MP -MF "$o.d" -c "$f" -o "$o" & SM3_PIDS+=($!)
     if [ "${#SM3_PIDS[@]}" -ge "$JOBS" ]; then wait_batch "${SM3_PIDS[@]}" || SM3_RC=1; SM3_PIDS=(); fi
   fi
 done < <(find -L "$DXBC/sm3" "$DXBC/ir" "$DXBC/util" -name '*.cpp' | sort)

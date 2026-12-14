@@ -24,7 +24,20 @@ mkdir -p "$OBJ"
 # No Wine engine is needed at build time: the unix side resolves ntdll/winemac
 # symbols at load time (-undefined dynamic_lookup below).
 
-LLVM="$V2/toolchains/llvm-x86_64"
+if [ -n "${D9MT_LLVM:-}" ] && [[ "$D9MT_LLVM" != /* ]]; then
+  D9MT_LLVM="$PWD/$D9MT_LLVM"
+fi
+D9MT_CCACHE=()
+if [ -f "$V2/scripts/cache-env.sh" ]; then
+  # shellcheck source=scripts/cache-env.sh
+  source "$V2/scripts/cache-env.sh"
+  d9mt_setup_ccache "$V2"
+  LLVM="$(d9mt_find_llvm "$V2")"
+else
+  LLVM="${D9MT_LLVM:-$V2/toolchains/llvm-x86_64}"
+fi
+export D9MT_LLVM="$LLVM"
+cd "$V2"
 [ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh first" >&2; exit 1; }
 
 # The airlib compile-core objects (AirBuilder + metallib writer + ir core).
@@ -32,15 +45,10 @@ LLVM="$V2/toolchains/llvm-x86_64"
 # link a stale air_builder.o into winemetal.so.
 bash "$V2/scripts/build-d9mtair.sh"
 
-CORE_OBJS=("$OBJ"/../../airlib/obj/third_party_dxbc-spirv_ir_*.o \
-           "$OBJ"/../../airlib/obj/third_party_dxbc-spirv_util_*.o \
-           "$OBJ"/../../airlib/obj/air_air_builder.cpp.o \
-           "$OBJ"/../../airlib/obj/air_air_metallib.cpp.o)
-
-CXXFLAGS_UNIX=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden -ffile-prefix-map="$V2"=.
+CXXFLAGS_UNIX=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
                -I"$DX" -I"$V2" -I"$LLVM/include" -I"$BR" -I"$V2/airlib"
                -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
-CFLAGS_UNIX=(-ObjC -O2 -arch x86_64 -ffile-prefix-map="$V2"=. -I"$BR" -I"$BR/unix" -I"$V2/airlib")
+CFLAGS_UNIX=(-ObjC -O2 -arch x86_64 "-ffile-prefix-map=$V2=." -I"$BR" -I"$BR/unix" -I"$V2/airlib")
 # byte_order <glob>: its matches, one per line, sorted by byte value. A glob sorts by the caller's
 # locale, and the order of the lists below is part of the AIR codegen id and of winemetal.so's
 # link line: macOS 27's en_US.UTF-8 puts ir_ir_builder before ir_ir.cpp and BitstreamReader
@@ -51,7 +59,7 @@ mapfile -t LLVM_LIBS < <(byte_order "$LLVM/lib/libLLVM*.a")
 echo "[bridge] airlib compile core for the bridge (table symbols renamed:"
 echo "         airlib/unix.cpp also defines __wine_unix_call_funcs; the bridge"
 echo "         has its own tables, so airlib's are renamed out of the way)"
-clang++ "${CXXFLAGS_UNIX[@]}" \
+${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS_UNIX[@]}" \
   -D__wine_unix_call_funcs=d9mtair_private_call_funcs \
   -D__wine_unix_call_wow64_funcs=d9mtair_private_wow64_funcs \
   -c "$V2/airlib/unix.cpp" -o "$OBJ/airlib_unix_renamed.o"
@@ -62,7 +70,7 @@ for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/dxso_stubs.c
   obj="$OBJ/$(basename "$src").o"
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
     echo "[cc] ${src#$BR/}"
-    clang "${CFLAGS_UNIX[@]}" -c "$src" -o "$obj"
+    ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$src" -o "$obj"
   fi
 done
 
@@ -91,7 +99,7 @@ CODEGEN_OBJS=("$OBJ/airlib_unix_renamed.o" "$OBJ/air_cache.c.o" "$OBJ/cache.c.o"
               "$AIRLIB_OUT/obj/air_air_builder.cpp.o" "$AIRLIB_OUT/obj/air_air_metallib.cpp.o" \
               "${LLVM_LIBS[@]}")
 AIR_ID=$(python3 -I "$V2/scripts/air-codegen-id.py" --c "$OBJ/air_codegen_id.c" "${CODEGEN_OBJS[@]}")
-clang "${CFLAGS_UNIX[@]}" -c "$OBJ/air_codegen_id.c" -o "$OBJ/air_codegen_id.c.o"
+${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$OBJ/air_codegen_id.c" -o "$OBJ/air_codegen_id.c.o"
 
 clang++ -arch x86_64 -dynamiclib \
   -o "$OUT/winemetal.so" \
@@ -137,14 +145,25 @@ EOF
 
 echo "[bridge] PE winemetal dlls"
 PE_SRC=("$BR/main.c" "$BR/winecrt0_compat.c" "$BR/winemetal_thunks.c" "$BR/airconv_thunks.c" "$BR/d9mtair_thunks.c")
-mkdir -p "$OUT/i386" "$OUT/x86_64"
+mkdir -p "$OUT/i386" "$OUT/x86_64" "$OBJ/pe32" "$OBJ/pe64"
 # Fixed image bases: ld's automatic one hashes the -o path (see IMAGE_BASE in build-driver.sh).
-i686-w64-mingw32-gcc -shared -O2 -s -ffile-prefix-map="$V2"=. -o "$OUT/i386/winemetal.dll" \
-  "${PE_SRC[@]}" -I"$BR" -I"$V2/airlib" \
-  "$OUT/libntdll-cx32.a" -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x6d000000
-x86_64-w64-mingw32-gcc -shared -O2 -s -ffile-prefix-map="$V2"=. -o "$OUT/x86_64/winemetal.dll" \
-  "${PE_SRC[@]}" -I"$BR" -I"$V2/airlib" \
-  "$OUT/libntdll-cx64.a" -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x390000000
+PE32_OBJS=()
+PE64_OBJS=()
+for src in "${PE_SRC[@]}"; do
+  name="$(basename "$src").o"
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} i686-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I"$BR" -I"$V2/airlib" \
+    -c "$src" -o "$OBJ/pe32/$name"
+  PE32_OBJS+=("$OBJ/pe32/$name")
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} x86_64-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I"$BR" -I"$V2/airlib" \
+    -c "$src" -o "$OBJ/pe64/$name"
+  PE64_OBJS+=("$OBJ/pe64/$name")
+done
+i686-w64-mingw32-gcc -shared -O2 -s -o "$OUT/i386/winemetal.dll" \
+  "${PE32_OBJS[@]}" "$OUT/libntdll-cx32.a" \
+  -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x6d000000
+x86_64-w64-mingw32-gcc -shared -O2 -s -o "$OUT/x86_64/winemetal.dll" \
+  "${PE64_OBJS[@]}" "$OUT/libntdll-cx64.a" \
+  -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x390000000
 cp "$OUT/i386/winemetal.dll" "$OUT/winemetal32.dll"
 cp "$OUT/x86_64/winemetal.dll" "$OUT/winemetal64.dll"
 
@@ -170,9 +189,10 @@ if [ "$SMOKE" != 0 ] && [ ! -f "$V2/build/air-compiler/vs.metallib" ]; then
 fi
 if [ "$SMOKE" != 0 ]; then
   echo "[bridge] smoke test (x86_64 host)"
+  mapfile -t SMOKE_DXBC < <(byte_order "$AIRLIB_OUT/obj/third_party_dxbc-spirv_*.o")
   clang++ "${CXXFLAGS_UNIX[@]}" \
     "$BR/tests/bridge_smoke.cpp" \
-    $(ls $AIRLIB_OUT/obj/third_party_dxbc-spirv_*.o) \
+    "${SMOKE_DXBC[@]}" \
     "$AIRLIB_OUT/obj/air_air_builder.cpp.o" "$AIRLIB_OUT/obj/air_air_metallib.cpp.o" \
     "${LLVM_LIBS[@]}" -lm -lpthread \
     -o "$OUT/bridge_smoke"

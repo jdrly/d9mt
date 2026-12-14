@@ -126,6 +126,18 @@ app profile, and is judged on SWTOR captures under ADR-0007. A fix that every ga
 - Findings stay in the pull request; never commit a review ledger. Decisions that should outlive
   the review go into the PR description.
 
+## Verification discipline
+
+- Use `scripts/verify.sh --scope auto` (or explicit `--scope docs|scripts|driver|bridge|air|full`)
+  while iterating so checks match the areas your diff touches instead of rebuilding unrelated
+  targets. Pure docs changes run only the fast doc hygiene check.
+- Builds and native tests share the host cache at `D9MT_CACHE_DIR` (automatic `ccache` unless
+  `D9MT_NO_CCACHE=1` or `CCACHE_DISABLE` is set, plus the bare `dxbc-spirv` mirror in
+  `scripts/fetch-deps.sh`; see [docs/building.md](docs/building.md)).
+- Keep review follow-ups lean: fix real review findings directly without adding bloated or
+  unjustified regression tests, and don't re-run multi-round benchmarks on trivial non-perf
+  follow-up deltas (wording, comments, docs, or unrelated cleanup).
+
 ## Definition of Done
 
 A change is done only when all of these hold:

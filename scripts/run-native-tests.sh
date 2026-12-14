@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # run-native-tests.sh — the native unit tests (test/native/*_test.cpp) that build and run with the
-# host's clang++: no Wine, no GPU, no game. Every other test there gets a named skip with the
-# script or environment that runs it; a test in neither list fails, so the inventory can't drift.
+# host C++ compiler (clang++ on macOS; clang++ or g++ on Linux): no Wine, no GPU, no game. Every
+# other test there gets a named skip with the script or environment that runs it; a test in neither
+# list fails, so the inventory can't drift.
 #
 #   scripts/run-native-tests.sh
 #
@@ -10,20 +11,220 @@
 # stay the canonical runners of their tests.
 # Writes only under build/native-tests/. Exit status 1 if any test fails or doesn't build.
 set -uo pipefail
+shopt -s nullglob
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$V2/build/native-tests"
 mkdir -p "$OUT"
-cd "$V2"
+cd "$V2" || exit 1
+
+HOST_OS="$(uname -s)"
+if [ -n "${CXX:-}" ]; then
+  HOST_CXX="$CXX"
+elif command -v clang++ >/dev/null 2>&1; then
+  HOST_CXX="clang++"
+elif command -v g++ >/dev/null 2>&1; then
+  HOST_CXX="g++"
+else
+  echo "FATAL: need clang++ or g++" >&2
+  exit 1
+fi
+HOST_IS_CLANG=0
+if "$HOST_CXX" --version 2>/dev/null | grep -qi clang; then
+  HOST_IS_CLANG=1
+fi
+
+DEFAULT_JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+JOBS="${D9MT_JOBS:-$DEFAULT_JOBS}"
+[[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
+
+D9MT_CCACHE=()
+CCACHE_BEFORE=""
+if [ -f "$V2/scripts/cache-env.sh" ]; then
+  # shellcheck source=scripts/cache-env.sh
+  source "$V2/scripts/cache-env.sh"
+  d9mt_setup_ccache "$V2"
+  CCACHE_BEFORE="$(d9mt_ccache_stats)"
+fi
+
 fails=0
 listed=" "
-host() { # <name> <clang++ args...>
-  local n=$1; shift
-  listed+="$n "
-  if ! clang++ -std=c++17 "$@" -o "$OUT/$n" 2> "$OUT/$n.build.log"; then
-    echo "$n: FAIL (build, $OUT/$n.build.log)"; fails=$((fails + 1)); return
-  fi
-  if "$OUT/$n" > "$OUT/$n.log" 2>&1; then echo "$n: ok"; else echo "$n: FAIL ($OUT/$n.log)"; fails=$((fails + 1)); fi
+TEST_ORDER=()
+RUNNING=0
+
+wait_slot() {
+  while [ "$RUNNING" -ge "$JOBS" ]; do
+    wait -n || true
+    RUNNING=$((RUNNING - 1))
+  done
 }
+
+# Build dxbc-spirv host IR/passes/util once into a shared static library so
+# conditions_*_test do not recompile every dxbc-spirv TU twice.
+DXBC_LIB="$OUT/libdxbc_ir_host.a"
+DXBC_LIB_OK=0
+build_dxbc_lib() {
+  local objdir="$OUT/dxbc-obj"
+  rm -rf "$objdir" "$DXBC_LIB" "$OUT/libdxbc_ir_host.build.log"
+  mkdir -p "$objdir"
+  local srcs=()
+  mapfile -t srcs < <(printf '%s\n' \
+    third_party/dxbc-spirv/ir/*.cpp \
+    third_party/dxbc-spirv/ir/passes/*.cpp \
+    third_party/dxbc-spirv/util/*.cpp | LC_ALL=C sort)
+  if [ "${#srcs[@]}" -eq 0 ] || [ ! -f "${srcs[0]}" ]; then
+    echo "missing third_party/dxbc-spirv sources (run scripts/fetch-deps.sh)" > "$OUT/libdxbc_ir_host.build.log"
+    return 1
+  fi
+  local objs=()
+  local src flat obj
+  for src in "${srcs[@]}"; do
+    flat="${src//\//_}"
+    obj="$objdir/${flat}.o"
+    objs+=("$obj")
+    wait_slot
+    (
+      if ! ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$HOST_CXX" -std=c++17 -O1 "-ffile-prefix-map=$V2=." \
+           -I third_party/dxbc-spirv -c "$src" -o "$obj" 2> "$obj.log"; then
+        printf '1\n' > "$obj.fail"
+      fi
+    ) &
+    RUNNING=$((RUNNING + 1))
+  done
+  wait || true
+  RUNNING=0
+  local failed=0
+  for obj in "${objs[@]}"; do
+    if [ -f "$obj.fail" ] || [ ! -f "$obj" ]; then
+      failed=1
+      [ -f "$obj.log" ] && cat "$obj.log" >> "$OUT/libdxbc_ir_host.build.log"
+    fi
+  done
+  if [ "$failed" -ne 0 ]; then
+    rm -rf "$objdir"
+    return 1
+  fi
+  if ! ar rcs "$DXBC_LIB" "${objs[@]}" 2>> "$OUT/libdxbc_ir_host.build.log"; then
+    rm -rf "$objdir"
+    return 1
+  fi
+  rm -rf "$objdir"
+  return 0
+}
+
+if build_dxbc_lib; then
+  DXBC_LIB_OK=1
+fi
+
+is_timing_test() {
+  case "$1" in
+    diag_burn_test|diag_burn_test_x64|prof_clock_test|prof_clock_test_x64|frame_cap_test) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+run_host_job() {
+  local n="$1" needs_dxbc="$2"; shift 2
+  local cflags=() lflags=() srcs=() libs=()
+  local has_debug=0 arg
+  while [ "$#" -gt 0 ]; do
+    arg="$1"; shift
+    case "$arg" in
+      -I|-isystem)
+        cflags+=("$arg" "$1"); shift ;;
+      -arch)
+        cflags+=("$arg" "$1"); lflags+=("$arg" "$1"); shift ;;
+      -g)
+        has_debug=1; cflags+=("$arg"); lflags+=("$arg") ;;
+      -fsanitize=*|-fno-sanitize-*|-O*|-pthread)
+        cflags+=("$arg"); lflags+=("$arg") ;;
+      *.a|-l*|-L*|-Wl,*)
+        libs+=("$arg") ;;
+      -D*|-W*|-f*|-m*)
+        cflags+=("$arg") ;;
+      *.cpp|*.cc|*.c)
+        srcs+=("$arg") ;;
+      *)
+        cflags+=("$arg"); lflags+=("$arg") ;;
+    esac
+  done
+  if [ "$HOST_OS" != Darwin ]; then
+    cflags+=(-pthread)
+    lflags+=(-pthread)
+  fi
+
+  local objdir="$OUT/obj/$n"
+  rm -rf "${objdir:?}" "${OUT:?}/$n" "${OUT:?}/$n.build.log" "${OUT:?}/$n.log" "${OUT:?}/$n.result" "${OUT:?}/$n.rc"
+  mkdir -p "$objdir"
+  : > "$OUT/$n.build.log"
+
+  if [ "$needs_dxbc" = 1 ] && [ "$DXBC_LIB_OK" != 1 ]; then
+    cp "$OUT/libdxbc_ir_host.build.log" "$OUT/$n.build.log" 2>/dev/null || true
+    printf '%s: FAIL (build, %s)\n' "$n" "$OUT/$n.build.log" > "$OUT/$n.result"
+    printf '1\n' > "$OUT/$n.rc"
+    rm -rf "$objdir"
+    return
+  fi
+
+  local objs=() idx=0 src obj
+  for src in "${srcs[@]}"; do
+    obj="$objdir/${idx}_$(basename "$src").o"
+    idx=$((idx + 1))
+    if ! ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} "$HOST_CXX" -std=c++17 "-ffile-prefix-map=$V2=." \
+         "${cflags[@]}" -c "$src" -o "$obj" 2>> "$OUT/$n.build.log"; then
+      printf '%s: FAIL (build, %s)\n' "$n" "$OUT/$n.build.log" > "$OUT/$n.result"
+      printf '1\n' > "$OUT/$n.rc"
+      rm -rf "$objdir"
+      return
+    fi
+    objs+=("$obj")
+  done
+
+  if ! "$HOST_CXX" -std=c++17 "${lflags[@]}" "${objs[@]}" "${libs[@]}" -o "$OUT/$n" 2>> "$OUT/$n.build.log"; then
+    printf '%s: FAIL (build, %s)\n' "$n" "$OUT/$n.build.log" > "$OUT/$n.result"
+    printf '1\n' > "$OUT/$n.rc"
+    rm -rf "$objdir"
+    return
+  fi
+
+  if [ "$HOST_OS" = Darwin ] && [ "$has_debug" = 1 ] && command -v dsymutil >/dev/null 2>&1; then
+    dsymutil "$OUT/$n" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$objdir"
+
+  if is_timing_test "$n"; then
+    printf 'READY\n' > "$OUT/$n.rc"
+    return
+  fi
+
+  if "$OUT/$n" > "$OUT/$n.log" 2>&1; then
+    printf '%s: ok\n' "$n" > "$OUT/$n.result"
+    printf '0\n' > "$OUT/$n.rc"
+  else
+    printf '%s: FAIL (%s)\n' "$n" "$OUT/$n.log" > "$OUT/$n.result"
+    printf '1\n' > "$OUT/$n.rc"
+  fi
+}
+
+host() { # <name> <compiler args...>
+  local n="$1"; shift
+  listed+="$n "
+  local needs_dxbc=0 has_arch=0 a
+  for a in "$@"; do
+    [ "$a" = "$DXBC_LIB" ] && needs_dxbc=1
+    [ "$a" = -arch ] && has_arch=1
+  done
+  if [ "$has_arch" = 1 ] && [ "$HOST_OS" != Darwin ]; then
+    TEST_ORDER+=("$n")
+    printf '%s: skipped, run by macOS (-arch x86_64)\n' "$n" > "$OUT/$n.result"
+    printf '0\n' > "$OUT/$n.rc"
+    return
+  fi
+  TEST_ORDER+=("$n")
+  wait_slot
+  run_host_job "$n" "$needs_dxbc" "$@" &
+  RUNNING=$((RUNNING + 1))
+}
+
 skip() { # <name> <owner>
   listed+="$1 "
   echo "$1: skipped, run by $2"
@@ -34,10 +235,8 @@ host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp
 host block_fill_test -I driver test/native/block_fill_test.cpp
 host buffer_tracking_test -I driver/d3d9 -I driver/mtl test/native/buffer_tracking_test.cpp
 host canary_gate_test -I driver/backend test/native/canary_gate_test.cpp
-host conditions_duplicate_operand_test -O1 -I third_party/dxbc-spirv test/native/conditions_duplicate_operand_test.cpp \
-  third_party/dxbc-spirv/ir/*.cpp third_party/dxbc-spirv/ir/passes/*.cpp third_party/dxbc-spirv/util/*.cpp
-host conditions_signed_zero_test -O1 -I third_party/dxbc-spirv test/native/conditions_signed_zero_test.cpp \
-  third_party/dxbc-spirv/ir/*.cpp third_party/dxbc-spirv/ir/passes/*.cpp third_party/dxbc-spirv/util/*.cpp
+host conditions_duplicate_operand_test -O1 -I third_party/dxbc-spirv test/native/conditions_duplicate_operand_test.cpp "$DXBC_LIB"
+host conditions_signed_zero_test -O1 -I third_party/dxbc-spirv test/native/conditions_signed_zero_test.cpp "$DXBC_LIB"
 host diag_burn_test -I driver/d3d9 test/native/diag_burn_test.cpp
 host diag_burn_test_x64 -arch x86_64 -I driver/d3d9 test/native/diag_burn_test.cpp
 host draw_bounds_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/backend test/native/draw_bounds_test.cpp
@@ -53,7 +252,14 @@ host pfv_images_test -I driver/mtl test/native/pfv_images_test.cpp
 host pso_gen_test -I driver/backend test/native/pso_gen_test.cpp
 host prof_clock_test -I driver/backend test/native/prof_clock_test.cpp
 host prof_clock_test_x64 -arch x86_64 -I driver/backend test/native/prof_clock_test.cpp
-host present_ring_test -I bridge/unix -I driver/d3d9 test/native/present_ring_test.cpp
+if [ "$HOST_IS_CLANG" = 1 ]; then
+  host present_ring_test -I bridge/unix -I driver/d3d9 test/native/present_ring_test.cpp
+else
+  TEST_ORDER+=(present_ring_test)
+  listed+="present_ring_test "
+  printf 'present_ring_test: skipped, run by clang++ (C11 _Atomic in C++17)\n' > "$OUT/present_ring_test.result"
+  printf '0\n' > "$OUT/present_ring_test.rc"
+fi
 host screen_test -I driver/d3d9 test/native/screen_test.cpp
 host pso_buffer_layouts_test -I driver/backend test/native/pso_buffer_layouts_test.cpp
 host rt_sample_test -I driver/util test/native/rt_sample_test.cpp
@@ -61,6 +267,29 @@ host stats_test -I driver/d3d9 test/native/stats_test.cpp
 host upload_ring_test -I test/native/stubs -I driver/backend test/native/upload_ring_test.cpp driver/backend/mtl_ring.cpp
 host texture_kind_test -I driver/backend test/native/texture_kind_test.cpp
 host xfer_stats_test -g -O1 -fsanitize=thread -I driver/d3d9 test/native/xfer_stats_test.cpp
+
+wait || true
+RUNNING=0
+for n in "${TEST_ORDER[@]}"; do
+  rc="$(cat "$OUT/$n.rc" 2>/dev/null || echo 1)"
+  if [ "$rc" = READY ]; then
+    if "$OUT/$n" > "$OUT/$n.log" 2>&1; then
+      printf '%s: ok\n' "$n" > "$OUT/$n.result"
+      rc=0
+    else
+      printf '%s: FAIL (%s)\n' "$n" "$OUT/$n.log" > "$OUT/$n.result"
+      rc=1
+    fi
+    printf '%s\n' "$rc" > "$OUT/$n.rc"
+  fi
+  if [ -f "$OUT/$n.result" ]; then
+    cat "$OUT/$n.result"
+    [ "$rc" = 0 ] || fails=$((fails + 1))
+  else
+    echo "$n: FAIL (missing result)"
+    fails=$((fails + 1))
+  fi
+done
 
 skip fatal_log_test "scripts/test-fatal-log.sh (a mingw exe under Wine)"
 skip rt_sample_wine_test "scripts/test-rt-sample.sh (a mingw exe under Wine, Apple Silicon)"
@@ -89,4 +318,9 @@ for f in test/native/*_test.cpp; do
     *) echo "$n: FAIL (not in this script's inventory)"; fails=$((fails + 1)) ;;
   esac
 done
+
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  d9mt_ccache_summary "$CCACHE_BEFORE"
+fi
+
 [ "$fails" -eq 0 ]
