@@ -6044,7 +6044,7 @@ namespace dxvk {
       Logger::warn(m_paceWindow.take(nowNs, cpuNs) + hitch::stampSuffix(wallClockStamp()));
       // SCREEN: when this second's frames reached the screen (d3d9_screen.h)
       if (m_mostRecentlyUsedSwapchain != nullptr)
-        m_mostRecentlyUsedSwapchain->LogScreen(paceT);
+        m_mostRecentlyUsedSwapchain->LogProfileScreen(paceT);
     }
 
     if (m_statsWindow.addFrame(nowNs)) {

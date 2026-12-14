@@ -65,10 +65,12 @@ namespace dxvk::backend {
       applyProps("create");
 
       // D9MT_PROFILE: this presenter's presented-time stream (SCREEN line)
-      if (prof::g_profEnabled) {
+      if (prof::g_profEnabled || desc.presentTrace) {
         static std::atomic<uint64_t> s_nextStreamId = { 0u };
         m_screenStream   = MetalPresentStream_create();
         m_screenStreamId = m_screenStream ? ++s_nextStreamId : 0u;
+        if (desc.presentTrace && m_screenStream)
+          m_trace = std::make_unique<screen::PresentTrace>();
       }
 
       attachLayerResidency();
@@ -515,6 +517,8 @@ namespace dxvk::backend {
       }
 
       auto t1 = Clock::now();
+      if (unlikely(m_trace != nullptr))
+        m_trace->acquired(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
 
       if (drawable) {
         if (unlikely(m_stalled)) {

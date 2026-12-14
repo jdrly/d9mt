@@ -74,6 +74,8 @@
 // dependency-free so the statistics, the format and the cadence can be unit-tested natively
 // (test/native/screen_test.cpp).
 
+#include "../mtl/mtl_present_trace.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -82,6 +84,17 @@
 #include <vector>
 
 namespace dxvk::screen {
+
+  template<typename Clock, typename Present, typename RecordTimes>
+  inline void timePresent(bool enabled, Clock clock, Present present, RecordTimes record) {
+    if (!enabled) {
+      present();
+      return;
+    }
+    const auto enter = clock();
+    present();
+    record(enter, clock());
+  }
 
   struct Record {
     uint64_t seq        = 0u;
@@ -246,6 +259,74 @@ namespace dxvk::screen {
       m_lost += n;
     }
 
+    template<typename RecordType>
+    void traceBatch(PresentTrace& trace, const RecordType* records, uint32_t n, uint64_t lost) {
+      uint32_t i = 0;
+      trace.retire(n + lost, [&](const PresentTrace::Task& task, const PresentTrace::App* app) {
+        if (app) {
+          m_app.push_back(double(app->returned - app->enter) / 1e6);
+          if (task.dequeue >= app->enter)
+            m_dequeue.push_back(double(task.dequeue - app->enter) / 1e6);
+        } else {
+          ++m_appLost;
+        }
+        if (!task.hidden)
+          m_wait.push_back(double(task.waitNs) / 1e6);
+        if (!task.seq) {
+          task.hidden ? ++m_hidden : ++m_noDrawable;
+          return;
+        }
+        m_submit.push_back(double(task.submit - task.dequeue) / 1e6);
+        m_outstanding.push_back(double(task.outstanding));
+        while (i < n && records[i].seq < task.seq)
+          ++i;
+        if (!app || i == n || records[i].seq != task.seq || records[i].presentedS < 0.0)
+          return;
+        ++m_matched;
+        const auto& r = records[i];
+        if (task.submit >= app->enter && r.submitS > 0.0 && r.presentedS >= r.submitS)
+          m_total.push_back(double(task.submit - app->enter) / 1e6 + (r.presentedS - r.submitS) * 1e3);
+      });
+    }
+
+    std::string takeTrace(double tSec, uint64_t pending, uint32_t overflow) {
+      char buf[256];
+      std::snprintf(buf, sizeof(buf),
+        "PRESENT-TRACE t=%.0f matched=%u shown=%u dropped=%u pend=%llu lost=%llu"
+        " hidden=%u noDrawable=%u overflow=%u appLost=%u",
+        tSec, m_matched, m_shown, m_dropped, (unsigned long long)pending,
+        (unsigned long long)m_lost, m_hidden, m_noDrawable, overflow, m_appLost);
+      std::string line = buf;
+      auto report = [&](const char* key, std::vector<double>& values, bool counts = false) {
+        line += key;
+        if (values.empty()) {
+          line += "n/a";
+          return;
+        }
+        std::sort(values.begin(), values.end());
+        const size_t n = values.size();
+        std::snprintf(buf, sizeof(buf), counts ? "%.0f/%.0f/%.0f" : "%.2f/%.2f/%.2f",
+          values[(n - 1) / 2], values[(9 * n - 1) / 10], values.back());
+        line += buf;
+      };
+      report(" app=", m_app);
+      report(" dequeue=", m_dequeue);
+      report(" acquire=", m_wait);
+      report(" submit=", m_submit);
+      report(" outstanding=", m_outstanding, true);
+      report(" display=", m_latMs);
+      report(" total=", m_total);
+      report(" onscreen=", m_iv);
+      m_app.clear();
+      m_dequeue.clear();
+      m_wait.clear();
+      m_submit.clear();
+      m_outstanding.clear();
+      m_total.clear();
+      m_matched = m_hidden = m_noDrawable = m_appLost = 0;
+      return line;
+    }
+
     // The line for the window that ends now; starts the next one. `pending`: the stream's
     // presents not yet retired, `hz`: the display refresh rate (not hzKnown: judged against 60,
     // printed as "?"), `reqMs`: the requested cadence (requestedMs; <= 0: 1 refresh).
@@ -318,6 +399,8 @@ namespace dxvk::screen {
       return v[std::min(i, v.size() - 1u)];
     }
 
+    std::vector<double> m_app, m_dequeue, m_wait, m_submit, m_outstanding, m_total;
+    uint32_t            m_matched = 0, m_hidden = 0, m_noDrawable = 0, m_appLost = 0;
     std::vector<double> m_iv;
     std::vector<double> m_latMs;
     uint32_t            m_shown      = 0u;

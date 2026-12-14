@@ -465,6 +465,8 @@ namespace dxvk {
   constexpr MtlTextureUsage MtlTextureUsageRenderTarget = 1u << 2;
   constexpr MtlTextureUsage MtlTextureUsagePixelView    = 1u << 3;
 
+  namespace screen { class PresentTrace; }
+
   struct MtlPresenterSync {
     MtlObjectHandle acquire = MtlNullHandle;
     MtlObjectHandle release = MtlNullHandle;
@@ -476,6 +478,7 @@ namespace dxvk {
     // D9MT_PROFILE: put a break marker into the stream before this present (the first present
     // after a window switch or after skipped presents: no on-screen interval across the gap)
     bool            screenBreak  = false;
+    screen::PresentTrace* trace = nullptr;
   };
 
   struct MtlSubmitStatus {
