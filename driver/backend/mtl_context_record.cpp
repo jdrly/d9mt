@@ -699,6 +699,7 @@ namespace dxvk::backend {
     prof::onFrameEnd();
     if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::Frames]++;
+      m_rs[rstats::NewPairs] = m_argTables.size();
       m_device->renderStats().publish(m_rs);
     }
     compile_stats::onFrameEnd(compile_stats::g_enabled ? m_device->pendingCompiles() : 0u);
@@ -2968,6 +2969,7 @@ namespace dxvk::backend {
     if (!prepareDraw())
       return;
     prof::Scope profScope(prof::EncodeDraw);
+    rstats::countDrawArgs(prof::g_profEnabled, m_rs, count);
     if (unlikely(m_drawLimitsDirty))
       updateDrawLimits();
     const drawbounds::Limits limits = m_drawLimits;
@@ -3020,6 +3022,7 @@ namespace dxvk::backend {
     if (m_indexBuffer.storage() == nullptr)
       return;
     prof::Scope profScope(prof::EncodeDraw);
+    rstats::countDrawArgs(prof::g_profEnabled, m_rs, count);
     if (m_indexBuffer.buffer() != nullptr
      && m_indexBuffer.buffer()->trackingSerial() != m_currentSerial)
       m_indexBuffer.buffer()->setTrackingSerial(m_currentSerial);

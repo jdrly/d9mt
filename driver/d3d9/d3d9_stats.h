@@ -134,9 +134,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
+#include "d3d9_hitch.h"
+#include "../util/util_likely.h"
 #include "../mtl/mtl_render_stats.h"
 #include "../mtl/mtl_restore_stats.h"
 
@@ -146,7 +149,51 @@ namespace dxvk::stats {
     uint64_t shaders = 0u, psos = 0u, waits = 0u, waitsNs = 0u;
   };
 
+  template<typename Device, typename Note>
+  auto lockAndCount(Device& device, Note note) {
+    if (likely(!hitch::g_enabled))
+      return device.LockDevice();
+    auto lock = device.LockDeviceProfiled();
+    note();
+    return lock;
+  }
+
+  struct FrontendCounts {
+    uint64_t drawCalls = 0u;
+    uint64_t streamCalls = 0u;
+    uint64_t streamBinds = 0u;
+    uint64_t offsetOnly = 0u;
+    uint64_t fusedCandidates = 0u;
+    uint32_t pending = 0u;
+
+    void noteStream(uint32_t slot, bool sameBuffer, bool bound, uint32_t oldOffset,
+                    uint32_t offset, uint32_t oldStride, uint32_t stride) {
+      streamCalls++;
+      if (sameBuffer && (!bound || (oldOffset == offset && oldStride == stride)))
+        return;
+
+      const uint32_t bit = 1u << slot;
+      pending &= ~bit;
+      streamBinds += bound;
+      if (sameBuffer && bound && oldStride == stride) {
+        offsetOnly++;
+        pending |= bit;
+      }
+    }
+
+    void noteDraw(uint32_t usedStreams, bool uploadVbos, bool rebind, uint32_t perDraw) {
+      if (!uploadVbos)
+        usedStreams &= ~1u & ~perDraw;
+      else if (rebind)
+        usedStreams = 0u;
+      for (uint32_t mask = pending & usedStreams; mask; mask &= mask - 1u)
+        fusedCandidates++;
+      pending = 0u;
+    }
+  };
+
   struct Extra {
+    FrontendCounts frontend;
     uint64_t    allocBytes = 0u;
     const char* att        = "on";
   };
@@ -178,6 +225,10 @@ namespace dxvk::stats {
     uint64_t refused[uint32_t(FlushOrigin::Count)] = { };
     uint64_t capped = 0u;
 
+    uint64_t chunkRetries() const {
+      return flushed[uint32_t(FlushOrigin::ChunkFull)] + refused[uint32_t(FlushOrigin::ChunkFull)];
+    }
+
     void noteFlushed(FlushOrigin o) {
       flushed[uint32_t(o)]++;
     }
@@ -202,6 +253,29 @@ namespace dxvk::stats {
     uint64_t specUploads    = 0u;   // spec data (BindSpecConstants), both stages share it
     uint64_t specBytes      = 0u;
     uint64_t wraps          = 0u;   // ring wraps of the shader constant and spec data buffers
+
+    uint64_t changedBytes[2] = { };
+
+    template<typename T>
+    void noteVectors(uint32_t stage, const void* previous, const T* values, uint32_t count) {
+      const auto* old = static_cast<const unsigned char*>(previous);
+      for (uint32_t i = 0; i < 4u * count; i++)
+        if (std::memcmp(old + i * sizeof(T), values + i, sizeof(T)))
+          changedBytes[stage] += sizeof(T);
+    }
+
+    template<typename T>
+    void noteBools(uint32_t stage, const uint32_t* bits, uint32_t start, const T* values, uint32_t count) {
+      for (uint32_t i = 0; i < count; i++) {
+        const uint32_t reg = start + i;
+        if (((bits[reg / 32u] >> (reg % 32u)) & 1u) != bool(values[i]))
+          changedBytes[stage] += sizeof(T);
+      }
+    }
+
+    uint64_t copiedBytes(uint32_t stage) const {
+      return uploadBytes[stage] - padBytes[stage];
+    }
 
     void noteWrite(uint32_t stage, bool changedValue) {
       writes[stage]++;
@@ -253,6 +327,8 @@ namespace dxvk::stats {
   class Window {
 
   public:
+
+    FrontendCounts frontend;
 
     static constexpr uint64_t PeriodNs = 1000000000ull;
 
@@ -399,6 +475,27 @@ namespace dxvk::stats {
         (unsigned long long)(lw.readback - m_lw.readback), double(lw.readbackNs - m_lw.readbackNs) * 1e-6);
       line += buf;
 
+      const auto& f = extra.frontend;
+      std::snprintf(buf, sizeof(buf),
+        " | drawCalls=%llu streamCalls=%llu streamBinds=%llu offsetOnly=%llu offsetToDraw=%llu chunkRetry=%llu"
+        " changedVsB=%llu copiedVsB=%llu changedPsB=%llu copiedPsB=%llu"
+        " drawArgs=%llu abBuild=%llu abAvoidVs=%llu abAvoidPs=%llu newPairs=%llu",
+        (unsigned long long)(f.drawCalls - m_frontend.drawCalls),
+        (unsigned long long)(f.streamCalls - m_frontend.streamCalls),
+        (unsigned long long)(f.streamBinds - m_frontend.streamBinds),
+        (unsigned long long)(f.offsetOnly - m_frontend.offsetOnly),
+        (unsigned long long)(f.fusedCandidates - m_frontend.fusedCandidates),
+        (unsigned long long)(fc.chunkRetries() - m_fc.chunkRetries()),
+        (unsigned long long)(cc.changedBytes[0] - m_cc.changedBytes[0]),
+        (unsigned long long)(cc.copiedBytes(0) - m_cc.copiedBytes(0)),
+        (unsigned long long)(cc.changedBytes[1] - m_cc.changedBytes[1]),
+        (unsigned long long)(cc.copiedBytes(1) - m_cc.copiedBytes(1)),
+        (unsigned long long)d[rstats::DrawArgs], (unsigned long long)d[rstats::AbBuild],
+        (unsigned long long)d[rstats::AbAvoidVs], (unsigned long long)d[rstats::AbAvoidPs],
+        (unsigned long long)d[rstats::NewPairs]);
+      line += buf;
+
+      m_frontend = f;
       m_rs = rs;
       m_ct = ct;
       m_fc = fc;
@@ -417,6 +514,7 @@ namespace dxvk::stats {
     std::vector<float> m_dts;
     rstats::Snapshot   m_rs;
     CompileTotals      m_ct;
+    FrontendCounts     m_frontend;
     FlushCounts        m_fc;
     ConstCounts        m_cc;
     LockWaitCounts     m_lw;
