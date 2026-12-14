@@ -432,6 +432,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::Reset(D3DPRESENT_PARAMETERS* pPresentationParameters) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     Logger::info("Device reset");
     m_deviceLostState = D3D9DeviceLostState::Ok;
@@ -2790,6 +2791,7 @@ namespace dxvk {
           D3DSTATEBLOCKTYPE      Type,
           IDirect3DStateBlock9** ppSB) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     if (unlikely(ShouldRecord()))
       return D3DERR_INVALIDCALL;
@@ -2823,6 +2825,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::BeginStateBlock() {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     if (unlikely(ShouldRecord()))
       return D3DERR_INVALIDCALL;
@@ -2835,6 +2838,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::EndStateBlock(IDirect3DStateBlock9** ppSB) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     if (unlikely(ppSB == nullptr || !ShouldRecord()))
       return D3DERR_INVALIDCALL;
@@ -3071,6 +3075,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::SetSoftwareVertexProcessing(BOOL bSoftware) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     if (bSoftware && !CanSWVP())
       return D3DERR_INVALIDCALL;
@@ -3112,6 +3117,10 @@ namespace dxvk {
           UINT             StartVertex,
           UINT             PrimitiveCount) {
     auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
+    if (unlikely(m_csBatch.pending()) && (!PrimitiveCount
+     || PrimitiveType < D3DPT_POINTLIST || PrimitiveType >= D3DPT_TRIANGLEFAN
+     || !m_state.vertexDecl || m_state.vertexDecl->GetStreamMask() != 1u))
+      MaterializeVertexRange();
 
     if (unlikely(m_state.vertexDecl == nullptr))
       return D3DERR_INVALIDCALL;
@@ -3138,7 +3147,7 @@ namespace dxvk {
     draw.instanceCount = 1u;
     draw.firstVertex = StartVertex;
 
-    if (m_csDataType == D3D9CmdType::Draw) {
+    if (m_csBatch.type == D3D9CmdType::Draw) {
       auto* drawArgs = m_csChunk->pushData(m_csData, 1u);
 
       if (likely(drawArgs)) {
@@ -3167,6 +3176,11 @@ namespace dxvk {
           UINT             StartIndex,
           UINT             PrimitiveCount) {
     auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
+    if (unlikely(m_csBatch.pending()) && (!PrimitiveCount || !NumVertices
+     || PrimitiveType < D3DPT_POINTLIST || PrimitiveType >= D3DPT_TRIANGLEFAN
+     || !m_state.vertexDecl || m_state.vertexDecl->GetStreamMask() != 1u
+     || !m_state.indices || GetCommonBuffer(m_state.indices)->Desc()->Pool == D3DPOOL_SYSTEMMEM))
+      MaterializeVertexRange();
 
     if (unlikely(m_state.vertexDecl == nullptr))
       return D3DERR_INVALIDCALL;
@@ -3204,7 +3218,7 @@ namespace dxvk {
     draw.firstIndex = StartIndex;
     draw.vertexOffset = BaseVertexIndex;
 
-    if (m_csDataType == D3D9CmdType::DrawIndexed) {
+    if (m_csBatch.type == D3D9CmdType::DrawIndexed) {
       auto* drawArgs = m_csChunk->pushData(m_csData, 1u);
 
       if (likely(drawArgs)) {
@@ -3236,6 +3250,7 @@ namespace dxvk {
     const void*            pVertexStreamZeroData,
           UINT             VertexStreamZeroStride) {
     auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
+    MaterializeVertexRange();
 
     if (unlikely(!VertexStreamZeroStride))
       return D3DERR_INVALIDCALL;
@@ -3295,6 +3310,7 @@ namespace dxvk {
     const void*            pVertexStreamZeroData,
           UINT             VertexStreamZeroStride) {
     auto lock = stats::lockAndCount(*this, [this] { m_statsWindow.frontend.drawCalls++; });
+    MaterializeVertexRange();
 
     if (unlikely(!VertexStreamZeroStride))
       return D3DERR_INVALIDCALL;
@@ -3376,6 +3392,7 @@ namespace dxvk {
           IDirect3DVertexDeclaration9* pVertexDecl,
           DWORD                        Flags) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     if (unlikely(pDestBuffer == nullptr))
       return D3DERR_INVALIDCALL;
@@ -3791,6 +3808,18 @@ namespace dxvk {
 
     auto& vbo = m_state.vertexBuffers[StreamNumber];
 
+    if (unlikely(m_d3d9Options.drawVbRange)) {
+      if (!m_isSWVP && m_vbSlotTracking.bound == 1u && !m_vbSlotTracking.uploadPerDraw
+       && !m_dirty.test(D3D9DeviceDirtyFlag::VertexBuffers)
+       && buffer && GetCommonBuffer(buffer)->Desc()->Pool != D3DPOOL_SYSTEMMEM
+       && std::all_of(m_state.streamFreq.begin(), m_state.streamFreq.end(), [] (UINT freq) { return freq == 1; })
+       && m_csBatch.deferOffset(this_thread::get_id(), vbo, StreamNumber, buffer, OffsetInBytes, Stride)) {
+        m_csData = nullptr;
+        return D3D_OK;
+      }
+      MaterializeVertexRange();
+    }
+
     if (vbo.vertexBuffer != buffer) {
       const uint32_t bit = 1u << StreamNumber;
       m_vbSlotTracking.uploadPerDraw &= ~bit;
@@ -3829,8 +3858,7 @@ namespace dxvk {
       vbo.offset = OffsetInBytes;
       vbo.stride = Stride;
 
-      BindVertexBufferRange(StreamNumber,
-        vbo.offset, vbo.length, vbo.stride);
+      BindVertexBufferRange(StreamNumber, { vbo.offset, vbo.length }, vbo.stride);
     }
 
     return D3D_OK;
@@ -3870,6 +3898,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::SetStreamSourceFreq(UINT StreamNumber, UINT Setting) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     if (unlikely(StreamNumber >= caps::MaxStreams))
       return D3DERR_INVALIDCALL;
@@ -4548,6 +4577,7 @@ namespace dxvk {
           D3DPRESENT_PARAMETERS* pPresentationParameters,
           D3DDISPLAYMODEEX*      pFullscreenDisplayMode) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     HRESULT hr;
     if (likely(m_deviceType != D3DDEVTYPE_NULLREF)) {
@@ -4900,6 +4930,7 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::ThrottleAllocation() {
+    MaterializeVertexRange();
     // Memory profile: 90 MiB (30 per submission) on ultra/unlimited, as before.
     const MtlDeviceSize MaxMemoryInFlight = m_stagingMaxInFlight;
 
@@ -5472,6 +5503,7 @@ namespace dxvk {
           void**                  ppbData,
           DWORD                   Flags) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeRangeAtBufferLock();
     hitch::Scope hs(m_hitch, hitch::BufLock);
 
     if (unlikely(ppbData == nullptr))
@@ -5676,6 +5708,7 @@ namespace dxvk {
   HRESULT D3D9DeviceEx::UnlockBuffer(
         D3D9CommonBuffer*       pResource) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeRangeAtBufferLock();
     hitch::Scope hs(m_hitch, hitch::BufLock);
     hs.noCount();
 
@@ -5943,7 +5976,7 @@ namespace dxvk {
   void D3D9DeviceEx::EmitCsChunk(DxvkCsChunkRef&& chunk) {
     m_initializer->FlushCsChunk();
 
-    m_csDataType = D3D9CmdType::None;
+    m_csBatch.type = D3D9CmdType::None;
     m_csData = nullptr;
 
     for (auto& cbv : m_constantBuffers)
@@ -5954,6 +5987,7 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::ConsiderFlush(GpuFlushType FlushType, stats::FlushOrigin Origin, bool AllowDefer) {
+    MaterializeVertexRange();
     uint64_t chunkId = GetCurrentSequenceNumber();
     uint64_t submissionId = m_submissionFence->value();
 
@@ -5966,6 +6000,7 @@ namespace dxvk {
 
   bool D3D9DeviceEx::SynchronizeCsThread(uint64_t SequenceNumber) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange();
 
     if (SequenceNumber > m_csSeqNum)
       FlushCsChunk();
@@ -6318,6 +6353,7 @@ namespace dxvk {
 
   void D3D9DeviceEx::ExecuteFlush(stats::FlushOrigin Origin, bool Synchronize9On12, bool Deferrable) {
     D3D9DeviceLock lock = LockDevice();
+    MaterializeVertexRange<false>();
 
     if (unlikely(hitch::g_enabled))
       m_flushCounts.noteFlushed(Origin);
@@ -8036,24 +8072,6 @@ namespace dxvk {
         ctx->bindVertexBuffer(cSlotId, MtlBufferSlice(), 0);
       });
     }
-  }
-
-
-  void D3D9DeviceEx::BindVertexBufferRange(
-          UINT                              Slot,
-          UINT                              Offset,
-          UINT                              Length,
-          UINT                              Stride) {
-    Offset = std::min(Offset, Length);
-
-    EmitCs([
-      cSlotId       = Slot,
-      cOffset       = Offset,
-      cLength       = Length - Offset,
-      cStride       = Stride
-    ] (MtlContext* ctx) {
-      ctx->bindVertexBufferRange(cSlotId, cOffset, cLength, cStride);
-    });
   }
 
 

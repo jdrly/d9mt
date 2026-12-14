@@ -111,6 +111,13 @@ static AppProfile unknownIsGeneric(const std::string& path, const std::string& v
 int main() {
   for (auto id : { G, S }) {
     auto profile = appProfileFor(id);
+    CHECK(!profile.drawVbRange);
+    CHECK(applyStrictSwitch(nullptr, profile.drawVbRange) == Unset && !profile.drawVbRange);
+    CHECK(applyStrictSwitch("1", profile.drawVbRange) == Used && profile.drawVbRange);
+    for (auto value : { "", "2", "true", "+1", "01", " 1", "1 ", "0x" })
+      CHECK(applyStrictSwitch(value, profile.drawVbRange) == Unknown && profile.drawVbRange);
+    CHECK(applyStrictSwitch("0", profile.drawVbRange) == Used && !profile.drawVbRange);
+
     CHECK(!profile.promotion);
     CHECK(applyPromotion(profile, nullptr) == Unset && !profile.promotion);
     CHECK(applyPromotion(profile, "1") == Used && profile.promotion);

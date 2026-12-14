@@ -4,6 +4,7 @@
 #include "../cs/dxvk_cs.h"
 
 #include "d3d9_ds_discard.h"
+#include "d3d9_draw_range.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
 #include "d3d9_format.h"
@@ -50,12 +51,6 @@ namespace dxvk {
   class D3D9Query;
   class D3D9StateBlock;
   class D3D9UserDefinedAnnotation;
-
-  enum class D3D9CmdType : uint32_t {
-    None,
-    Draw,
-    DrawIndexed,
-  };
 
   enum class D3D9DeviceDirtyFlag : uint32_t {
     Framebuffer,
@@ -976,11 +971,24 @@ namespace dxvk {
             UINT                              Length,
             UINT                              Stride);
 
-    void BindVertexBufferRange(
-            UINT                              Slot,
-            UINT                              Offset,
-            UINT                              Length,
-            UINT                              Stride);
+    template<bool AllowFlush = true>
+    void BindVertexBufferRange(UINT slot, D3D9VertexRange range, UINT stride) {
+      EmitCs<AllowFlush>([slot, range, stride] (MtlContext* ctx) {
+        range.bind(ctx, slot, stride);
+      });
+    }
+
+    template<bool AllowFlush = true>
+    void MaterializeVertexRange() {
+      if (unlikely(m_csBatch.pending()))
+        BindVertexBufferRange<AllowFlush>(0, m_csBatch.take(), m_state.vertexBuffers[0].stride);
+    }
+
+    void MaterializeRangeAtBufferLock() {
+      if (unlikely(m_d3d9Options.drawVbRange)
+       && (m_multithread.heldByCaller() || m_csBatch.recordedBy(this_thread::get_id())))
+        MaterializeVertexRange();
+    }
 
     void BindIndices();
 
@@ -1199,9 +1207,10 @@ namespace dxvk {
 
     template<bool AllowFlush = true, typename Cmd>
     void EmitCs(Cmd&& command) {
-      if (unlikely(m_csDataType != D3D9CmdType::None)) {
+      if (unlikely(m_csBatch.type != D3D9CmdType::None)) {
+        MaterializeVertexRange<AllowFlush>();
         m_csData = nullptr;
-        m_csDataType = D3D9CmdType::None;
+        m_csBatch.type = D3D9CmdType::None;
       }
 
       if (unlikely(!m_csChunk->push(command))) {
@@ -1217,7 +1226,18 @@ namespace dxvk {
 
     template<typename M, bool AllowFlush = true, typename Cmd>
     DxvkCsDataBlock* EmitCsCmd(D3D9CmdType type, size_t count, Cmd&& command) {
-      m_csDataType = type;
+      if constexpr (std::is_same_v<M, MtlDrawArgs> || std::is_same_v<M, MtlDrawIndexedArgs>) {
+        if (unlikely(m_csBatch.pending()))
+          return PushCsCmd<M, AllowFlush>(type, count, m_csBatch.fuse(m_state.vertexBuffers[0].stride, command));
+      } else {
+        MaterializeVertexRange<AllowFlush>();
+      }
+      return PushCsCmd<M, AllowFlush>(type, count, std::move(command));
+    }
+
+    template<typename M, bool AllowFlush, typename Cmd>
+    DxvkCsDataBlock* PushCsCmd(D3D9CmdType type, size_t count, Cmd&& command) {
+      m_csBatch.type = type;
       m_csData = m_csChunk->pushCmd<M, Cmd>(command, count);
 
       if (unlikely(!m_csData)) {
@@ -1236,6 +1256,7 @@ namespace dxvk {
     void EmitCsChunk(DxvkCsChunkRef&& chunk);
 
     void FlushCsChunk() {
+      MaterializeVertexRange();
       if (likely(!m_csChunk->empty())) {
         EmitCsChunk(std::move(m_csChunk));
         m_csChunk = AllocCsChunk();
@@ -1644,7 +1665,7 @@ namespace dxvk {
     DxvkCsChunkRef                  m_csChunk;
     uint64_t                        m_csSeqNum = 0ull;
 
-    D3D9CmdType                     m_csDataType = D3D9CmdType::None;
+    D3D9DrawBatch                   m_csBatch;
     DxvkCsDataBlock*                m_csData = nullptr;
 
     Rc<sync::Fence>                 m_submissionFence;

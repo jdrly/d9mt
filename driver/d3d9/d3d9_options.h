@@ -144,6 +144,7 @@ namespace dxvk {
     /// visits are reordered ahead of the open scene pass with lazy shadow-map backing renaming.
     bool reorderShadowVisits;
     bool clearVisitCarry;
+    bool drawVbRange;
 
     int32_t drefScaling;
 

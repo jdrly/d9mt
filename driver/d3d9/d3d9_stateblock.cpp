@@ -47,6 +47,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9StateBlock::Capture() {
     D3D9DeviceLock lock = m_parent->LockDevice();
+    m_parent->MaterializeVertexRange();
 
     if (unlikely(m_parent->ShouldRecord()))
       return D3DERR_INVALIDCALL;
@@ -62,6 +63,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9StateBlock::Apply() {
     D3D9DeviceLock lock = m_parent->LockDevice();
+    m_parent->MaterializeVertexRange();
 
     if (unlikely(m_parent->ShouldRecord()))
       return D3DERR_INVALIDCALL;
@@ -70,6 +72,7 @@ namespace dxvk {
       m_parent->SetVertexDeclaration(m_state.vertexDecl.ptr());
 
     ApplyOrCapture<D3D9StateFunction::Apply, false>();
+    m_parent->MaterializeVertexRange();
 
     return D3D_OK;
   }

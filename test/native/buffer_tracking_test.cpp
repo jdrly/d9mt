@@ -7,6 +7,8 @@
 // to synchronize with the CS thread, compared with upstream DXVK's
 // SynchronizeAll for DIRECT buffers.
 #include "d3d9_buffer_tracking.h"
+#include "d3d9_draw_range.h"
+#include <vector>
 #include "mtl_memory_profile.h"
 
 #include <cstdio>
@@ -96,7 +98,88 @@ namespace {
 
 }
 
+static void testDrawRange() {
+  int vb, other;
+  struct Stream {
+    int* vertexBuffer;
+    uint32_t offset, length, stride;
+  } stream = { &vb, 0, 100, 8 };
+
+  struct Context {
+    std::vector<uint32_t> events;
+
+    void bindVertexBufferRange(uint32_t slot, uint32_t offset, uint32_t length, uint32_t stride) {
+      CHECK(slot == 0 && stride == 8);
+      CHECK(offset <= 100 && length == 100 - offset);
+      events.push_back(offset);
+    }
+  } ctx;
+
+  D3D9DrawBatch batch;
+  auto materialize = [&] {
+    if (batch.pending())
+      batch.take().bind(&ctx, 0, stream.stride);
+  };
+  auto draw = [] (Context* ctx, int*, uint32_t count) {
+    CHECK(count == 1);
+    ctx->events.push_back(101);
+  };
+  int args = 0;
+  for (auto type : { D3D9CmdType::Draw, D3D9CmdType::DrawIndexed }) {
+    ctx.events.clear();
+    batch.type = type;
+    CHECK(batch.deferOffset(1, stream, 0, &vb, 8, 8));
+    CHECK(stream.offset == 8 && batch.type != type);
+    CHECK(batch.recordedBy(1) && !batch.recordedBy(2));
+    CHECK(batch.deferOffset(1, stream, 0, &vb, 24, 8));
+    CHECK(stream.offset == 24 && batch.pending());
+    auto first = batch.fuse(stream.stride, draw);
+    CHECK(!batch.pending() && !batch.recordedBy(1));
+    batch.type = type;
+    CHECK(batch.deferOffset(1, stream, 0, &vb, 200, 8));
+    CHECK(stream.offset == 200 && batch.type != type);
+    auto retry = batch.fuse(stream.stride, draw);
+    batch.type = type;
+    auto push = [&] (bool full) {
+      if (full) {
+        materialize();
+        batch.type = D3D9CmdType::None;
+        first(&ctx, &args, 1);
+        return false;
+      }
+      retry(&ctx, &args, 1);
+      return true;
+    };
+    CHECK(!push(true));
+    CHECK(push(false));
+    CHECK((ctx.events == std::vector<uint32_t>{24, 101, 100, 101}));
+  }
+
+  ctx.events.clear();
+  CHECK(batch.deferOffset(1, stream, 0, &vb, 32, 8));
+  CHECK(!batch.deferOffset(1, stream, 0, &other, 40, 8));
+  materialize();
+  ctx.events.push_back(102);
+  CHECK(batch.deferOffset(1, stream, 0, &vb, 48, 8));
+  CHECK(!batch.deferOffset(1, stream, 0, &vb, 56, 16));
+  materialize();
+  ctx.events.push_back(103);
+  CHECK(batch.deferOffset(1, stream, 0, &vb, 64, 8));
+  materialize();
+  stream = {};
+  materialize();
+  CHECK(!batch.pending());
+  CHECK((ctx.events == std::vector<uint32_t>{32, 102, 48, 103, 64}));
+  stream.vertexBuffer = &vb;
+  CHECK(!batch.deferOffset(1, stream, 0, &vb, 8, 0));
+  stream.stride = 8;
+  CHECK(!batch.deferOffset(1, stream, 1, &vb, 8, 8));
+  CHECK(!batch.deferOffset(1, stream, 0, &vb, 0, 8));
+}
+
 int main() {
+  testDrawRange();
+
   // --- Part 1: policy -------------------------------------------------------
 
   { // Fresh backing: free, not counted.
