@@ -1152,7 +1152,8 @@ namespace dxvk::backend {
       std::vector<obj_handle_t> retiredViews;
       replacements.reserve(count);
       retiredViews.reserve(count);
-      m_keepAlive.reserve(m_keepAlive.size() + 1u);
+      if (m_keepAlive.size() == m_keepAlive.capacity())
+        m_keepAlive.reserve(std::max<size_t>(1u, m_keepAlive.size() * 2u));
 
       for (MtlTextureViewImpl* v : img->liveViews) {
         const auto matches = [v](const CachedView& cv) { return cv.key == v->key; };

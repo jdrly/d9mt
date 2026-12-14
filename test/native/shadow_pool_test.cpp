@@ -10,10 +10,10 @@
 //      destroying views while the CS thread grows ShadowBackingPool and renames across backings.
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -27,6 +27,13 @@
 using obj_handle_t = uint64_t;
 
 static std::atomic<int> g_fail{0};
+
+#define CHECK(expr) do { \
+  if (!(expr)) { \
+    std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #expr); \
+    std::abort(); \
+  } \
+} while (false)
 
 // Thread-safe mock Objective-C / Metal texture handle reference count and lifetime tracker.
 namespace mock_mtl {
@@ -399,10 +406,12 @@ namespace dxvk::backend {
 
     uint32_t failView = 0u;
     uint64_t refunded = 0u;
+    uint64_t destroyed = 0u;
     void memSub(uint32_t, uint64_t bytes) { refunded += bytes; }
     MtlDeviceImpl& residency() { return *this; }
     void allocDestroyed(obj_handle_t h, void*, uint64_t serial, uint64_t bytes) {
-      assert(!serial && bytes == refunded);
+      destroyed += bytes;
+      CHECK(!serial && destroyed == refunded);
       NSObject_release(h);
     }
     std::atomic<uint32_t> m_rawViewsCreated{0u};
@@ -584,12 +593,12 @@ static void testDuplicateKeyRetirement() {
 static void checkViews(MtlTextureImpl* img) {
   std::lock_guard<std::mutex> lock(img->viewMutex);
   std::lock_guard<std::mutex> handles(mock_mtl::g_mu);
-  assert(img->owned.handle() == img->texture.tex.raw);
-  assert(img->gpuResourceId == img->owned.handle());
+  CHECK(img->owned.handle() == img->texture.tex.raw);
+  CHECK(img->gpuResourceId == img->owned.handle());
   for (auto* v : img->liveViews) {
-    assert(v->owned.handle() == v->view.tex.raw);
-    assert(v->gpuResourceId == v->owned.handle());
-    assert(mock_mtl::g_handles.at(v->owned.handle()).backing == img->owned.handle());
+    CHECK(v->owned.handle() == v->view.tex.raw);
+    CHECK(v->gpuResourceId == v->owned.handle());
+    CHECK(mock_mtl::g_handles.at(v->owned.handle()).backing == img->owned.handle());
   }
 }
 
@@ -610,47 +619,47 @@ static void testFailedRename() {
   dev.failView = dev.m_rawViewsCreated + 2u;
   bool renamed = ctx.renameShadowTexture(img.ptr());
   checkViews(img.ptr());
-  assert(ctx.reason == MtlContextImpl::ShadowFallbackReason::Allocation);
-  assert(dev.refunded == img->bytes && !img->shadowPool);
-  assert(!renamed && img->texture.generation == 0u && img->gpuResourceId == original);
-  assert(a->gpuResourceId == ha && b->gpuResourceId == hb && c->gpuResourceId == hc);
-  assert(!ctx.m_dirty && ctx.m_keepAlive.empty() && !dev.submissions().pendingCount());
-  assert(mock_mtl::liveHandleCount() == 4);
+  CHECK(ctx.reason == MtlContextImpl::ShadowFallbackReason::Allocation);
+  CHECK(dev.refunded == img->bytes && !img->shadowPool);
+  CHECK(!renamed && img->texture.generation == 0u && img->gpuResourceId == original);
+  CHECK(a->gpuResourceId == ha && b->gpuResourceId == hb && c->gpuResourceId == hc);
+  CHECK(!ctx.m_dirty && ctx.m_keepAlive.empty() && !dev.submissions().pendingCount());
+  CHECK(mock_mtl::liveHandleCount() == 4);
 
   const auto before = dev.m_rawViewsCreated.load();
-  assert(ctx.renameShadowTexture(img.ptr()));
+  CHECK(ctx.renameShadowTexture(img.ptr()));
   checkViews(img.ptr());
-  assert(dev.m_rawViewsCreated == before + 2u && a->gpuResourceId == b->gpuResourceId);
-  assert(ctx.m_bindings[0].dirtyTextures == 2u && ctx.m_bindings[1].dirtyTextures == 4u);
-  assert(!ctx.renameShadowTexture(img.ptr()));
-  assert(ctx.reason == MtlContextImpl::ShadowFallbackReason::Pool);
-  assert(img->texture.generation == 1u && mock_mtl::refCount(hb) > 0);
+  CHECK(dev.m_rawViewsCreated == before + 2u && a->gpuResourceId == b->gpuResourceId);
+  CHECK(ctx.m_bindings[0].dirtyTextures == 2u && ctx.m_bindings[1].dirtyTextures == 4u);
+  CHECK(!ctx.renameShadowTexture(img.ptr()));
+  CHECK(ctx.reason == MtlContextImpl::ShadowFallbackReason::Pool);
+  CHECK(img->texture.generation == 1u && mock_mtl::refCount(hb) > 0);
   dev.submissions().advanceCompleted(1u);
-  assert(mock_mtl::refCount(hb) == 0);
+  CHECK(mock_mtl::refCount(hb) == 0);
   ctx.m_currentSerial = 2u;
   dev.submissions().setNextSerial(2u);
   auto d = dev.createImageView(img, {260u, 3u});
   auto e = dev.createImageView(img, {260u, 4u});
   dev.failView = dev.m_rawViewsCreated + 2u;
   const auto live = mock_mtl::liveHandleCount();
-  assert(!ctx.renameShadowTexture(img.ptr()));
-  assert(ctx.reason == MtlContextImpl::ShadowFallbackReason::Allocation);
-  assert(img->shadowPool->activeIdx == 1u && img->texture.generation == 1u);
-  assert(mock_mtl::liveHandleCount() == live);
+  CHECK(!ctx.renameShadowTexture(img.ptr()));
+  CHECK(ctx.reason == MtlContextImpl::ShadowFallbackReason::Allocation);
+  CHECK(img->shadowPool->activeIdx == 1u && img->texture.generation == 1u);
+  CHECK(mock_mtl::liveHandleCount() == live);
   checkViews(img.ptr());
   dev.submissions().failRetirement = true;
-  assert(!ctx.renameShadowTexture(img.ptr()));
-  assert(img->shadowPool->activeIdx == 1u && img->texture.generation == 1u);
-  assert(!dev.submissions().pendingCount() && mock_mtl::liveHandleCount() == live);
+  CHECK(!ctx.renameShadowTexture(img.ptr()));
+  CHECK(img->shadowPool->activeIdx == 1u && img->texture.generation == 1u);
+  CHECK(!dev.submissions().pendingCount() && mock_mtl::liveHandleCount() == live);
   checkViews(img.ptr());
-  assert(ctx.renameShadowTexture(img.ptr()));
+  CHECK(ctx.renameShadowTexture(img.ptr()));
   checkViews(img.ptr());
   ctx.m_bindings = {};
   a = b = c = d = e = nullptr;
   ctx.m_keepAlive.clear();
   img = nullptr;
   dev.submissions().advanceCompleted(2u);
-  assert(mock_mtl::liveHandleCount() == 0);
+  CHECK(mock_mtl::liveHandleCount() == 0);
 }
 
 static void testConcurrentGrowthAndViews() {
@@ -670,7 +679,7 @@ static void testConcurrentGrowthAndViews() {
       anchor = dev.createImageView(img, {260u, 5u});
     }).join();
   };
-  assert(ctx.renameShadowTexture(img.ptr()));
+  CHECK(ctx.renameShadowTexture(img.ptr()));
   dev.duringAllocation = {};
   checkViews(img.ptr());
 
@@ -693,7 +702,7 @@ static void testConcurrentGrowthAndViews() {
   for (uint32_t step = 0u; step < 500u; step++) {
     ctx.m_currentSerial = step + 2u;
     dev.submissions().setNextSerial(ctx.m_currentSerial);
-    assert(ctx.renameShadowTexture(img.ptr()));
+    CHECK(ctx.renameShadowTexture(img.ptr()));
     checkViews(img.ptr());
     if (step >= 8u)
       dev.submissions().advanceCompleted(ctx.m_currentSerial - 6u);
