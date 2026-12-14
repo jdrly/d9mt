@@ -92,7 +92,7 @@ namespace dxvk::backend {
   static void gpuCaptureBeforeCommit(obj_handle_t) { }
   static void gpuCaptureAfterCommit() { }
 
-  enum : uint32_t { DirtyPso = 1, DirtyViewport = 2, DirtyEverything = ~0u };
+  enum : uint32_t { DirtyPso = 1, DirtyViewport = 2, DirtyResources = 4, DirtyEverything = ~0u };
 
   // WmtRef<CommandBufferTag>: counts releases of a live handle.
   class WmtCommandBuffer {
@@ -240,6 +240,7 @@ namespace dxvk::backend {
     uint64_t         m_frameLastSerial = 0u;
     uint32_t         m_carries = 0u;
     uint32_t         m_dirty = 0u;
+    bool             m_abUsedMask = false;
     bool             m_prefixWork = true, m_serialPrefixCommitted = false, m_completePending = false, m_frameEnding = false;
     uint64_t         m_rs[rstats::Count] = { };
     std::array<StageBinding, 2> m_bindings = { };
@@ -536,7 +537,9 @@ int main(int argc, char** argv) {
     { // A normal submit.
       std::snprintf(what, sizeof(what), "submit%s", tag);
       Setup s(true, withInit);
+      s.ctx.m_bindings[0].abGpuAddress = 128;
       s.ctx.submit(true);
+      assert(!s.ctx.m_bindings[0].abGpuAddress);
       EXPECT(what, residencyCommits, 1u); EXPECT(what, queueCommits, 1u); EXPECT(what, onSubmit, 1u);
       EXPECT(what, retireBatch, 1u); EXPECT(what, waits, 1u); EXPECT(what, canaryChecks, 1u);
       EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
@@ -570,7 +573,10 @@ int main(int argc, char** argv) {
     { // A normal prefix: committed, retired after the serial.
       std::snprintf(what, sizeof(what), "prefix%s", tag);
       Setup s(true, withInit);
+      s.ctx.m_abUsedMask = true;
+      s.ctx.m_bindings[1].abGpuAddress = 128;
       s.ctx.commitPrefix();
+      assert(!s.ctx.m_bindings[1].abGpuAddress && (s.ctx.m_dirty & DirtyResources));
       EXPECT(what, queueCommits, 1u); EXPECT(what, retireAfter, withInit ? 2u : 1u);
       EXPECT(what, newCmdbufs, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
     }

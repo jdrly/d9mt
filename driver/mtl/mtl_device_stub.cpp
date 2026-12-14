@@ -275,12 +275,17 @@ namespace dxvk {
     const auto drawRange = applyStrictSwitch(std::getenv("D9MT_DRAW_VB_RANGE"), m_appProfile.drawVbRange);
     if (drawRange == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_DRAW_VB_RANGE is neither 0 nor 1, ignored");
+    const auto abMask = applyStrictSwitch(std::getenv("D9MT_AB_USED_MASK"), m_appProfile.abUsedMask);
+    if (abMask == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_AB_USED_MASK is neither 0 nor 1, ignored");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
       discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow)
       + ", promotion " + (m_appProfile.promotion ? "on" : "off")
       + (promotion == AppProfileOverride::Used ? " (D9MT_PROMOTION)" : "")
       + ", drawVbRange " + (m_appProfile.drawVbRange ? "on" : "off")
-      + (drawRange == AppProfileOverride::Used ? " (D9MT_DRAW_VB_RANGE)" : ""));
+      + (drawRange == AppProfileOverride::Used ? " (D9MT_DRAW_VB_RANGE)" : "")
+      + ", abUsedMask " + (m_appProfile.abUsedMask ? "on" : "off")
+      + (abMask == AppProfileOverride::Used ? " (D9MT_AB_USED_MASK)" : ""));
 
     // after the app profile: its staticBuffersDirect is one of the memory profile's inputs
     m_memProfile = resolveMemoryProfile(m_config, m_appProfile.staticBuffersDirect);

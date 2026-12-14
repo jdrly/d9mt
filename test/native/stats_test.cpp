@@ -1,10 +1,12 @@
 // Native unit test for the D9MT_PROFILE STATS line (no Wine, no Metal):
 //   clang++ -std=c++17 -I driver/d3d9 test/native/stats_test.cpp -o /tmp/st && /tmp/st
 #include "d3d9_stats.h"
+#include "../mtl/mtl_ab.h"
 #include "d3d9_present_resolve.h"
 #include "../backend/mtl_profiler_scope.h"
 #include <unistd.h>
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -109,6 +111,54 @@ static void testPresentResolve() {
   CHECK(run() == "discard end flush ");
 }
 
+enum class Kind { Cbv, Texture, Sampler };
+struct Word { Kind kind; uint8_t reg; };
+static const Word words[] = { {Kind::Cbv, 0}, {Kind::Texture, 1}, {Kind::Sampler, 2} };
+
+static void testAbRefresh() {
+  using ab::Refresh;
+  struct Stage {
+    uint64_t abFnId = 1, abGpuAddress = 128, abSerial = 5;
+    std::array<int, 8> cbvs = {};
+    std::array<uint64_t, 3> abShadowWords = {};
+    uint32_t dirtyCbvs = 2, dirtyTextures = 0, dirtySamplers = 0;
+  } b;
+  const auto mask = ab::cbvMask(words, 8);
+  CHECK(mask == 1);
+  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Keep);
+  CHECK(ab::refresh(b, 1, 3, mask, 6) == Refresh::Full);
+  CHECK(ab::refresh(b, 1, 3, mask, 0) == Refresh::Full);
+  CHECK(ab::refresh(b, 1, 2, mask, 5) == Refresh::Full);
+  const Word next[] = { {Kind::Cbv, 1}, {Kind::Cbv, 7}, {Kind::Cbv, 1} };
+  CHECK(ab::cbvMask(next, 8) == 130);
+  CHECK(ab::refresh(b, 2, 3, ab::cbvMask(next, 8), 5) == Refresh::Full);
+  for (uint8_t reg : { 8, 32, 255 }) {
+    const Word invalid[] = { {Kind::Cbv, reg} };
+    CHECK(ab::refresh(b, 1, 3, ab::cbvMask(invalid, 8), 5) == Refresh::Full);
+  }
+  const Word gap[] = { {Kind(255), 0} };
+  CHECK(ab::cbvMask(gap, 8) == ab::Unknown);
+  const Word noCbvs[] = { {Kind::Texture, 1}, {Kind::Sampler, 2} };
+  CHECK(ab::cbvMask(noCbvs, 8) == 0);
+  CHECK(ab::refresh(b, 1, 3, 0, 5) == Refresh::Keep);
+  b.dirtyTextures = 1;
+  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Update);
+  b.dirtyTextures = 0;
+  b.dirtySamplers = 1;
+  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Update);
+  b.dirtySamplers = 0;
+  b.dirtyCbvs = 3;
+  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Update);
+  b.dirtyCbvs = b.dirtyTextures = b.dirtySamplers = ~0u;
+  CHECK(ab::refresh(b, 1, 3, 0, 5) == Refresh::Full);
+  b = Stage();
+  b.abGpuAddress = 0;
+  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Full);
+  b.abGpuAddress = 128;
+  b.abFnId = 0;
+  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Full);
+}
+
 static void testFrontend() {
   struct Device {
     int locks = 0, profiled = 0;
@@ -139,9 +189,6 @@ static void testFrontend() {
   const bool enabled = backend::prof::g_profEnabled;
   rstats::countDrawArgs(enabled, rs.v, 4);
   rstats::countDrawArgs(enabled, rs.v, 2);
-  enum class Kind { Cbv, Texture, Sampler };
-  struct Word { Kind kind; uint8_t reg; };
-  const Word words[] = { {Kind::Cbv, 0}, {Kind::Texture, 1}, {Kind::Sampler, 2} };
   auto build = [&] (uint32_t stage, bool reusable, uint32_t c, uint32_t t, uint32_t s) {
     rstats::countAbBuild(enabled, rs.v, stage, reusable, words, c, t, s);
   };
@@ -172,6 +219,7 @@ static void testFrontend() {
 }
 
 int main(int, char** argv) {
+  testAbRefresh();
   testFrontend();
   if (!hitch::g_enabled) {
     if (g_fail) return 1;

@@ -521,8 +521,23 @@ namespace dxvk::backend {
 
       if (abShader) {
         const uint64_t fnId = uint64_t(fn->library);
-        const bool layoutChanged = b.abFnId != fnId;
-        const uint32_t dirtyCbvs = layoutChanged ? ~0u : b.dirtyCbvs;
+        bool layoutChanged = b.abFnId != fnId;
+        uint32_t dirtyCbvs = b.dirtyCbvs;
+        if (unlikely(m_abUsedMask)) {
+          const auto refresh = ab::refresh(b, fnId, fn->abWords.size(), fn->abCbvMask,
+                                           m_cmdbuf ? m_currentSerial : 0u);
+          layoutChanged = refresh == ab::Refresh::Full;
+          if (layoutChanged) {
+            b.abGpuAddress = 0u;
+            b.abSerial = m_currentSerial;
+          } else if (refresh == ab::Refresh::Keep && dirtyCbvs) {
+            if (unlikely(prof::g_profEnabled))
+              m_rs[st ? rstats::AbAvoidPs : rstats::AbAvoidVs]++;
+            dirtyCbvs = 0u;
+          }
+        }
+        if (layoutChanged)
+          dirtyCbvs = ~0u;
         const uint32_t dirtyTexs = layoutChanged ? ~0u : b.dirtyTextures;
         const uint32_t dirtySmps = layoutChanged ? ~0u : b.dirtySamplers;
         const bool rebuild = layoutChanged || b.abGpuAddress == 0u
