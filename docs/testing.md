@@ -306,11 +306,16 @@ hand on any branch: `gh workflow run checks.yml --ref <branch>`, with `-f full=t
 nightly-only step. A pull request keeps one run per branch; every commit on `main` gets a run of
 its own that a later push doesn't cancel. Its jobs:
 
-- `lint` runs actionlint over the workflow. `shellcheck` over `scripts/` isn't part of it yet:
-  the tree has 17 warnings under `shellcheck -S warning`.
-- `build` runs on `xcode-27`, GitHub's macOS 27 image with Xcode 27. It builds LLVM 15.0.7 for
-  x86_64 with `scripts/build-llvm-unixside.sh` (kept in the Actions cache, keyed by the recipe's
-  hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
+- `lint` runs actionlint over the workflow and classifies pull requests for
+  docs-only changes (`*.md`, `docs/`, `LICENSE*`, `THIRD_PARTY_NOTICES*`,
+  `.gitignore`). `shellcheck` over `scripts/` isn't part of it yet: the tree
+  has 17 warnings under `shellcheck -S warning`.
+- `build` depends on `lint` and is skipped on docs-only pull requests (along
+  with `metallib-load`; `lint` and `metal-probe` still run so required checks
+  stay green). It runs on `xcode-27`, GitHub's macOS 27 image with Xcode 27,
+  restores and saves `ccache` (`~/.cache/d9mt/ccache`, 2 GB cap) across runs,
+  and builds LLVM 15.0.7 for x86_64 with `scripts/build-llvm-unixside.sh` (kept
+  in the Actions cache, keyed by the recipe's hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
   `scripts/build-driver.sh` for x64 and x86, and fails if a build changes a tracked file or keeps
   a metallib header that is older than its shader sources. Then it runs
   `scripts/run-native-tests.sh` and these scripts: `test-air-versions.sh`, `test-air-forms.sh`,

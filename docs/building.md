@@ -27,11 +27,33 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
   points at the Command Line Tools, the script falls back to
   `/Applications/Xcode.app`.
 - `D9MT_JOBS=<n>` (1–999) is the most compiles `build-driver.sh`,
-  `build-air-compiler.sh` and `build-d9mtair.sh` run at once (default 12, 10
-  and 10); `build-bridge.sh` passes it on to the `build-d9mtair.sh` it runs
-  (its own compiles run one at a time). `D9MT_JOBS=1`
-  compiles one file at a time and needs the least memory. The compiles and
-  the link order are the same for any value (`scripts/test-build-jobs.sh`).
+  `build-air-compiler.sh`, `build-d9mtair.sh` and `run-native-tests.sh` run at
+  once (default 12, 10, 10 and host core count); `build-bridge.sh` passes it on
+  to the `build-d9mtair.sh` it runs (its own compiles run one at a time).
+  `D9MT_JOBS=1` compiles one file at a time and needs the least memory. The
+  compiles and the link order are the same for any value
+  (`scripts/test-build-jobs.sh`).
+- **Shared host cache (`scripts/cache-env.sh`).** Worktrees share one host cache
+  at `D9MT_CACHE_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/d9mt`):
+  - `ccache` (`$D9MT_CACHE_DIR/ccache`, `CCACHE_MAXSIZE=10G`): enabled
+    automatically in `build-driver.sh`, `build-bridge.sh`, `build-d9mtair.sh`
+    and `run-native-tests.sh` whenever `ccache` is on `PATH`, `CCACHE_DISABLE`
+    is unset and `D9MT_NO_CCACHE` is not `1`. Only `-c` compiles are wrapped;
+    `CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true` and `CCACHE_SLOPPINESS=time_macros`
+    give cross-worktree direct hits without weakening header mtime checks.
+  - Bare git mirror (`$D9MT_CACHE_DIR/mirrors/dxbc-spirv.git`): `fetch-deps.sh`
+    seeds and locks a shared bare mirror for remote `DXBC_SPIRV_URL` clones
+    (`--reference-if-able`), skips the mirror for local paths or
+    `D9MT_NO_MIRROR=1`, exits without touching mtimes when already up to date,
+    and updates only files whose contents changed on patch re-apply.
+  - Shared LLVM lookup: `build-bridge.sh` and `build-d9mtair.sh` resolve
+    `D9MT_LLVM`, then `toolchains/llvm-x86_64`, then
+    `$D9MT_CACHE_DIR/toolchains/llvm-x86_64`.
+- **Scoped verification (`scripts/verify.sh`).** Run
+  `scripts/verify.sh --scope auto|<area>...|full [--base <ref>] [--dry-run]` to
+  check only the areas touched relative to `origin/main` (`docs`, `scripts`,
+  `driver`, `bridge`, `air`, or `full`). Pure `docs` changes skip all C++
+  compiles.
 - `build-bridge.sh` ends with a smoke test that needs reference metallibs
   from `scripts/build-air-compiler.sh` (Homebrew `llvm@15` and a SPIRV-Cross
   checkout in `third_party/SPIRV-Cross`). Without them the test is skipped;

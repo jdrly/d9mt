@@ -21,6 +21,11 @@ asking or choosing an approach of your own. `docs/dev-notes/` is historical, not
   `bridge/unix/cache.c`) unless the issue needs it: it changes the AIR codegen id and costs every
   player a shader recompile, unless a lineage with byte-identity evidence carries it (ADR-0006).
   The driver and the bridge still ship from one commit.
+- Use `scripts/verify.sh --scope auto|<area>...|full` while iterating so verification matches the
+  touched areas (builds and native tests automatically share `D9MT_CACHE_DIR` with `ccache` and the
+  bare `dxbc-spirv` mirror; disable with `D9MT_NO_CCACHE=1` or `CCACHE_DISABLE`). Keep review
+  follow-ups lean: fix real findings directly without adding unjustified regression tests, and do
+  not re-run multi-round benchmarks on trivial non-perf deltas.
 - Run benchmarks only in a quiet window the maintainer has granted, never while a game runs, and
   never open a test window on the maintainer's screen.
 - Work on a branch and open a pull request into `main`. Never push to `main`, and never create

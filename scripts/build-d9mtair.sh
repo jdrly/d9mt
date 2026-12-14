@@ -17,17 +17,41 @@ OBJ="$OUT/obj"
 # D9MT_JOBS: the most compiles running at once; 1 compiles one TU at a time.
 JOBS="${D9MT_JOBS:-10}"
 [[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
+if [ -n "${D9MT_LLVM:-}" ] && [[ "$D9MT_LLVM" != /* ]]; then
+  D9MT_LLVM="$PWD/$D9MT_LLVM"
+fi
+D9MT_CCACHE=()
+if [ -f "$V2/scripts/cache-env.sh" ]; then
+  # shellcheck source=scripts/cache-env.sh
+  source "$V2/scripts/cache-env.sh"
+  d9mt_setup_ccache "$V2"
+  LLVM="$(d9mt_find_llvm "$V2")"
+else
+  LLVM="${D9MT_LLVM:-$V2/toolchains/llvm-x86_64}"
+fi
+cd "$V2"
 mkdir -p "$OBJ"
 
 # Toolchain LLVM was built with LLVM_BUILD_TOOLS=Off (no llvm-config), so
 # flags/archives are spelled out (matches `llvm-config --libs bitwriter
 # core support` on a stock 15.0.7).
-LLVM="$V2/toolchains/llvm-x86_64"
 [ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh first" >&2; exit 1; }
 
-CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden -ffile-prefix-map="$V2=."
-          -I"$DX" -I"$V2" -I"$LLVM/include"
-          -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+LLVM_MAP_FLAGS=()
+if [[ "$LLVM" != "$V2/"* ]]; then
+  LLVM_MAP_FLAGS=("-ffile-prefix-map=$LLVM=./toolchains/llvm-x86_64")
+fi
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
+            ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
+            -I./third_party/dxbc-spirv -I. -I"$(d9mt_relpath "$V2" "$LLVM/include")"
+            -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+else
+  CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden -ffile-prefix-map="$V2=."
+            ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
+            -I"$DX" -I"$V2" -I"$LLVM/include"
+            -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
+fi
 # Link the full archive set (built with no codegen targets, so it is lean);
 # ld64 dead-strips unused members. Explicit subsetting kept missing
 # transitive deps (MC/Analysis/Object behind BitcodeWriter's symtab path).
@@ -58,7 +82,9 @@ compile() { # dstvar srcs...
     dst+=("$obj")
     if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
       echo "[cc] ${src#$V2/}"
-      clang++ "${CXXFLAGS[@]}" -c "$src" -o "$obj" &
+      local csrc="$src"
+      [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
+      ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS[@]}" -c "$csrc" -o "$obj" &
       pids+=($!)
       if [ "${#pids[@]}" -ge "$JOBS" ]; then wait_batch "${pids[@]}" || rc=1; pids=(); fi
     fi
@@ -72,9 +98,15 @@ CORE_OBJS=(); compile CORE_OBJS "${IR_CORE[@]}" \
 FRONT_OBJS=(); compile FRONT_OBJS "${FRONT[@]}"
 
 echo "[d9mtair] unix .so (x86_64: wine's unix side runs under Rosetta)"
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c ./airlib/unix.cpp -o "$OBJ/airlib_unix.cpp.o"
+  UNIX_INPUT="$OBJ/airlib_unix.cpp.o"
+else
+  UNIX_INPUT="$SRC/unix.cpp"
+fi
 clang++ "${CXXFLAGS[@]}" -dynamiclib \
   -o "$OUT/d9mtair.so" \
-  "$SRC/unix.cpp" "${CORE_OBJS[@]}" "${LLVM_LIBS[@]}" \
+  "$UNIX_INPUT" "${CORE_OBJS[@]}" "${LLVM_LIBS[@]}" \
   -lm -lpthread \
   -install_name @rpath/d9mtair.so \
   -exported_symbols_list /dev/stdin <<'EOF'
@@ -87,8 +119,14 @@ EOF
 echo "  -> $OUT/d9mtair.so ($(wc -c < "$OUT/d9mtair.so") bytes)"
 
 echo "[d9mtair] loopback driver (x86_64 host)"
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c ./airlib/loopback_main.cpp -o "$OBJ/airlib_loopback_main.cpp.o"
+  LOOPBACK_INPUT="$OBJ/airlib_loopback_main.cpp.o"
+else
+  LOOPBACK_INPUT="$SRC/loopback_main.cpp"
+fi
 clang++ "${CXXFLAGS[@]}" \
-  "$SRC/loopback_main.cpp" "${FRONT_OBJS[@]}" "${CORE_OBJS[@]}" \
+  "$LOOPBACK_INPUT" "${FRONT_OBJS[@]}" "${CORE_OBJS[@]}" \
   "${LLVM_LIBS[@]}" -lm -lpthread \
   -o "$OUT/airlib_loopback"
 
@@ -113,12 +151,23 @@ EOF
 echo "[d9mtair] PE dlls (builtin file-alignment, stripped: see d9mtmetal notes)"
 mkdir -p "$OUT/i386" "$OUT/x86_64"
 # Fixed image bases: ld's automatic one hashes the -o path (see IMAGE_BASE in build-driver.sh).
-i686-w64-mingw32-gcc -shared -O2 -s -ffile-prefix-map="$V2"=. -o "$OUT/i386/d9mtair.dll" \
-  "$SRC/dll.c" -I "$SRC" "$OUT/libntdll-cx32.a" \
-  -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x6e000000
-x86_64-w64-mingw32-gcc -shared -O2 -s -ffile-prefix-map="$V2"=. -o "$OUT/x86_64/d9mtair.dll" \
-  "$SRC/dll.c" -I "$SRC" "$OUT/libntdll-cx64.a" \
-  -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x380000000
+if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
+  "${D9MT_CCACHE[@]}" i686-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I ./airlib -c ./airlib/dll.c -o "$OBJ/dll32.o"
+  i686-w64-mingw32-gcc -shared -O2 -s -o "$OUT/i386/d9mtair.dll" \
+    "$OBJ/dll32.o" "$OUT/libntdll-cx32.a" \
+    -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x6e000000
+  "${D9MT_CCACHE[@]}" x86_64-w64-mingw32-gcc -O2 "-ffile-prefix-map=$V2=." -I ./airlib -c ./airlib/dll.c -o "$OBJ/dll64.o"
+  x86_64-w64-mingw32-gcc -shared -O2 -s -o "$OUT/x86_64/d9mtair.dll" \
+    "$OBJ/dll64.o" "$OUT/libntdll-cx64.a" \
+    -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x380000000
+else
+  i686-w64-mingw32-gcc -shared -O2 -s -ffile-prefix-map="$V2"=. -o "$OUT/i386/d9mtair.dll" \
+    "$SRC/dll.c" -I "$SRC" "$OUT/libntdll-cx32.a" \
+    -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x6e000000
+  x86_64-w64-mingw32-gcc -shared -O2 -s -ffile-prefix-map="$V2"=. -o "$OUT/x86_64/d9mtair.dll" \
+    "$SRC/dll.c" -I "$SRC" "$OUT/libntdll-cx64.a" \
+    -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x380000000
+fi
 cp "$OUT/i386/d9mtair.dll" "$OUT/d9mtair32.dll"
 cp "$OUT/x86_64/d9mtair.dll" "$OUT/d9mtair64.dll"
 

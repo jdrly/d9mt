@@ -41,10 +41,39 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Classify PR scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t files < <(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docs_only=true
+          for f in "${files[@]}"; do
+            case "$f" in
+              *.md|docs/*|LICENSE|LICENSE.*|LICENSES/*|THIRD_PARTY_NOTICES*|.gitignore) ;;
+              *) docs_only=false; break ;;
+            esac
+          done
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "PR docs_only=$docs_only (${#files[@]} changed files)"
 
       # No shellcheck over scripts/ yet: the tree has 17 warnings under `shellcheck -S warning`
       # (0.11.0, 2026-11-12). actionlint runs shellcheck on the run blocks below.
@@ -59,6 +88,8 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
 
   build:
+    needs: lint
+    if: needs.lint.outputs.docs_only != 'true'
     # GitHub has no macos-27 label; its macOS 27 image with Xcode 27 is xcode-27, a public
     # preview (actions/runner-images#14404; .github/actionlint.yaml lists it). The AIR byte
     # checks compare d9mt's output with what Apple's toolchain writes for macOS 26 and 27, and
@@ -66,6 +97,8 @@ jobs:
     runs-on: xcode-27
     # About 25 minutes with LLVM in the cache, about 50 when it has to build LLVM first.
     timeout-minutes: 90
+    env:
+      CCACHE_MAXSIZE: 2G
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,7 +113,7 @@ jobs:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
           arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
-          brew install bash mingw-w64
+          brew install bash mingw-w64 ccache
           brew_bin="$(brew --prefix)/bin"
           "$brew_bin/bash" -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'
           echo "$brew_bin" >> "$GITHUB_PATH"
@@ -91,6 +124,7 @@ jobs:
           "$brew_bin/bash" --version | head -1
           x86_64-w64-mingw32-g++ --version | head -1
           clang --version | head -1
+          ccache --version | head -1
           python3 --version
 
       # Xcode 26 and later ship the Metal toolchain as a separate download. The AIR byte checks
@@ -142,6 +176,15 @@ jobs:
             toolchains/llvm-x86_64
             toolchains/llvm-build/bin/llvm-dis
           key: ${{ steps.llvm.outputs.cache-primary-key }}
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/d9mt/ccache
+          key: ccache-xcode-27-v1-${{ github.sha }}
+          restore-keys: |
+            ccache-xcode-27-v1-
 
       - name: Fetch dxbc-spirv
         run: scripts/fetch-deps.sh
@@ -459,6 +502,13 @@ jobs:
           BUILD: 1
           D9MT_JOBS: 4
         run: scripts/test-build-deps.sh
+
+      - name: Save ccache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/d9mt/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   # d9mt's AIR metallibs on a real macOS 26. macOS 26 accepts AIR 2.8 at most: a metallib tagged
   # 2.9 gave every macOS 26 player a black screen (2026-10-28, #110). The build job compiles the
