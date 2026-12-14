@@ -8,6 +8,8 @@
 //    to re-stamp every live chunk: ringMiB=3004 in a long session).
 //   clang++ -std=c++17 -I test/native/stubs -I driver/backend test/native/upload_ring_test.cpp driver/backend/mtl_ring.cpp -o /tmp/urt && /tmp/urt
 #include "mtl_ring.h"
+#include "../util/util_error.h"
+#include <windows.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -32,9 +34,49 @@ static std::unordered_set<obj_handle_t> g_alive;
 static uint64_t g_completed = 0u;
 static bool     g_teardown = false;
 
+enum class Failure { None, Host, Metal, Mapping, ZeroAddress, AddressOverflow };
+static Failure g_failure = Failure::None;
+static unsigned g_hostCalls, g_metalCalls, g_created;
+static std::unordered_set<void*> g_hosts;
+
+void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
+  g_hostCalls++;
+  if (g_failure == Failure::Host || size == UINT32_MAX)
+    return nullptr;
+  void* host = std::malloc(size);
+  CHECK(host && g_hosts.insert(host).second);
+  return host;
+}
+
+int VirtualFree(void* host, size_t size, unsigned flags) {
+  CHECK(size == 0 && flags == MEM_RELEASE);
+  CHECK(g_hosts.erase(host) == 1u);
+  std::free(host);
+  return 1;
+}
+
+struct RecordingStopped { };
+void* GetStdHandle(unsigned) { return nullptr; }
+int WriteFile(void*, const void*, unsigned, unsigned*, void*) { return 1; }
+void* GetCurrentProcess() { return nullptr; }
+int TerminateProcess(void*, unsigned code) {
+  CHECK(code == ERROR_NOT_ENOUGH_MEMORY);
+  throw RecordingStopped();
+}
+
 extern "C" obj_handle_t MTLDevice_newBuffer(obj_handle_t, WMTBufferInfo* info) {
+  g_metalCalls++;
+  CHECK(info->memory.get() != nullptr);
+  if (g_failure == Failure::Metal)
+    return 0u;
   const obj_handle_t h = g_nextHandle++;
   info->gpu_address = uint64_t(uintptr_t(info->memory.get()));
+  if (g_failure == Failure::Mapping)
+    info->memory.set(nullptr);
+  if (g_failure == Failure::ZeroAddress)
+    info->gpu_address = 0u;
+  if (g_failure == Failure::AddressOverflow)
+    info->gpu_address = UINT64_MAX - 1u;
   g_alive.insert(h);
   return h;
 }
@@ -42,15 +84,14 @@ extern "C" obj_handle_t MTLDevice_newBuffer(obj_handle_t, WMTBufferInfo* info) {
 extern "C" void NSObject_retain(obj_handle_t) { }
 
 extern "C" void NSObject_release(obj_handle_t h) {
-  // Chunk buffers go through MtlResidencyTracker::allocDestroyed.
-  CHECK(h == 0u);
+  CHECK(g_alive.erase(h) == 1u);
 }
 
 namespace dxvk::backend {
 
   MtlResidencyTracker::MtlResidencyTracker(obj_handle_t, obj_handle_t, bool) { }
   MtlResidencyTracker::~MtlResidencyTracker() { }
-  void MtlResidencyTracker::allocCreated(obj_handle_t, uint64_t) { }
+  void MtlResidencyTracker::allocCreated(obj_handle_t, uint64_t) { g_created++; }
 
   void MtlResidencyTracker::allocDestroyed(obj_handle_t alloc, void* hostMem, uint64_t, uint64_t) {
     CHECK(g_alive.erase(alloc) == 1u);
@@ -58,7 +99,7 @@ namespace dxvk::backend {
       auto it = g_lastUse.find(alloc);
       CHECK(it == g_lastUse.end() || it->second <= g_completed);  // no GPU read of freed memory
     }
-    std::free(hostMem);
+    VirtualFree(hostMem, 0, MEM_RELEASE);
   }
 
 }
@@ -97,6 +138,7 @@ struct Harness {
     RingSlice s = ring.allocate(size, align);
     CHECK(s.cpuPtr != nullptr && g_alive.count(s.buffer) == 1u);
     CHECK(s.offset % align == 0u);
+    CHECK(s.gpuAddress == uintptr_t(s.cpuPtr) && s.gpuAddress > s.offset);
     if (s.buffer != front) {
       // A chunk entering the bump slot, fresh or reused: nothing in flight may still read it.
       auto it = g_lastUse.find(s.buffer);
@@ -283,7 +325,72 @@ static void simulate(uint32_t seed, uint32_t keepIdle, bool legacy) {
     (unsigned long long)(peak >> 10), h.ring.freeChunks());
 }
 
+static void allocationFailures() {
+  MtlResidencyTracker residency{0u, 0u};
+  for (auto failure : { Failure::Host, Failure::Metal, Failure::Mapping,
+                        Failure::ZeroAddress, Failure::AddressOverflow }) {
+    g_failure = failure;
+    g_created = g_metalCalls = 0;
+    try {
+      UploadRing ring(1u, Chunk, &residency);
+      CHECK(false);
+    } catch (const dxvk::DxvkError&) { }
+    CHECK(g_created == 0 && g_alive.empty() && g_hosts.empty());
+    CHECK(g_metalCalls == (failure == Failure::Host ? 0u : 1u));
+
+    g_failure = Failure::None;
+    {
+      Harness h(Chunk);
+      h.alloc(Chunk - 256);
+      g_failure = failure;
+      g_metalCalls = 0;
+      try {
+        h.ring.allocate(Chunk, 256);
+        CHECK(false);
+      } catch (RecordingStopped&) { }
+      CHECK(g_metalCalls == (failure == Failure::Host ? 0u : 1u));
+      CHECK(g_created == 1 && g_alive.size() == 1 && g_hosts.size() == 1);
+      CHECK(h.ring.liveChunks() == 1 && h.ring.allocatedBytes() == Chunk);
+      g_failure = Failure::None;
+      CHECK(h.alloc(256).offset == Chunk - 256);
+      h.submit();
+      h.gpuComplete(1);
+    }
+    CHECK(g_alive.empty() && g_hosts.empty());
+  }
+}
+
+static void allocationLimits() {
+  g_hostCalls = 0;
+  try {
+    UploadRing ring(1u, 1ull << 32, nullptr);
+    CHECK(false);
+  } catch (const dxvk::DxvkError&) { }
+  CHECK(g_hostCalls == 0);
+
+  Harness h(Chunk);
+  h.alloc(16);
+  g_hostCalls = 0;
+  auto reject = [&](uint64_t size, uint64_t align) {
+    try {
+      h.ring.allocate(size, align);
+      CHECK(false);
+    } catch (RecordingStopped&) { }
+  };
+  reject(0, 16);
+  reject(1, 0);
+  reject(1, 3);
+  reject(UINT64_MAX, 16);
+  reject(1ull << 32, 16);
+  CHECK(g_hostCalls == 0);
+  reject(UINT32_MAX, 16);
+  CHECK(g_hostCalls == 1);
+  CHECK(h.ring.allocatedBytes() == Chunk && h.alloc(16, 16).offset == 16);
+}
+
 int main() {
+  allocationFailures();
+  allocationLimits();
   earlyRetireWhileRecording();
   exactRetireOfUnusedRotation();
   frontStaysLive();

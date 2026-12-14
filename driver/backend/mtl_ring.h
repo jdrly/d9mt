@@ -72,7 +72,7 @@ private:
   std::vector<Chunk> m_live;
   std::vector<Chunk> m_free;
 
-  Chunk createChunk(uint64_t minSize);
+  bool acquireChunk(uint64_t size);
 
   void destroyChunk(Chunk& chunk);
 

@@ -2,62 +2,59 @@
 
 #include <windows.h>
 
+#include <cstdlib>
+#include <memory>
+
+#include "../util/util_error.h"
+
 namespace dxvk::backend {
 
 UploadRing::UploadRing(obj_handle_t device, uint64_t chunkSize, MtlResidencyTracker* residency,
                        uint32_t keepIdle, bool legacy)
 : m_device(device), m_chunkSize(chunkSize), m_residency(residency), m_keepIdle(keepIdle), m_legacy(legacy) {
-  m_live.push_back(createChunk(m_chunkSize));
+  if (!acquireChunk(m_chunkSize))
+    throw DxvkError("UploadRing: initial allocation failed");
 }
 
 UploadRing::~UploadRing() {
-  for (auto& chunk : m_live) {
-    if (m_residency)
-      m_residency->allocDestroyed(chunk.buffer.detach(), chunk.cpuPtr, 0u, chunk.size);
-  }
-  for (auto& chunk : m_free) {
-    if (m_residency)
-      m_residency->allocDestroyed(chunk.buffer.detach(), chunk.cpuPtr, 0u, chunk.size);
-  }
+  for (auto& chunk : m_live)
+    destroyChunk(chunk);
+  for (auto& chunk : m_free)
+    destroyChunk(chunk);
+}
+
+[[noreturn]] static void recordingFailed() {
+  constexpr char message[] = "D9MT: upload ring allocation failed during recording, ending the game\n";
+  DWORD written = 0;
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, sizeof(message) - 1, &written, nullptr);
+  TerminateProcess(GetCurrentProcess(), ERROR_NOT_ENOUGH_MEMORY);
+  std::abort();
 }
 
 RingSlice UploadRing::allocate(uint64_t size, uint64_t align) {
+  if (!size || !align || (align & (align - 1u)))
+    recordingFailed();
+
   Chunk* cur = &m_live.front();
+  const uint64_t padding = -cur->used & (align - 1u);
+  const uint64_t remaining = cur->size - cur->used;
+  if (padding > remaining || size > remaining - padding) {
+    if (!acquireChunk(size))
+      recordingFailed();
 
-  uint64_t offset = (cur->used + align - 1u) & ~(align - 1u);
-
-  if (offset + size > cur->size) {
+    cur = &m_live.front();
     // If the command buffer being recorded allocated from the outgoing
     // chunk, onSubmit() hasn't stamped that use yet: its old stamp (or 0
     // for a fresh chunk) must not let onComplete() retire it, e.g. from
     // endFrame(), which runs before the frame is submitted. Otherwise its
     // stamp already is the last submission that used it.
-    if (cur->pending)
-      cur->retireSerial = ~0ull;
-
-    Chunk next;
-
-    // Most recently freed first (warm), so the front of m_free goes idle.
-    // Legacy: oldest freed first.
-    const size_t n = m_free.size();
-    for (size_t k = 0u; k < n; k++) {
-      const size_t i = m_legacy ? k : n - 1u - k;
-      if (m_free[i].size >= size) {
-        next = std::move(m_free[i]);
-        m_free.erase(m_free.begin() + i);
-        break;
-      }
-    }
-
-    if (!next.buffer)
-      next = createChunk(size > m_chunkSize ? size : m_chunkSize);
-
-    next.used = 0u;
-    m_live.insert(m_live.begin(), std::move(next));
-    cur = &m_live.front();
-    offset = 0u;
+    if (m_live[1].pending)
+      m_live[1].retireSerial = ~0ull;
+  } else {
+    cur->used += padding;
   }
 
+  const uint64_t offset = cur->used;
   cur->used = offset + size;
   cur->pending = true;
 
@@ -118,14 +115,39 @@ void UploadRing::destroyChunk(Chunk& chunk) {
   // Already retired by the GPU: removal is due at the next serialRetired().
   if (m_residency)
     m_residency->allocDestroyed(chunk.buffer.detach(), chunk.cpuPtr, 0u, chunk.size);
+  else {
+    chunk.buffer.reset();
+    VirtualFree(chunk.cpuPtr, 0, MEM_RELEASE);
+  }
   chunk.cpuPtr = nullptr;
 }
 
-UploadRing::Chunk UploadRing::createChunk(uint64_t minSize) {
+bool UploadRing::acquireChunk(uint64_t size) try {
+  if (!size || size > SIZE_T(-1))
+    return false;
+
+  const size_t n = m_free.size();
+  for (size_t k = 0u; k < n; k++) {
+    const size_t i = m_legacy ? k : n - 1u - k;
+    if (m_free[i].size >= size) {
+      m_live.insert(m_live.begin(), std::move(m_free[i]));
+      m_free.erase(m_free.begin() + i);
+      m_live.front().used = 0u;
+      return true;
+    }
+  }
+
+  const uint64_t minSize = size > m_chunkSize ? size : m_chunkSize;
+  if (minSize > UINT64_MAX - m_totalBytes)
+    return false;
+
   // CPU-visible memory must live in our address space (32-bit process); unix-side pointers are unreachable here.
   // Fresh VirtualAlloc pages are zero already; the ring is write-before-read anyway.
-  void* host = VirtualAlloc(nullptr, SIZE_T(minSize),
-    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  auto release = [](void* p) { VirtualFree(p, 0, MEM_RELEASE); };
+  std::unique_ptr<void, decltype(release)> host(VirtualAlloc(nullptr, SIZE_T(minSize),
+    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), release);
+  if (!host)
+    return false;
 
   WMTBufferInfo info = {};
   info.length = minSize;
@@ -133,21 +155,28 @@ UploadRing::Chunk UploadRing::createChunk(uint64_t minSize) {
       WMTResourceStorageModeShared
     | WMTResourceCPUCacheModeWriteCombined
     | WMTResourceHazardTrackingModeUntracked);
-  info.memory.set(host);
+  info.memory.set(host.get());
 
   obj_handle_t handle = MTLDevice_newBuffer(m_device, &info);
 
   Chunk chunk;
   chunk.buffer = WmtBuffer::adopt(handle);
-  chunk.cpuPtr = info.memory.get();
+  if (!handle || info.memory.get_accessible_or_null() != host.get()
+      || !info.gpu_address || minSize - 1u > UINT64_MAX - info.gpu_address)
+    return false;
+
+  chunk.cpuPtr = host.get();
   chunk.gpuAddress = info.gpu_address;
   chunk.size = minSize;
-  chunk.used = 0u;
+  m_live.insert(m_live.begin(), std::move(chunk));
+  host.release();
   m_totalBytes += minSize;
 
   if (m_residency)
     m_residency->allocCreated(handle, minSize);
-  return chunk;
+  return true;
+} catch (const std::bad_alloc&) {
+  return false;
 }
 
 }
