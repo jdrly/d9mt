@@ -63,6 +63,7 @@ int main() {
   rs.v[rstats::ShadowRenames]   = 60u * 8u;
   rs.v[rstats::ShadowFbPool]    = 1u;
   rs.v[rstats::ShadowFbTransfer] = 2u;
+  rs.v[rstats::ShadowFbAllocation] = 3u;
   stats::CompileTotals ct;
   ct.shaders = 3u; ct.psos = 2u; ct.waits = 1u; ct.waitsNs = 12500000u;
   stats::Extra extra;
@@ -123,7 +124,7 @@ int main() {
   CHECK(has(line, " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0 upSpec=4.0 upSpecKiB=0.3 upWrap=1.00"
                   " | splitMiBSubmit=315.0 splitMiBXfer=0.0 splitMiBClear=105.0 splitMiBOther=0.0"
                   " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0"
-                  " shReord=9.0 shRen=8.0 shFb=1/0/0/0/0/0/2/0/0/0"
+                  " shReord=9.0 shRen=8.0 shFb=1/0/0/0/0/0/2/0/0/0 shFbAlloc=3"
                   " | lockCs=1/1.50ms lockGpu=2/4.25ms lockStatic=2 demoted=1 readWait=1/2.00ms"));
   { // #80: countSplit (splitCheck's classification) picks the first reason that holds, and the
     // reasons' bytes add up to SplitBytes.

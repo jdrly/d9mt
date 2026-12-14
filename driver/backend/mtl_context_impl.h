@@ -254,6 +254,7 @@ namespace dxvk::backend {
     // rest of the current frame (Option A).
     enum class ShadowFallbackReason : uint8_t {
       Pool,
+      Allocation,
       NotFresh,
       TargetSampled,
       VisitSamples,
