@@ -422,7 +422,7 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 
 **Risk:**
 - Direct presentation: compare the HUD before and after.
-- The MetalFX path and the compute copy need `framebufferOnly = false`. Keep the compute copy as the fallback and switch the layer property only when the render path is in use.
+- The compute copy needs `framebufferOnly = false`. Keep the compute copy as the fallback and switch the layer property only when the render path is in use.
 
 ### 6. Hoist VB/IB uploads by default
 
@@ -552,3 +552,25 @@ This needs a SWTOR on Mac build with this `d3d9.dll`. `winemetal.so` is unchange
 ### 8.4 Found on the way
 
 On `main`, StretchRect with a filter between two render-target textures of different sizes (`blitTextureView`) leaves the destination black (`code_srgb_view`, bottom-left pair). This branch doesn't change it. It is #14, fixed on `fix/blit-views`: texture views were always null.
+
+### MetalFX present
+
+Only `D9MT_METALFX=1` requests spatial scaling. Full-frame, single-sample SDR BGRA8
+inputs smaller than the drawable in both dimensions and with the same aspect ratio
+use perceptual processing. A same-size present skips MetalFX.
+
+The CS thread shares one scaler across up to three private outputs for the current
+input and output dimensions. Each slot has a command allocator. A slot is reusable
+only after its serial completes. A single 128 MiB private Metal heap per device
+bounds all outputs, including old sizes still held by submissions or residency.
+It is allocated on demand and stays until device teardown. The cap excludes MetalFX's
+internal allocations. A busy pool or failed allocation or encode selects linear blits
+until the dimensions change. Missing API support disables further attempts.
+
+The scaler records into a separate command buffer so an exception can discard that
+buffer before submission. The original buffer, including deferred renders and resolves,
+runs first in the same commit. Queue barriers cover all stages before and after the
+scaler. The final transfer copies into a matching drawable that permits copies, or
+renders a 1:1 nearest blit for a framebuffer-only drawable. The transfer and canary
+share the scaler's command buffer. The submission holds the source, slot and drawable
+until retirement (ADR-0001).

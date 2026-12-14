@@ -124,6 +124,24 @@ names the runner of each test it skips, among them `state_cache_test`
 by hand under Wine (the build line is in each source). A test in neither list fails
 the run, and so does any failing or unbuildable test (exit status 1).
 
+## MetalFX present
+
+The commit guard in `scripts/test-residency.sh` tests switch parsing, slot reuse,
+held submissions across resizes, allocation backoff and drawable routing. To run
+just the MetalFX cases with ASan and UBSan on Linux or macOS, use
+
+```bash
+out=build/native-tests/metalfx-guard
+python3 -I test/native/commit_guard_extract.py driver/backend/mtl_context_record.cpp "$out"
+c++ -std=c++17 -I "$out" -fsanitize=address,undefined -fno-sanitize-recover=all \
+  test/native/commit_guard_test.cpp -o "$out/test"
+"$out/test" --metalfx
+```
+
+This mocks the bridge results. Check the actual selector and texture usage on a Mac
+with the scaled present in bindbench, `D9MT_METALFX=1`, `MTL_DEBUG_LAYER=1` and
+`D9MT_LIFETIME_CHECK=1`. Repeat with deferred passes and compare the off runs to base.
+
 ## Tests with their own runners
 
 `scripts/test-state-cache.sh` runs the pipeline state cache tests (file

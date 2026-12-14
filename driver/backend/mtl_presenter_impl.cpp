@@ -186,19 +186,24 @@ namespace dxvk::backend {
 
       Rc<MtlTextureImpl> tex = new MtlTextureImpl();
       tex->drawable    = true;
-      obj_handle_t drawableTex = MetalDrawable_texture(drawable);
+      uint32_t format = 0;
+      obj_handle_t drawableTex = MetalDrawable_textureInfo(drawable, &image.framebufferOnly, &format);
+      if (!drawableTex || !format) {
+        NSObject_release(drawable);
+        return {};
+      }
       lifetime::markDrawable(drawableTex);
       // A reference of the wrapper's own: copyTexture keeps the wrapper until the command
       // buffer that writes the drawable has retired, not only Core Animation's reference.
       tex->owned       = WmtTexture::retain(drawableTex);
       tex->texture.tex = drawableTex;
-      tex->format      = desc.imageFormat;
+      tex->format      = MtlFormat(format);
       uint32_t dw = uint32_t(MTLTexture_width(drawableTex));
       uint32_t dh = uint32_t(MTLTexture_height(drawableTex));
       tex->extent      = { dw ? dw : desc.imageExtent.width,
                            dh ? dh : desc.imageExtent.height, 1u };
       tex->m_info.type        = MtlImageType::e2D;
-      tex->m_info.format      = desc.imageFormat;
+      tex->m_info.format      = MtlFormat(format);
       tex->m_info.extent      = { tex->extent.width, tex->extent.height, 1u };
       tex->m_info.mipLevels   = 1u;
       tex->m_info.numLayers   = 1u;
@@ -210,7 +215,7 @@ namespace dxvk::backend {
       Rc<MtlTextureViewImpl> view = new MtlTextureViewImpl();
       view->view.tex   = drawableTex;
       view->image      = tex.ptr();
-      view->key.format = desc.imageFormat;
+      view->key.format = MtlFormat(format);
 
       image.texture    = tex;
       image.view       = view;

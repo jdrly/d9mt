@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "../../bridge/winemetal.h"
+#include "../../driver/mtl/mtl_metalfx.h"
 #include "../../driver/util/util_exit_trace.h"
 #include "commit_path_sig.h"
 
@@ -50,7 +51,11 @@ extern "C" void MTL4CommandBuffer_beginCommandBuffer(obj_handle_t, obj_handle_t)
 extern "C" obj_handle_t MTLDevice_newMTL4CommandBuffer(obj_handle_t) { g.newCmdbufs++; return g_nextCmdbuf++; }
 extern "C" void MTLCommandEncoder_endEncoding(obj_handle_t) { }
 extern "C" void NSObject_release(obj_handle_t) { }
-extern "C" void MTL4CommandQueue_commit(obj_handle_t, const obj_handle_t*, uint64_t) { g.queueCommits++; }
+static std::vector<obj_handle_t> committed;
+extern "C" void MTL4CommandQueue_commit(obj_handle_t, const obj_handle_t* buffers, uint64_t count) {
+  g.queueCommits++;
+  committed.assign(buffers, buffers + count);
+}
 
 namespace dxvk {
   namespace str { template<typename... T> std::string format(const T&...) { return std::string(); } }
@@ -146,10 +151,17 @@ namespace dxvk::backend {
     void abandon() { g.abandons++; isAbandoned = true; }
     uint64_t onSubmit(obj_handle_t) { g.onSubmit++; return next++; }
     uint64_t nextSerial() const { return next; }
-    std::unique_ptr<RetireBatch> retireBatch(uint64_t, std::unique_ptr<RetireBatch>&&) { g.retireBatch++; return std::make_unique<RetireBatch>(); }
+    std::vector<std::unique_ptr<RetireBatch>> held;
+    bool hold = false;
+    std::unique_ptr<RetireBatch> retireBatch(uint64_t, std::unique_ptr<RetireBatch>&& batch) {
+      g.retireBatch++;
+      if (hold)
+        held.push_back(std::move(batch));
+      return std::make_unique<RetireBatch>();
+    }
     void retireAfter(uint64_t, std::function<void()> f) { g.retireAfter++; retirements.push_back(std::move(f)); }
     void waitFor(uint64_t) { g.waits++; }
-    uint64_t completedSerial() { return next - 1u; }
+    uint64_t completedSerial() { return hold ? 0u : next - 1u; }
     void processRetirements(uint64_t) { g.processed++; }
   };
   struct FakeResidency {
@@ -181,6 +193,7 @@ namespace dxvk::backend {
 
     FakeDevice*      m_device = nullptr;
     WmtCommandBuffer m_cmdbuf, m_initCmdbuf;
+    obj_handle_t     m_fxPrefix = 0u;
     obj_handle_t     m_initEncoder = 0u;
     obj_handle_t     m_allocator = 0xa1u;
     std::vector<uint64_t> m_allocatorSerial = std::vector<uint64_t>(4u, 0u);
@@ -255,7 +268,119 @@ struct Setup {
   }
 };
 
-int main() {
+struct Slot : FakeResource {
+  std::shared_ptr<int> scaler;
+  std::shared_ptr<int> output;
+};
+
+static void testMetalFX() {
+  assert(!fx::enabled(nullptr));
+  for (auto v : { "", "0", "01", "true", "1 ", "2" })
+    assert(!fx::enabled(v));
+  assert(fx::enabled("1"));
+  assert(fx::eligible(1920, 1080, 3840, 2160));
+  assert(!fx::eligible(1920, 1080, 1920, 1080));
+  assert(!fx::eligible(1920, 1080, 3840, 2200));
+  assert(!fx::eligible(1920, 1080, 1280, 720));
+  assert(!fx::eligible(0, 0, 3840, 2160));
+  assert(fx::copyAllowed(false, 80, 80));
+  assert(!fx::copyAllowed(true, 80, 80));
+  assert(!fx::copyAllowed(false, 80, 81));
+
+  using Ref = std::shared_ptr<Slot>;
+  using Frame = std::vector<std::shared_ptr<void>>;
+  FakeDevice device;
+  device.subs.hold = true;
+  std::weak_ptr<FakeResource> sources[5], drawables[5];
+  std::weak_ptr<int> outputs[5], scalers[5];
+  std::shared_ptr<FakeResource> boundInput;
+  std::shared_ptr<int> boundOutput;
+  {
+    MtlContextImpl ctx;
+    ctx.m_device = &device;
+    fx::Pool<Ref> pool;
+    for (unsigned i = 0; i < 5; i++) {
+      auto input = std::make_shared<FakeResource>();
+      auto drawable = std::make_shared<FakeResource>();
+      auto slot = pool.acquire({1920, 1080, 3840 + i / 2 * 16, 2160 + i / 2 * 9}, 0,
+        [](const Ref& first) {
+          return std::make_shared<Slot>(Slot{{}, first ? first->scaler : std::make_shared<int>(), std::make_shared<int>()});
+        });
+      assert(slot);
+      boundInput = input;
+      boundOutput = slot->output;
+      sources[i] = input;
+      drawables[i] = drawable;
+      outputs[i] = slot->output;
+      scalers[i] = slot->scaler;
+      ctx.m_currentSerial = i + 1;
+      ctx.m_initCmdbuf = WmtCommandBuffer::adopt(1);
+      ctx.m_initEncoder = 4;
+      ctx.m_fxPrefix = 2;
+      ctx.m_cmdbuf = WmtCommandBuffer::adopt(3);
+      fx::record(ctx.m_keepAlive, input, drawable, slot, ctx.m_currentSerial);
+      ctx.submit(false);
+      assert((committed == std::vector<obj_handle_t>{1, 2, 3}));
+      assert(!ctx.m_fxPrefix && input->serial == i + 1 && drawable->serial == i + 1);
+    }
+    assert(scalers[0].lock() == scalers[1].lock());
+    assert(outputs[0].lock() != outputs[1].lock());
+    assert(scalers[1].lock() != scalers[2].lock());
+  }
+  boundInput.reset();
+  boundOutput.reset();
+  for (unsigned i = 0; i < 5; i++) {
+    assert(!sources[i].expired() && !drawables[i].expired());
+    assert(!outputs[i].expired() && !scalers[i].expired());
+    device.subs.held.at(i).reset();
+    assert(sources[i].expired() && drawables[i].expired() && outputs[i].expired());
+    assert(scalers[i].expired() == (i % 2 == 1 || i == 4));
+  }
+
+  fx::Pool<Ref> pool;
+  fx::Key key{1920, 1080, 3840, 2160};
+  int attempts = 0;
+  auto create = [&](const Ref&) { ++attempts; return std::make_shared<Slot>(); };
+  fx::Pool<Ref> missingSelector;
+  assert(!missingSelector.acquire(key, 0, [&](const Ref&) { return missingSelector.fail(WMTFXUnsupported); }));
+  assert(!missingSelector.acquire({1280, 720, 1920, 1080}, 0, create) && !attempts);
+  assert(!pool.acquire({1280, 720, 1920, 1080}, 0, [&](const Ref&) { return pool.fail(WMTFXCreationFailed); }));
+  assert(!pool.acquire({1280, 720, 1920, 1080}, 0, create) && !attempts);
+  Frame held;
+  auto first = pool.acquire(key, 0, create);
+  fx::record(held, first, first, first, 1);
+  assert(pool.acquire(key, 1, create) == first && attempts == 1);
+  for (unsigned i = 2; i <= 4; ++i) {
+    auto slot = pool.acquire(key, 1, create);
+    assert(slot);
+    fx::record(held, slot, slot, slot, i);
+  }
+  assert(!pool.acquire(key, 1, create));
+  assert(!pool.acquire(key, 4, create) && attempts == 3);
+  key[2] += 16;
+  key[3] += 9;
+  const uint64_t bytes = 40ull << 20;
+  std::weak_ptr<Slot> old = first;
+  first.reset();
+  assert(!old.expired());
+  assert(WMTFXFits(0, WMT_FX_HEAP_BYTES));
+  assert(!WMTFXFits(UINT64_MAX, 1));
+  assert(!WMTFXFits(0, UINT64_MAX));
+  assert(!pool.acquire(key, 4, [&](const Ref& ref) {
+    return WMTFXFits(3 * bytes, bytes) ? create(ref) : pool.fail(WMTFXPressure);
+  }));
+  held.clear();
+  assert(old.expired());
+  assert(!pool.acquire(key, 4, create) && attempts == 3);
+  key[2] += 16;
+  key[3] += 9;
+  assert(pool.acquire(key, 4, create));
+}
+
+int main(int argc, char** argv) {
+  testMetalFX();
+  if (argc == 2 && std::string(argv[1]) == "--metalfx")
+    return 0;
   for (bool withInit : { false, true }) {
     const char* tag = withInit ? " (with hoisted uploads)" : "";
     char what[128];

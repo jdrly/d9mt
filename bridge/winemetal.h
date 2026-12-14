@@ -1834,14 +1834,35 @@ WINEMETAL_API void DeveloperHUDProperties_updateLabel(obj_handle_t obj, obj_hand
 
 WINEMETAL_API void DeveloperHUDProperties_remove(obj_handle_t obj, obj_handle_t label);
 
+WINEMETAL_API obj_handle_t MetalDrawable_textureInfo(obj_handle_t drawable, bool *framebuffer_only, uint32_t *format);
 WINEMETAL_API obj_handle_t MetalDrawable_texture(obj_handle_t drawable);
 
 WINEMETAL_API obj_handle_t MetalLayer_nextDrawable(obj_handle_t layer);
 
 WINEMETAL_API bool MTLDevice_supportsFXSpatialScaler(obj_handle_t device);
 
-WINEMETAL_API obj_handle_t MTLDevice_newMTL4SpatialScaler(obj_handle_t device, obj_handle_t compiler, const struct WMTFXSpatialScalerInfo *info);
-WINEMETAL_API void MTL4CommandBuffer_encodeSpatialScale(obj_handle_t cmdbuf, obj_handle_t scaler, obj_handle_t color, obj_handle_t output);
+enum WMTFXStatus : uint32_t {
+  WMTFXSuccess, WMTFXUnsupported, WMTFXInvalid, WMTFXCreationFailed, WMTFXPressure, WMTFXEncodeFailed
+};
+
+#define WMT_FX_HEAP_BYTES (128ull << 20)
+
+static inline bool WMTFXFits(uint64_t used, uint64_t required) {
+  return required && used <= WMT_FX_HEAP_BYTES && required <= WMT_FX_HEAP_BYTES - used;
+}
+
+struct WMTFXSlot {
+  struct WMTFXSpatialScalerInfo info;
+  obj_handle_t heap;
+  obj_handle_t scaler;
+  obj_handle_t output;
+  uint64_t resource_id;
+  uint64_t bytes;
+  uint32_t usage;
+};
+
+WINEMETAL_API enum WMTFXStatus MTLDevice_newMTL4SpatialScaler(obj_handle_t device, obj_handle_t compiler, struct WMTFXSlot *slot);
+WINEMETAL_API bool MTL4CommandBuffer_encodeSpatialScale(obj_handle_t cmdbuf, obj_handle_t scaler, obj_handle_t color, obj_handle_t output);
 
 WINEMETAL_API bool MTLDevice_supportsFXTemporalScaler(obj_handle_t device);
 

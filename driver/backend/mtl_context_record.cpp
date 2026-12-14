@@ -206,11 +206,6 @@ namespace dxvk::backend {
     // latest when the device drains.
     if (m_retire != nullptr && !m_retire->empty())
       m_device->submissions().retireBatch(m_device->submissions().nextSerial(), std::move(m_retire));
-    for (auto& kv : m_fxScalers) {
-      const obj_handle_t scaler = kv.second.scaler;
-      m_device->submissions().retireAfter(m_device->submissions().nextSerial(),
-        [scaler] () { NSObject_release(scaler); });
-    }
     if (m_visBuffer) {
       m_device->residency().allocDestroyed(m_visBuffer.detach(), m_visCpu,
         m_device->submissions().nextSerial(), uint64_t(kVisSlots) * 8u);
@@ -354,7 +349,7 @@ namespace dxvk::backend {
   bool MtlContextImpl::commitRecorded() {
     MTL4CommandBuffer_endCommandBuffer(m_cmdbuf.handle());
 
-    obj_handle_t cbs[2] = { };
+    obj_handle_t cbs[3] = { };
     uint32_t     cbCount = 0u;
     if (m_initCmdbuf) {
       /* Hoisted uploads run first; the producer barrier orders them ahead of
@@ -366,6 +361,8 @@ namespace dxvk::backend {
       MTL4CommandBuffer_endCommandBuffer(m_initCmdbuf.handle());
       cbs[cbCount++] = m_initCmdbuf.handle();
     }
+    if (m_fxPrefix)
+      cbs[cbCount++] = std::exchange(m_fxPrefix, 0u);
     cbs[cbCount++] = m_cmdbuf.handle();
 
     // The GPU stopped (D9MT-GPU-HUNG): the process is ending, nothing more goes to the dead queue

@@ -24,6 +24,13 @@ struct unixcall_generic_obj_noret {
   obj_handle_t handle;
 };
 
+struct unixcall_drawable_texture {
+  obj_handle_t handle;
+  obj_handle_t ret;
+  uint32_t framebuffer_only;
+  uint32_t format;
+};
+
 struct unixcall_generic_obj_obj_ret {
   obj_handle_t handle;
   obj_handle_t ret;
@@ -275,8 +282,8 @@ struct unixcall_mtldevice_newfxspatialscaler {
 struct unixcall_mtldevice_new_mtl4fxspatialscaler {
   obj_handle_t device;
   obj_handle_t compiler;
-  struct WMTConstMemoryPointer info;
-  obj_handle_t ret;
+  struct WMTMemoryPointer slot;
+  enum WMTFXStatus status;
 };
 
 struct unixcall_mtl4commandbuffer_spatial_scale {
@@ -284,6 +291,7 @@ struct unixcall_mtl4commandbuffer_spatial_scale {
   obj_handle_t scaler;
   obj_handle_t color;
   obj_handle_t output;
+  uint32_t success;
 };
 
 struct unixcall_mtlcommandbuffer_temporal_scale {

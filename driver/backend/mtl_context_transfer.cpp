@@ -1045,82 +1045,132 @@ namespace dxvk::backend {
     });
   }
 
-  bool MtlContextImpl::presentUpscale(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) {
-    static const bool enabled = std::getenv("D9MT_METALFX") != nullptr;
-    if (!enabled || m_fxUnsupported)
-      return false;
-    auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
-    auto* s = static_cast<MtlTextureImpl*>(src.ptr());
-    if (!d || !s)
+  void MtlContextImpl::logFx(WMTFXStatus status) {
+    const uint32_t bit = 1u << status;
+    if (m_fxLogged & bit)
+      return;
+    m_fxLogged |= bit;
+    if (status == WMTFXSuccess) {
+      Logger::info("MetalFX spatial scaling enabled");
+      return;
+    }
+    const char* reasons[] = { "", "unsupported device or selector", "invalid configuration",
+      "scaler creation failed", "output pool busy or out of memory", "encoding failed" };
+    Logger::warn(str::format("MetalFX: ", reasons[status], ", using linear blit"));
+  }
+
+  Rc<MtlContextImpl::FxSlot> MtlContextImpl::createFxSlot(const Rc<FxSlot>& first) {
+    const auto& key = m_fx.key;
+    WMTFXSlot data = {};
+    data.info = { WMTPixelFormatBGRA8Unorm, WMTPixelFormatBGRA8Unorm, key[0], key[1], key[2], key[3] };
+    data.heap = m_device->m_fxHeap.handle();
+    data.scaler = first ? first->scaler.handle() : 0;
+    WMTFXStatus status = MTLDevice_newMTL4SpatialScaler(
+      m_device->wmtDevice(), m_device->wmtCompiler(), &data);
+    if (status != WMTFXSuccess) {
+      logFx(status);
+      return m_fx.fail(status);
+    }
+    if (!m_device->m_fxHeap)
+      m_device->m_fxHeap = decltype(m_device->m_fxHeap)::adopt(data.heap);
+
+    Rc<FxSlot> slot = new FxSlot();
+    slot->scaler = decltype(slot->scaler)::adopt(data.scaler);
+    Rc<MtlTextureImpl> tex = new MtlTextureImpl();
+    tex->owned = WmtTexture::adopt(data.output);
+    tex->texture.tex = data.output;
+    tex->gpuResourceId = data.resource_id;
+    tex->format = MtlFormat::BGRA8Unorm;
+    tex->extent = { key[2], key[3], 1 };
+    tex->m_info.format = tex->format;
+    tex->m_info.extent = tex->extent;
+    tex->m_info.usage = data.usage;
+    tex->bytes = data.bytes;
+    tex->residencyDevice = m_device.ptr();
+    m_device->memAdd(tex->info.category, data.bytes);
+    m_device->residency().allocCreated(data.output, data.bytes);
+
+    Rc<MtlTextureViewImpl> view = new MtlTextureViewImpl();
+    view->view.tex = data.output;
+    view->gpuResourceId = data.resource_id;
+    view->key.format = tex->format;
+    view->image = tex;
+    slot->output = view;
+    slot->allocator = WmtAllocator::adopt(MTLDevice_newCommandAllocator(m_device->wmtDevice()));
+    if (!slot->allocator) {
+      logFx(WMTFXPressure);
+      return m_fx.fail(WMTFXPressure);
+    }
+    return slot;
+  }
+
+  bool MtlContextImpl::presentUpscale(const MtlAcquiredDrawable& drawable, const Rc<MtlTexture>& src) {
+    static const bool enabled = fx::enabled(std::getenv("D9MT_METALFX"));
+    const auto& dst = drawable.texture;
+    if (!enabled || m_fx.unsupported || !src || !dst || !drawable.view || m_fxPrefix)
       return false;
     const MtlSize se = src->extent, de = dst->extent;
-    if (!se.width || !se.height || !de.width || !de.height
-     || se.width > de.width || se.height > de.height)
+    if (src->format != MtlFormat::BGRA8Unorm || dst->format != src->format ||
+        src->info().type != MtlImageType::e2D || src->info().sampleCount != 1 ||
+        src->info().numLayers != 1 || dst->info().sampleCount != 1 ||
+        !fx::eligible(se.width, se.height, de.width, de.height))
       return false;
 
-    if (!m_fxChecked) {
-      m_fxChecked = true;
-      if (!MTLDevice_supportsFXSpatialScaler(m_device->wmtDevice())) {
-        m_fxUnsupported = true;
-        Logger::warn("MtlContextImpl: MetalFX spatial scaler unsupported on this device");
-        return false;
-      }
+    const fx::Key key = { se.width, se.height, de.width, de.height };
+    if (m_fx.blocked && m_fx.key == key)
+      return false;
+    auto slot = m_fx.acquire(key, m_device->submissions().completedSerial(),
+      [this](const Rc<FxSlot>& first) { return createFxSlot(first); });
+    if (!slot) {
+      if (m_fx.slots.back())
+        logFx(WMTFXPressure);
+      return false;
     }
 
-    const std::array<uint32_t, 6> key = {
-      se.width, se.height, de.width, de.height,
-      uint32_t(src->format), uint32_t(dst->format) };
-    obj_handle_t scaler = 0u;
-    auto it = m_fxScalers.find(key);
-    if (it != m_fxScalers.end()) {
-      scaler = it->second.scaler;
-      it->second.lastUse = m_currentSerial;
-    } else {
-      WMTFXSpatialScalerInfo info = {};
-      info.color_format  = WMTPixelFormat(uint32_t(src->format));
-      info.output_format = WMTPixelFormat(uint32_t(dst->format));
-      info.input_width   = se.width;
-      info.input_height  = se.height;
-      info.output_width  = de.width;
-      info.output_height = de.height;
-      scaler = MTLDevice_newMTL4SpatialScaler(
-        m_device->wmtDevice(), m_device->wmtCompiler(), &info);
-      if (!scaler) {
-        m_fxUnsupported = true;
-        Logger::warn("MtlContextImpl: MTL4 spatial scaler creation failed — falling back to blit");
-        return false;
-      }
-      /* A new size (window resize) makes the old scalers dead weight: keep
-       * the most recently used one, release the rest once the GPU is past them. */
-      while (!m_device->memoryProfile().legacy && m_fxScalers.size() >= 2u) {
-        auto lru = m_fxScalers.begin();
-        for (auto i = m_fxScalers.begin(); i != m_fxScalers.end(); i++)
-          if (i->second.lastUse < lru->second.lastUse)
-            lru = i;
-        obj_handle_t old = lru->second.scaler;
-        m_fxScalers.erase(lru);
-        retireBatch().objects.push_back(old);
-      }
-      m_fxScalers.emplace(key, FxScaler { scaler, m_currentSerial });
+    auto tail = WmtCommandBuffer::adopt(MTLDevice_newMTL4CommandBuffer(m_device->wmtDevice()));
+    const auto& output = slot->output->image;
+    if (tail) {
+      if (slot->serial)
+        MTL4CommandAllocator_reset(slot->allocator.handle());
+      MTL4CommandBuffer_beginCommandBuffer(tail.handle(), slot->allocator.handle());
+    }
+    if (!tail || !MTL4CommandBuffer_encodeSpatialScale(tail.handle(), slot->scaler.handle(),
+          src->texture.tex, output->texture.tex)) {
+      m_fx.blocked = true;
+      logFx(WMTFXEncodeFailed);
+      return false;
     }
 
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
     if (m_attOpt) {
-      attRead(s, rstore::Reason::Present);
-      attWrite(d, rstore::Reason::Present);
+      attRead(src.ptr(), rstore::Reason::Present);
+      attWrite(output.ptr(), rstore::Reason::Present);
     }
-    d->setTrackingSerial(m_currentSerial);
-    s->setTrackingSerial(m_currentSerial);
-    noteTransferRead(s);
-    // MetalFX's own stages are unknown: hold all of them for what the passes rendered.
-    if (m_narrowBarrier)
-      vertexFence(uint64_t(WMTStageAll));
-    const obj_handle_t stex = s->texture.tex;
-    const obj_handle_t dtex = d->texture.tex;
-    encodeDirect([keepD = dst, keepS = src, scaler, stex, dtex]
-                 (obj_handle_t cmdbuf) {
-      MTL4CommandBuffer_encodeSpatialScale(cmdbuf, scaler, stex, dtex);
-    });
+    noteTransferRead(src.ptr());
+    noteTextureBackingUsed(src.ptr());
+    flushFramePasses();
+    MTL4CommandBuffer_endCommandBuffer(m_cmdbuf.handle());
+    m_fxPrefix = m_cmdbuf.detach();
+    retireBatch().objects.push_back(m_fxPrefix);
+    m_cmdbuf = std::move(tail);
+
+    fx::record(m_keepAlive, src, dst, slot, m_currentSerial);
+    src->setTrackingSerial(m_currentSerial);
+    output->setTrackingSerial(m_currentSerial);
+    lifetime::noteUse(src->texture.tex, m_currentSerial, lifetime::Use::Sampled);
+    lifetime::noteUse(output->texture.tex, m_currentSerial, lifetime::Use::CopyDst);
+
+    if (fx::copyAllowed(drawable.framebufferOnly, output->format, dst->format)) {
+      copyTexture(dst, {}, {}, output, {}, {}, de);
+    } else {
+      MtlOffset3D box[2] = { {0, 0, 0}, {int32_t(de.width), int32_t(de.height), 1} };
+      if (!tryBlitTextureView(drawable.view, box, slot->output, box, MtlSamplerFilter::Nearest)) {
+        m_fx.blocked = true;
+        logFx(WMTFXInvalid);
+        return false;
+      }
+    }
+    logFx(WMTFXSuccess);
     return true;
   }
 
@@ -1778,14 +1828,20 @@ namespace dxvk::backend {
   void MtlContextImpl::blitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
                                        const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
                                        MtlSamplerFilter filter) {
+    tryBlitTextureView(dstView, dstOffsets, srcView, srcOffsets, filter);
+  }
+
+  bool MtlContextImpl::tryBlitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
+                                       const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
+                                       MtlSamplerFilter filter) {
     if (dstView == nullptr || srcView == nullptr
      || dstView->image == nullptr || srcView->image == nullptr)
-      return;
+      return false;
 
     const MtlFormatInfo* dstFi = lookupFormatInfo(dstView->key.format);
     if (unlikely(dstFi->flags & (MtlFormatFlagDepth | MtlFormatFlagStencil))) {
       Logger::err("MtlContextImpl::blitTextureView: depth-stencil destination unsupported");
-      return;
+      return false;
     }
 
     if (unlikely(srcView->key.viewType != MtlTextureViewType::e2D)) {
@@ -1794,7 +1850,7 @@ namespace dxvk::backend {
     }
 
     if (!ensureBlitPipeline())
-      return;
+      return false;
 
     int32_t dx0 = dstOffsets[0].x, dy0 = dstOffsets[0].y;
     int32_t dx1 = dstOffsets[1].x, dy1 = dstOffsets[1].y;
@@ -1803,19 +1859,19 @@ namespace dxvk::backend {
     if (dx0 > dx1) { std::swap(dx0, dx1); std::swap(sx0, sx1); }
     if (dy0 > dy1) { std::swap(dy0, dy1); std::swap(sy0, sy1); }
     if (dx0 == dx1 || dy0 == dy1)
-      return;
+      return false;
 
     const MtlExtent3D srcExtent = srcView->image->mipLevelExtent(srcView->key.baseMip);
     const MtlExtent3D dstExtent = dstView->image->mipLevelExtent(dstView->key.baseMip);
     if (!srcExtent.width || !srcExtent.height)
-      return;
+      return false;
 
     dx0 = std::max(dx0, 0);
     dy0 = std::max(dy0, 0);
     dx1 = std::min(dx1, int32_t(dstExtent.width));
     dy1 = std::min(dy1, int32_t(dstExtent.height));
     if (dx0 >= dx1 || dy0 >= dy1)
-      return;
+      return false;
 
     RenderPsoKey key = {};
     key.vsCookie             = uint64_t(m_blitVs->library);
@@ -1827,7 +1883,7 @@ namespace dxvk::backend {
       key, m_blitVs->library, m_blitFs->library,
       m_blitVs->entryName, m_blitFs->entryName);
     if (!pso)
-      return;
+      return false;
 
     prepareDirectEncode(uint32_t(prof::CntPassCloseBlit));
     if (m_attOpt) {
@@ -1870,10 +1926,19 @@ namespace dxvk::backend {
       sx1 / float(srcExtent.width), sy1 / float(srcExtent.height),
     };
     RingSlice rs = m_device->uploadRing().allocate(sizeof(params), 256u);
-    if (rs.cpuPtr)
-      std::memcpy(rs.cpuPtr, params, sizeof(params));
+    if (!rs.cpuPtr || !rs.gpuAddress)
+      return false;
+    std::memcpy(rs.cpuPtr, params, sizeof(params));
 
     obj_handle_t table = selectBlitArgTable();
+    if (!table)
+      return false;
+    if (static_cast<MtlTextureImpl*>(dstView->image.ptr())->drawable) {
+      lifetime::noteUse(dstTv->view.tex, m_currentSerial, lifetime::Use::Attachment);
+      NSObject_retain(table);
+      retireBatch().objects.push_back(table);
+      m_keepAlive.push_back(m_blitSamplers[filter == MtlSamplerFilter::Linear ? 1u : 0u]);
+    }
     MTL4ArgumentTable_setAddress(table, rs.gpuAddress, 0u);
     lifetime::noteUse(srcTv->view.tex, m_currentSerial, lifetime::Use::Sampled);
     MTL4ArgumentTable_setTexture(table, srcTv->gpuResourceId, 0u);
@@ -1897,6 +1962,7 @@ namespace dxvk::backend {
     });
 
     m_dirty = DirtyEverything;
+    return true;
   }
 
   void MtlContextImpl::generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter) {
