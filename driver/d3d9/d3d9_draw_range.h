@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 
 namespace dxvk {
@@ -28,17 +29,23 @@ namespace dxvk {
   struct D3D9DrawBatch {
     D3D9CmdType type = D3D9CmdType::None;
     D3D9VertexRange range = { 0, 0 };
+    std::atomic<uint32_t> recordingThread = { 0 };
+
+    bool recordedBy(uint32_t thread) const {
+      return recordingThread.load(std::memory_order_relaxed) == thread;
+    }
 
     bool pending() const {
       return type == D3D9CmdType::PendingRange;
     }
 
     template<typename Stream, typename Buffer>
-    bool deferOffset(Stream& stream, uint32_t slot, Buffer* buffer, uint32_t offset, uint32_t stride) {
+    bool deferOffset(uint32_t thread, Stream& stream, uint32_t slot, Buffer* buffer, uint32_t offset, uint32_t stride) {
       if (slot || !buffer || stream.vertexBuffer != buffer || stream.offset == offset
        || !stride || stream.stride != stride)
         return false;
 
+      recordingThread.store(thread, std::memory_order_relaxed);
       stream.offset = offset;
       range = { offset, stream.length };
       type = D3D9CmdType::PendingRange;
@@ -46,6 +53,7 @@ namespace dxvk {
     }
 
     D3D9VertexRange take() {
+      recordingThread.store(0, std::memory_order_relaxed);
       type = D3D9CmdType::None;
       return range;
     }

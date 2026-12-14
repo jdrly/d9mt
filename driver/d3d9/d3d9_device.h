@@ -971,11 +971,23 @@ namespace dxvk {
             UINT                              Length,
             UINT                              Stride);
 
-    void BindVertexBufferRange(UINT slot, D3D9VertexRange range, UINT stride);
+    template<bool AllowFlush = true>
+    void BindVertexBufferRange(UINT slot, D3D9VertexRange range, UINT stride) {
+      EmitCs<AllowFlush>([slot, range, stride] (MtlContext* ctx) {
+        range.bind(ctx, slot, stride);
+      });
+    }
 
+    template<bool AllowFlush = true>
     void MaterializeVertexRange() {
       if (unlikely(m_csBatch.pending()))
-        BindVertexBufferRange(0, m_csBatch.take(), m_state.vertexBuffers[0].stride);
+        BindVertexBufferRange<AllowFlush>(0, m_csBatch.take(), m_state.vertexBuffers[0].stride);
+    }
+
+    void MaterializeRangeAtBufferLock() {
+      if (unlikely(m_d3d9Options.drawVbRange)
+       && (m_multithread.heldByCaller() || m_csBatch.recordedBy(this_thread::get_id())))
+        MaterializeVertexRange();
     }
 
     void BindIndices();
@@ -1196,7 +1208,7 @@ namespace dxvk {
     template<bool AllowFlush = true, typename Cmd>
     void EmitCs(Cmd&& command) {
       if (unlikely(m_csBatch.type != D3D9CmdType::None)) {
-        MaterializeVertexRange();
+        MaterializeVertexRange<AllowFlush>();
         m_csData = nullptr;
         m_csBatch.type = D3D9CmdType::None;
       }
@@ -1218,7 +1230,7 @@ namespace dxvk {
         if (unlikely(m_csBatch.pending()))
           return PushCsCmd<M, AllowFlush>(type, count, m_csBatch.fuse(m_state.vertexBuffers[0].stride, command));
       } else {
-        MaterializeVertexRange();
+        MaterializeVertexRange<AllowFlush>();
       }
       return PushCsCmd<M, AllowFlush>(type, count, std::move(command));
     }

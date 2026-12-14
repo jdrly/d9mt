@@ -3813,7 +3813,7 @@ namespace dxvk {
        && !m_dirty.test(D3D9DeviceDirtyFlag::VertexBuffers)
        && buffer && GetCommonBuffer(buffer)->Desc()->Pool != D3DPOOL_SYSTEMMEM
        && std::all_of(m_state.streamFreq.begin(), m_state.streamFreq.end(), [] (UINT freq) { return freq == 1; })
-       && m_csBatch.deferOffset(vbo, StreamNumber, buffer, OffsetInBytes, Stride)) {
+       && m_csBatch.deferOffset(this_thread::get_id(), vbo, StreamNumber, buffer, OffsetInBytes, Stride)) {
         m_csData = nullptr;
         return D3D_OK;
       }
@@ -5503,7 +5503,7 @@ namespace dxvk {
           void**                  ppbData,
           DWORD                   Flags) {
     D3D9DeviceLock lock = LockDevice();
-    MaterializeVertexRange();
+    MaterializeRangeAtBufferLock();
     hitch::Scope hs(m_hitch, hitch::BufLock);
 
     if (unlikely(ppbData == nullptr))
@@ -5708,7 +5708,7 @@ namespace dxvk {
   HRESULT D3D9DeviceEx::UnlockBuffer(
         D3D9CommonBuffer*       pResource) {
     D3D9DeviceLock lock = LockDevice();
-    MaterializeVertexRange();
+    MaterializeRangeAtBufferLock();
     hitch::Scope hs(m_hitch, hitch::BufLock);
     hs.noCount();
 
@@ -6353,7 +6353,7 @@ namespace dxvk {
 
   void D3D9DeviceEx::ExecuteFlush(stats::FlushOrigin Origin, bool Synchronize9On12, bool Deferrable) {
     D3D9DeviceLock lock = LockDevice();
-    MaterializeVertexRange();
+    MaterializeVertexRange<false>();
 
     if (unlikely(hitch::g_enabled))
       m_flushCounts.noteFlushed(Origin);
@@ -8072,13 +8072,6 @@ namespace dxvk {
         ctx->bindVertexBuffer(cSlotId, MtlBufferSlice(), 0);
       });
     }
-  }
-
-
-  void D3D9DeviceEx::BindVertexBufferRange(UINT slot, D3D9VertexRange range, UINT stride) {
-    EmitCs([slot, range, stride] (MtlContext* ctx) {
-      range.bind(ctx, slot, stride);
-    });
   }
 
 

@@ -128,54 +128,53 @@ static void testDrawRange() {
   for (auto type : { D3D9CmdType::Draw, D3D9CmdType::DrawIndexed }) {
     ctx.events.clear();
     batch.type = type;
-    CHECK(batch.deferOffset(stream, 0, &vb, 8, 8));
+    CHECK(batch.deferOffset(1, stream, 0, &vb, 8, 8));
     CHECK(stream.offset == 8 && batch.type != type);
-    CHECK(batch.deferOffset(stream, 0, &vb, 24, 8));
+    CHECK(batch.recordedBy(1) && !batch.recordedBy(2));
+    CHECK(batch.deferOffset(1, stream, 0, &vb, 24, 8));
     CHECK(stream.offset == 24 && batch.pending());
     auto first = batch.fuse(stream.stride, draw);
-    CHECK(!batch.pending());
+    CHECK(!batch.pending() && !batch.recordedBy(1));
     batch.type = type;
-    CHECK(batch.deferOffset(stream, 0, &vb, 200, 8));
+    CHECK(batch.deferOffset(1, stream, 0, &vb, 200, 8));
     CHECK(stream.offset == 200 && batch.type != type);
     auto retry = batch.fuse(stream.stride, draw);
-    bool full = true;
-    auto push = [&] (auto& command) {
-      if (full)
+    batch.type = type;
+    auto push = [&] (bool full) {
+      if (full) {
+        materialize();
+        batch.type = D3D9CmdType::None;
+        first(&ctx, &args, 1);
         return false;
-      command(&ctx, &args, 1);
+      }
+      retry(&ctx, &args, 1);
       return true;
     };
-    batch.type = type;
-    CHECK(!push(retry));
-    materialize();
-    CHECK(ctx.events.empty());
-    batch.type = D3D9CmdType::None;
-    first(&ctx, &args, 1);
-    full = false;
-    CHECK(push(retry));
+    CHECK(!push(true));
+    CHECK(push(false));
     CHECK((ctx.events == std::vector<uint32_t>{24, 101, 100, 101}));
   }
 
   ctx.events.clear();
-  CHECK(batch.deferOffset(stream, 0, &vb, 32, 8));
-  CHECK(!batch.deferOffset(stream, 0, &other, 40, 8));
+  CHECK(batch.deferOffset(1, stream, 0, &vb, 32, 8));
+  CHECK(!batch.deferOffset(1, stream, 0, &other, 40, 8));
   materialize();
   ctx.events.push_back(102);
-  CHECK(batch.deferOffset(stream, 0, &vb, 48, 8));
-  CHECK(!batch.deferOffset(stream, 0, &vb, 56, 16));
+  CHECK(batch.deferOffset(1, stream, 0, &vb, 48, 8));
+  CHECK(!batch.deferOffset(1, stream, 0, &vb, 56, 16));
   materialize();
   ctx.events.push_back(103);
-  CHECK(batch.deferOffset(stream, 0, &vb, 64, 8));
+  CHECK(batch.deferOffset(1, stream, 0, &vb, 64, 8));
   materialize();
   stream = {};
   materialize();
   CHECK(!batch.pending());
   CHECK((ctx.events == std::vector<uint32_t>{32, 102, 48, 103, 64}));
   stream.vertexBuffer = &vb;
-  CHECK(!batch.deferOffset(stream, 0, &vb, 8, 0));
+  CHECK(!batch.deferOffset(1, stream, 0, &vb, 8, 0));
   stream.stride = 8;
-  CHECK(!batch.deferOffset(stream, 1, &vb, 8, 8));
-  CHECK(!batch.deferOffset(stream, 0, &vb, 0, 8));
+  CHECK(!batch.deferOffset(1, stream, 1, &vb, 8, 8));
+  CHECK(!batch.deferOffset(1, stream, 0, &vb, 0, 8));
 }
 
 int main() {
