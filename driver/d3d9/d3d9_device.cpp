@@ -27,6 +27,7 @@
 #include "../util/util_image_math.h"
 
 #include "d3d9_initializer.h"
+#include "../util/util_exit_trace.h"
 #include "../util/util_fatal_log.h"
 
 #include <algorithm>
@@ -170,8 +171,11 @@ namespace dxvk {
     if (this_thread::isInModuleDetachment())
       return;
 
-    ExecuteFlush(stats::FlushOrigin::Other, true);
-    SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
+    {
+      ExitScope trace("cs-sync enter", "cs-sync leave");
+      ExecuteFlush(stats::FlushOrigin::Other, true);
+      SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
+    }
 
     // Stops the prewarm and writes the file while shaders, the compiler and
     // the CS thread are all still alive.

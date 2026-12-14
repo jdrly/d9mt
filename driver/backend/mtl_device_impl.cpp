@@ -23,6 +23,8 @@ namespace dxvk::backend {
 
   namespace {
 
+    const auto initExitTrace = (exitSink = D9MT_getExitTrace());
+
     constexpr uint64_t UploadRingChunkSize = 4u << 20;
 
     WMTPixelFormat wmtFormat(MtlFormat format) {

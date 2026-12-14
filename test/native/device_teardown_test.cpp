@@ -81,10 +81,13 @@ static void testTrace() {
   if (exit_trace_open(&timeline, path))
     std::abort();
   unlink(path);
-  { MtlDeviceImpl device; }
+  { dxvk::ExitScope scope("off enter", "off leave"); }
   assert(timeline.next == 0);
   dxvk::exitSink = mark;
-  { MtlDeviceImpl device; }
+  {
+    dxvk::ExitScope device("device-body enter", "device-body leave");
+    dxvk::ExitScope workers("compile-stop enter", "compile-stop leave");
+  }
   dxvk::exitSink = nullptr;
   assert(timeline.next == 4);
   assert(record(0).find("#0000000000 00000000000000000100 0000000007 0000000042 device-body enter ") == 0);
@@ -112,7 +115,11 @@ static void testTrace() {
   timeline.tags[1] = 3;
   mark("busy");
   assert(record(1).find("#0000000001 ") == 0);
+  timeline.tags[2] = 6;
+  mark("stale");
+  assert(record(2).find("#0000000002 ") == 0);
   munmap(timeline.lines, EXIT_LINES * EXIT_WIDTH);
+  timeline = {};
 }
 
 int main() {

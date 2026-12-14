@@ -1,6 +1,7 @@
 #include "dxvk_cs.h"
 
 #include "../util/util_env.h"
+#include "../util/util_exit_trace.h"
 #include "../util/util_error.h"
 #include "../util/log/log.h"
 
@@ -116,6 +117,7 @@ namespace dxvk {
     }
 
     m_condOnAdd.notify_one();
+    ExitScope trace("cs-join enter", "cs-join leave");
     m_thread.join();
   }
 
