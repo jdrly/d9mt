@@ -122,7 +122,7 @@ namespace dxvk::backend {
     void copyBufferToTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff, MtlSize extent,
                              const Rc<MtlBuffer>& src, MtlDeviceSize off, MtlDeviceSize rowAlign,
                              MtlDeviceSize sliceAlign, MtlFormat format) override;
-    void blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
+    bool blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
                          MtlSamplerFilter filter) override;
     bool tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) override;
@@ -509,12 +509,27 @@ namespace dxvk::backend {
     std::vector<BlitArgTable>  m_blitArgTables;
     uint32_t                   m_blitArgCursor = 0u;
 
+    struct OverlayPipeline {
+      bool attempted = false;
+      uint32_t build = 0;
+      WmtRenderPso pipeline;
+      Rc<MtlTextureImpl> atlas;
+    };
+    std::unordered_map<uint32_t, OverlayPipeline> m_overlayPipelines;
+    struct OverlayTiming : WMTOverlayTiming {
+      bool discontinuity = false;
+      ~OverlayTiming() { if (storage) NSObject_release(storage); }
+    };
+    OverlayTiming m_overlayTiming = {};
+    bool m_countDrawArgs = false;
+
     // Metal has no fan primitive: one shared index buffer holds the fan
     // pattern, and a fan of N vertices consumes its first 3*(N-2) indices.
     static constexpr uint32_t  kFanMaxVerts = 16386u;
     Rc<MtlBuffer>              m_fanIndices;
     bool ensureFanIndices();
 
+    void drawOverlay(const MtlAcquiredDrawable&, overlay::Display&, uint64_t) override;
     bool presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src) override;
     struct FxSlot : MtlResource {
       uint64_t serial = 0;

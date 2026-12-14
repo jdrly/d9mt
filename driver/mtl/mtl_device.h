@@ -5,7 +5,7 @@
 
 #include "mtl_types.h"
 #include "mtl_resource.h"
-#include "mtl_app_profile.h"
+#include "mtl_overlay.h"
 #include "mtl_memory_profile.h"
 #include "mtl_render_stats.h"
 #include "mtl_restore_stats.h"
@@ -171,6 +171,8 @@ namespace dxvk {
     // The game's app profile (mtl_app_profile.h), with its fields' overrides applied.
     const AppProfile& appProfile() const { return m_appProfile; }
 
+    const overlay::Config& overlayConfig() const { return m_overlay; }
+
     // Frontend counters for the DIAG MEM line. Lock counters are only
     // touched when memoryProfile().statsInterval != 0.
     struct FrontendStats {
@@ -210,6 +212,7 @@ namespace dxvk {
     Rc<MtlStateCache>           m_stateCache;
     std::atomic<MtlStateCache*> m_stateCachePtr = { nullptr };
 
+    overlay::Config  m_overlay;
     FrontendStats    m_frontendStats;
     rstats::Totals   m_renderStats;
     rstore::Log      m_restoreLog;

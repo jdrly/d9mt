@@ -163,6 +163,8 @@ namespace dxvk {
         Logger::warn("D9MT: invalid D9MT_PRESENT_TRACE ignored (expected 0 or 1)");
       return mode == screen::TraceMode::On;
     }();
+    if (m_device->overlayConfig().lines)
+      m_overlay = std::make_shared<overlay::Display>(m_device->overlayConfig(), m_device->appProfile());
     m_presentTrace = trace;
     m_screenEnabled = trace || hitch::g_enabled;
     UpdateWindowCtx();
@@ -364,11 +366,15 @@ namespace dxvk {
 
     m_parent->SetMostRecentlyUsedSwapchain(this);
 
-    if (unlikely(m_parent->IsDeviceLost()))
+    if (unlikely(m_parent->IsDeviceLost())) {
+      m_overlayBreak = true;
       return D3DERR_DEVICELOST;
+    }
 
-    if (m_backBuffers.empty())
+    if (m_backBuffers.empty()) {
+      m_overlayBreak = true;
       return D3D_OK;
+    }
 
     uint32_t presentInterval = m_presentParams.PresentationInterval;
 
@@ -389,6 +395,7 @@ namespace dxvk {
 
     const bool promotion = m_device->appProfile().promotion;
     if (m_window != window) {
+      m_overlayBreak = true;
       if (promotion && m_wctx && m_wctx->presenter)
         m_wctx->presenter->setSyncInterval(1u);
       m_window = window;
@@ -396,8 +403,10 @@ namespace dxvk {
       m_screenInfoCadence.restart();
     }
 
-    if (!UpdateWindowCtx())
+    if (!UpdateWindowCtx()) {
+      m_overlayBreak = true;
       return D3D_OK;
+    }
 
     UpdatePresentRegion(pSourceRect, pDestRect);
     UpdatePresentParameters();
@@ -426,6 +435,7 @@ namespace dxvk {
       m_pacingScreen = m_wctx->presenter->screenState();
     }
     if (minimized) {
+      m_overlayBreak = true;
       Throttle = { s_minFps, "window minimized" };
       return D3D_OK;
     }
@@ -547,6 +557,7 @@ namespace dxvk {
   #define DCX_USESTYLE 0x00010000
 
   HRESULT D3D9SwapChainEx::PresentImageGDI(HWND Window) {
+    m_overlayBreak = true;
     m_parent->EndFrame(nullptr);
     m_parent->Flush(stats::FlushOrigin::Present);
 
@@ -797,6 +808,7 @@ namespace dxvk {
     if (FAILED(hr))
       return hr;
 
+    m_overlayBreak = true;
     m_firstPresentAfterReset = true;
     Logger::info("D9MT-RESET: done");
     return D3D_OK;
@@ -1059,8 +1071,13 @@ namespace dxvk {
       cParamsH      = uint32_t(m_presentParams.BackBufferHeight),
       cSignal       = m_wctx->frameLatencySignal,
       cMinDuration  = MinDuration,
+      cOverlay      = m_overlay,
+      cBreak        = m_overlay && std::exchange(m_overlayBreak, false),
       cScreenBreak  = screenBreak
     ] (MtlContext* ctx) -> uint64_t {
+      const uint64_t start = cOverlay ? clockNs() : 0;
+      if (unlikely(cBreak))
+        cOverlay->reset();
       auto* trace = cPresenter->trace();
       if (unlikely(trace != nullptr))
         trace->dequeue(cFrameId, screen::PresentTrace::now());
@@ -1077,6 +1094,8 @@ namespace dxvk {
           trace->skipped(true);
         if (unlikely(hitch::g_enabled || trace))
           cPresenter->markScreenBreak();
+        if (unlikely(cOverlay != nullptr))
+          cOverlay->reset();
         ctx->flushCommandList("present-skipped-not-visible", nullptr);
         cPresenter->signalFrameLatency(cFrameId);
         if (cSignal != nullptr)
@@ -1090,6 +1109,8 @@ namespace dxvk {
           trace->skipped(false);
         if (unlikely(hitch::g_enabled || trace))
           cPresenter->markScreenBreak();
+        if (unlikely(cOverlay != nullptr))
+          cOverlay->reset();
         ctx->flushCommandList("present-skipped-no-drawable", nullptr);
         cPresenter->signalFrameLatency(cFrameId);
         if (cSignal != nullptr)
@@ -1097,6 +1118,7 @@ namespace dxvk {
         return 0;
       }
 
+      bool written = false;
       if (cPresentView != nullptr && cPresentView->image != nullptr && cDrawable.texture != nullptr) {
         const MtlSize src = cPresentView->image->extent;
         const MtlSize dst = cDrawable.texture->extent;
@@ -1104,6 +1126,7 @@ namespace dxvk {
         const bool copy = backend::fx::copyAllowed(cDrawable.framebufferOnly,
           cPresentView->image->format, cDrawable.texture->format);
         if (sameSize && copy) {
+          written = src.width && src.height;
           MtlSize extent = { src.width, src.height, 1u };
           ctx->copyTexture(
             cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
@@ -1114,8 +1137,10 @@ namespace dxvk {
               { int32_t(dst.width), int32_t(dst.height), 1 } };
             MtlOffset3D srcBox[2] = { { 0, 0, 0 },
               { int32_t(src.width), int32_t(src.height), 1 } };
-            ctx->blitTextureView(cDrawable.view, dstBox, cPresentView, srcBox,
+            written = ctx->blitTextureView(cDrawable.view, dstBox, cPresentView, srcBox,
               sameSize ? MtlSamplerFilter::Nearest : MtlSamplerFilter::Linear);
+          } else {
+            written = true;
           }
         } else if (copy) {
           MtlSize extent = {
@@ -1123,11 +1148,18 @@ namespace dxvk {
             std::min(src.height, dst.height ? dst.height : src.height),
             1u };
           if (extent.width && extent.height) {
+            written = true;
             ctx->copyTexture(
               cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
               cPresentView->image,   MtlSubresourceLayers{ }, MtlOrigin{ }, extent);
           }
         }
+      }
+      if (unlikely(cOverlay != nullptr)) {
+        if (written)
+          ctx->drawOverlay(cDrawable, *cOverlay, start);
+        else
+          cOverlay->reset();
       }
       // No pre-commit waitForDrawable: waiting on a drawable the display
       // never releases would block the queue timeline forever.

@@ -153,6 +153,8 @@ namespace dxvk {
     RECT                      m_dstRect;
     MtlExtent2D               m_swapchainExtent = { 0u, 0u };
     bool                      m_partialCopy = false;
+    std::shared_ptr<overlay::Display> m_overlay;
+    bool                      m_overlayBreak = true;
     bool                      m_firstPresentAfterReset = false;
 
     uint32_t                  m_frameLatencyCap = 0;

@@ -477,11 +477,28 @@ struct unixcall_mtl4_new_from_desc {
   obj_handle_t ret;
 };
 
+struct unixcall_overlay_pipeline {
+  obj_handle_t device, compiler;
+  struct WMTMemoryPointer out;
+};
+
+struct unixcall_overlay_scale {
+  obj_handle_t drawable;
+  double scale;
+};
+
 struct unixcall_mtl4_queue_commit {
   obj_handle_t queue;
   struct WMTConstMemoryPointer cmdbufs;
   uint64_t count;
+  struct WMTMemoryPointer timing;
 };
+
+STATIC_ASSERT(sizeof(struct WMTOverlayPipeline) == 32);
+STATIC_ASSERT(sizeof(struct WMTOverlayTiming) == 24);
+STATIC_ASSERT(sizeof(struct unixcall_overlay_pipeline) == 24);
+STATIC_ASSERT(sizeof(struct unixcall_overlay_scale) == 16);
+STATIC_ASSERT(sizeof(struct unixcall_mtl4_queue_commit) == 32);
 
 struct unixcall_mtl4_argtable_setaddress {
   obj_handle_t table;

@@ -1,5 +1,6 @@
 #include "mtl_context_impl.h"
 #include "../util/util_bit.h"
+#include "../util/util_time.h"
 #include "../util/util_string.h"
 #include "../util/util_d9mt_debug.h"
 
@@ -1849,10 +1850,90 @@ namespace dxvk::backend {
     return m_blitArgTables.back().table.handle();
   }
 
-  void MtlContextImpl::blitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
+  void MtlContextImpl::drawOverlay(const MtlAcquiredDrawable& dst, overlay::Display& display, uint64_t start) {
+    auto* target = static_cast<MtlTextureImpl*>(dst.texture.ptr());
+    const auto extent = target->extent;
+    if (!extent.width || !extent.height)
+      return;
+
+    const auto now = uint64_t(high_resolution_clock::now().time_since_epoch().count());
+    auto& resources = m_overlayPipelines[uint32_t(target->format)];
+    if (!resources.attempted) {
+      resources.attempted = true;
+      WMTOverlayPipeline data = {};
+      data.format = uint32_t(target->format);
+      MTLDevice_newOverlayPipeline(m_device->wmtDevice(), m_device->wmtCompiler(), &data);
+      resources.pipeline = WmtRenderPso::adopt(data.pipeline);
+      resources.build = data.build;
+      if (data.pipeline)
+        m_device->residency().pipelineCreated(data.pipeline);
+      if (data.atlas) {
+        Rc<MtlTextureImpl> atlas = new MtlTextureImpl();
+        atlas->owned = WmtTexture::adopt(data.atlas);
+        atlas->gpuResourceId = data.texture_id;
+        atlas->residencyDevice = m_device.ptr();
+        atlas->bytes = 91 * 5 * 7;
+        m_device->memAdd(atlas->info.category, atlas->bytes);
+        m_device->residency().allocCreated(data.atlas, atlas->bytes);
+        resources.atlas = atlas;
+      }
+    }
+    const auto& atlas = resources.atlas;
+    if (!resources.pipeline || !atlas || !atlas->gpuResourceId)
+      return;
+
+    display.update(now, m_rs[rstats::DrawArgs], double(now - start) / 1e6,
+      m_overlayTiming.ms, resources.build);
+    if (!display.intervals.count && m_overlayTiming.frame)
+      m_overlayTiming.discontinuity = true;
+    auto rect = overlay::layout(display.config, display.cols, display.rows, float(extent.width),
+      float(extent.height), MetalDrawable_overlayScale(dst.drawable));
+
+    const unsigned count = display.count;
+    const auto bytes = count * sizeof(display.quads[0]);
+    RingSlice slice = m_device->uploadRing().allocate(bytes, 256u);
+    if (!slice.cpuPtr || !slice.gpuAddress)
+      return;
+    std::memcpy(slice.cpuPtr, display.quads, bytes);
+
+    obj_handle_t table = selectBlitArgTable();
+    if (!table)
+      return;
+    NSObject_retain(table);
+    retireBatch().objects.push_back(table);
+    MTL4ArgumentTable_setAddress(table, slice.gpuAddress, 0);
+    MTL4ArgumentTable_setTexture(table, atlas->gpuResourceId, 0);
+    lifetime::noteUse(atlas->owned.handle(), m_currentSerial, lifetime::Use::Sampled);
+    NSObject_retain(resources.pipeline.handle());
+    retireBatch().objects.push_back(resources.pipeline.handle());
+    m_keepAlive.push_back(atlas);
+    m_keepAlive.push_back(dst.texture);
+
+    WMTRenderPassInfo info = {};
+    info.colors[0].texture = target->texture.tex;
+    info.colors[0].load_action = WMTLoadActionLoad;
+    info.colors[0].store_action = WMTStoreActionStore;
+    info.render_target_width = extent.width;
+    info.render_target_height = extent.height;
+    encodeDirect([this, table, info, rect, count, pso = resources.pipeline.handle()](obj_handle_t cb) mutable {
+      obj_handle_t enc = newRenderEncoder(cb, &info);
+      if (!enc)
+        return;
+      MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
+      MTL4RenderCommandEncoder_setViewport(enc, {rect.x, rect.y, rect.width, rect.height, 0, 1});
+      MTL4RenderCommandEncoder_setArgumentTable(enc, table, uint64_t(WMTRenderStageVertex | WMTRenderStageFragment));
+      MTL4RenderCommandEncoder_drawPrimitives(enc, WMTPrimitiveTypeTriangleStrip, 0, 4, count, 0);
+      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
+      MTLCommandEncoder_endEncoding(enc);
+      NSObject_release(enc);
+    });
+    m_dirty = DirtyEverything;
+  }
+
+  bool MtlContextImpl::blitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
                                        const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
                                        MtlSamplerFilter filter) {
-    tryBlitTextureView(dstView, dstOffsets, srcView, srcOffsets, filter);
+    return tryBlitTextureView(dstView, dstOffsets, srcView, srcOffsets, filter);
   }
 
   bool MtlContextImpl::tryBlitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
