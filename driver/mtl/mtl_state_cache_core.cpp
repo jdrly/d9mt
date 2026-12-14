@@ -1,5 +1,7 @@
 #include "mtl_state_cache_core.h"
 
+#include "../backend/mtl_pso_key.h"
+
 #include <algorithm>
 
 namespace dxvk::statecache {
@@ -59,6 +61,63 @@ namespace dxvk::statecache {
     const uint8_t* pb = reinterpret_cast<const uint8_t*>(&b);
     return !std::memcmp(pa, pb, IdHeadBytes)
         && !std::memcmp(pa + IdTailOffset, pb + IdTailOffset, IdTailBytes);
+  }
+
+
+  MissMatch classifyMiss(const Entry& miss, const std::vector<Entry>& recorded) {
+    using Key = backend::RenderPsoKey;
+    using Layout = backend::PsoVertexLayout;
+    using Color = backend::PsoColorAttachment;
+    static_assert(sizeof(Key) - Key::StateOffset == KeyBytes);
+
+    static constexpr auto groups = [] {
+      std::array<uint32_t, KeyBytes> result = {};
+      for (size_t i = 0; i < KeyBytes; i++) {
+        const size_t offset = i + Key::StateOffset;
+        if (offset < offsetof(Key, layouts)) {
+          result[i] = Attributes;
+        } else if (offset < offsetof(Key, attrCount)) {
+          const size_t field = (offset - offsetof(Key, layouts)) % sizeof(Layout);
+          result[i] = field < offsetof(Layout, stepFunction) ? Strides : Steps;
+        } else if (offset == offsetof(Key, attrCount) || offset == offsetof(Key, layoutCount)) {
+          result[i] = Counts;
+        } else if (offset >= offsetof(Key, colors) && offset < offsetof(Key, colorCount)) {
+          const size_t field = (offset - offsetof(Key, colors)) % sizeof(Color);
+          result[i] = field < offsetof(Color, blendEnabled) ? Formats : Blend;
+        } else {
+          result[i] = Other;
+        }
+      }
+      return result;
+    }();
+
+    MissMatch best;
+    std::pair<uint32_t, uint32_t> distance;
+    for (const Entry& e : recorded) {
+      if (e.vsOrigin != miss.vsOrigin || e.psOrigin != miss.psOrigin || e.psLinked != miss.psLinked
+       || std::memcmp(e.vsSha, miss.vsSha, sizeof(e.vsSha))
+       || std::memcmp(e.psSha, miss.psSha, sizeof(e.psSha)))
+        continue;
+
+      uint32_t fields = 0u, bytes = 0u;
+      for (size_t i = 0; i < KeyBytes; i++) {
+        if (e.key[i] != miss.key[i]) {
+          fields |= groups[i];
+          bytes++;
+        }
+      }
+
+      if (!bytes)
+        return { Exact, &e };
+
+      const auto score = std::make_pair(uint32_t(__builtin_popcount(fields)), bytes);
+      if (!best.nearest || score < distance
+       || (score == distance && std::memcmp(e.key, best.nearest->key, KeyBytes) < 0)) {
+        best = { fields, &e };
+        distance = score;
+      }
+    }
+    return best;
   }
 
 

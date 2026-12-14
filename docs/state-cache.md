@@ -598,7 +598,7 @@ STATECACHE use t=5s hits=399 late=0 misses=1 recorded=0 unrecorded=0 ringDrops=0
 - `boosts`: prewarm threads raised to normal priority for a late hit.
 - `hits`: a draw needed a PSO that was already prewarmed and done.
 - `late`: prewarmed, but still building when the draw needed it.
-- `misses`: not in the cache.
+- `misses`: recordable on-demand builds, including keys already on disk that prewarm did not serve.
 - `recorded`: new entries this session.
 - `unrecorded`: internal clear/blit pipelines.
 - `hitBuildMs`: the sum of the prewarm build times of the hits, an upper
@@ -608,6 +608,35 @@ STATECACHE use t=5s hits=399 late=0 misses=1 recorded=0 unrecorded=0 ringDrops=0
 - `pausedMs`: time spent yielding to the render thread.
 - The `prewarm` line is printed each time the queue drains. The `use` line
   is printed every 60 s while something changed, and at shutdown.
+
+### Live misses under `D9MT_PROFILE`
+
+The writer logs one `STATECACHE miss` per recordable on-demand miss at first
+intake, even if the build fails or never finishes. `ms` is the draw's record
+time since cache creation. Hits, late prewarms and unrecorded uses are excluded.
+The local PSO cache's `PROF psoMiss` counts a wider set.
+
+The writer compares against the database before inserting the miss. Only
+successful builds have been learned from earlier draws. Among keys with the
+same shader origins, both SHA-1s and link flag, it minimizes changed groups,
+then changed bytes, then key bytes in lexical order. The selected key's
+`source` is `loaded` if present at initial load (including journal replay)
+or `session` if learned later, including merges from other processes.
+
+Each class is `new-pair` (no candidate), `exact-existing` (no byte changed)
+or a combination joined by `+`. The groups are `attributes`, `counts`
+(attribute and layout counts), `strides`, `steps` (including layout buffer
+indices), `formats` (pixel formats), `blend` (including write masks) and
+`other` (including attachment count and sample count).
+
+Each `use` report includes cumulative `STATECACHE class` counts and a
+`STATECACHE summary`. Count a combination once. Periodic `outstanding`
+includes misses still in transit. At clean shutdown, each missing record
+gets a `ring-drop` line because the writer never received its key.
+Class counts plus this loss count equal `misses`. Any ring drop (even
+a hit or late use) or outstanding miss sets `incomplete=1`. Exclude those
+reports from specialization decisions. Abrupt exit can lose the tail
+after the last report.
 
 ## 8. Which files change; winemetal.so stays byte-identical
 
