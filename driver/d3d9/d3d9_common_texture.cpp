@@ -45,6 +45,8 @@ namespace dxvk {
     }
 
     m_mapping = pDevice->LookupFormat(m_desc.Format);
+    if (m_desc.Pool == D3DPOOL_DEFAULT && m_mapping.ConversionFormatInfo.FormatType != D3D9ConversionFormat_None)
+      ClearDirtyBoxes();
 
     m_mapMode        = DetermineMapMode();
     m_shadow         = DetermineShadowState();
@@ -95,7 +97,10 @@ namespace dxvk {
 
     for (uint32_t i = 0; i < CountSubresources(); i++) {
       m_memoryOffset[i] = m_totalSize;
-      m_totalSize += GetMipSize(i);
+      const MtlDeviceSize mipSize = GetMipSize(i);
+      if (mipSize > UINT32_MAX - CACHE_LINE_SIZE - m_totalSize)
+        throw DxvkError("D3D9: Texture mapping exceeds addressable size");
+      m_totalSize += mipSize;
     }
 
     if (m_image != nullptr && !IsManaged()) {
@@ -308,13 +313,19 @@ namespace dxvk {
 
 
   MtlDeviceSize D3D9CommonTexture::GetMipSize(UINT Subresource) const {
-    const UINT MipLevel = Subresource % m_desc.MipLevels;
+    const MtlExtent3D mipExtent = GetExtentMip(Subresource);
+    const MtlFormat converted = m_mapping.ConversionFormatInfo.FormatColor;
+    if (converted != MtlFormat::Invalid) {
+      const auto bytes = lookupFormatInfo(converted)->elementSize;
+      const MtlDeviceSize area = MtlDeviceSize(mipExtent.width) * mipExtent.height;
+      if (area > UINT32_MAX / bytes / mipExtent.depth)
+        return UINT32_MAX;
+      return area * mipExtent.depth * bytes;
+    }
 
     const MtlFormatInfo* formatInfo = m_mapping.FormatColor != MtlFormat::Invalid
       ? lookupFormatInfo(m_mapping.FormatColor)
       : m_device->UnsupportedFormatInfo(m_desc.Format);
-
-    const MtlExtent3D mipExtent = GetExtentMip(Subresource);
 
     uint32_t blockW = std::max(1u, uint32_t(formatInfo->blockWidth));
     uint32_t blockH = std::max(1u, uint32_t(formatInfo->blockHeight));
@@ -323,8 +334,6 @@ namespace dxvk {
     const uint32_t blockCountW = (mipExtent.width  + blockW - 1u) / blockW;
     const uint32_t blockCountH = (mipExtent.height + blockH - 1u) / blockH;
     const uint32_t blockCountD = mipExtent.depth;
-
-    (void) MipLevel;
 
     return std::min(GetPlaneCount(), 2u)
          * align(elementSize * blockCountW, 4)

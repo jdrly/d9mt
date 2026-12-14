@@ -85,7 +85,6 @@ namespace dxvk {
     m_annotation = new D3D9UserDefinedAnnotation(this);
 
     m_initializer      = new D3D9Initializer(this);
-    m_converter        = new D3D9FormatHelper(m_dxvkDevice);
 
     EmitCs([] (MtlContext* ctx) {
       ctx->beginRecording();
@@ -194,7 +193,6 @@ namespace dxvk {
       delete m_annotation;
 
     delete m_initializer;
-    delete m_converter;
 
     m_dxvkDevice->waitForIdle();
   }
@@ -975,6 +973,13 @@ namespace dxvk {
       dstOffset = { pDestPoint->x,
                     pDestPoint->y,
                     0u };
+    }
+
+    if (unlikely(dstTextureInfo->GetFormatMapping().ConversionFormatInfo.FormatType != D3D9ConversionFormat_None)) {
+      auto dstExtent = dstTextureInfo->GetExtentMip(dst->GetSubresource());
+      if (srcOffset.x + extent.width > texLevelExtent.width || srcOffset.y + extent.height > texLevelExtent.height
+       || dstOffset.x + extent.width > dstExtent.width || dstOffset.y + extent.height > dstExtent.height)
+        return D3DERR_INVALIDCALL;
     }
 
     ProfApi(rstore::Api::UpdateSurface);
@@ -5096,6 +5101,12 @@ namespace dxvk {
         formatInfo->aspects, Subresource);
 
     MtlExtent3D levelExtent = pResource->GetExtentMip(MipLevel);
+    if (unlikely(pBox && desc.Pool == D3DPOOL_DEFAULT && formatMapping.ConversionFormatInfo.FormatType != D3D9ConversionFormat_None)) {
+      if (pBox->Left >= pBox->Right || pBox->Top >= pBox->Bottom || pBox->Front >= pBox->Back
+       || pBox->Right > levelExtent.width || pBox->Bottom > levelExtent.height || pBox->Back > levelExtent.depth)
+        return D3DERR_INVALIDCALL;
+    }
+
     MtlExtent3D blockCount  = util::computeBlockCount(levelExtent, util::formatBlockSize(formatInfo));
 
     bool fullResource = pBox == nullptr;
@@ -5133,10 +5144,6 @@ namespace dxvk {
 
       MtlBufferSlice mappedBufferSlice = pResource->GetBufferSlice(Subresource);
       const Rc<MtlBuffer> mappedBuffer = pResource->GetBuffer();
-
-      if (unlikely(pResource->GetFormatMapping().ConversionFormatInfo.FormatType != D3D9ConversionFormat_None)) {
-        Logger::err(str::format("Reading back format", pResource->Desc()->Format, " is not supported. It is uploaded using the fomrat converter."));
-      }
 
       if (pResource->GetImage() != nullptr) {
         ProfApi(rstore::Api::LockRect);
@@ -5191,6 +5198,9 @@ namespace dxvk {
       if (!WaitForResource(*mappedBuffer, pResource->GetMappingBufferSequenceNumber(Subresource), Flags,
                            stats::LockWait::Readback))
         return D3DERR_WASSTILLDRAWING;
+
+      if (unlikely(formatMapping.ConversionFormatInfo.FormatType != D3D9ConversionFormat_None))
+        D3D9BumpFormat::Get(formatMapping.ConversionFormatInfo.FormatType).PackReadback(mapPtr, levelExtent);
     }
 
     const bool atiHack = desc.Format == D3D9Format::ATI1 || desc.Format == D3D9Format::ATI2;
@@ -5353,14 +5363,27 @@ namespace dxvk {
 
     auto convertFormat = pDestTexture->GetFormatMapping().ConversionFormatInfo;
 
+    const bool convert = convertFormat.FormatType != D3D9ConversionFormat_None;
+    if (unlikely(convert)) {
+      if (pSrcTexture->Desc()->Format != pDestTexture->Desc()->Format
+       || uint32_t(SrcOffset.x) >= srcTexLevelExtent.width || uint32_t(SrcOffset.y) >= srcTexLevelExtent.height
+       || uint32_t(SrcOffset.z) >= srcTexLevelExtent.depth || uint32_t(DestOffset.x) >= dstTexLevelExtent.width
+       || uint32_t(DestOffset.y) >= dstTexLevelExtent.height || uint32_t(DestOffset.z) >= dstTexLevelExtent.depth)
+        return;
+      SrcExtent = util::snapExtent3D(SrcOffset, SrcExtent, srcTexLevelExtent);
+      SrcExtent = util::snapExtent3D(DestOffset, SrcExtent, dstTexLevelExtent);
+    }
+
     if (unlikely(pSrcTexture->NeedsReadback(SrcSubresource))) {
       const Rc<MtlBuffer>& buffer = pSrcTexture->GetBuffer();
       WaitForResource(*buffer, pSrcTexture->GetMappingBufferSequenceNumber(SrcSubresource), 0,
                       stats::LockWait::Readback);
+      if (unlikely(convert))
+        D3D9BumpFormat::Get(convertFormat.FormatType).PackReadback(pSrcTexture->GetData(SrcSubresource), srcTexLevelExtent);
       pSrcTexture->SetNeedsReadback(SrcSubresource, false);
     }
 
-    if (likely(convertFormat.FormatType == D3D9ConversionFormat_None)) {
+    {
       MtlOrigin alignedDestOffset = {
         int32_t(alignDown(DestOffset.x, formatInfo->blockWidth)),
         int32_t(alignDown(DestOffset.y, formatInfo->blockHeight)),
@@ -5388,13 +5411,20 @@ namespace dxvk {
           + srcOffsetBlockCount.x * formatInfo->elementSize;
 
       const void* mapPtr = MapTexture(pSrcTexture, SrcSubresource);
-      MtlDeviceSize dirtySize = extentBlockCount.width * extentBlockCount.height * extentBlockCount.depth * formatInfo->elementSize;
+      const uint32_t uploadBytes = convert ? image->formatInfo()->elementSize : formatInfo->elementSize;
+      MtlDeviceSize dirtySize = MtlDeviceSize(extentBlockCount.width) * extentBlockCount.height
+                              * extentBlockCount.depth * uploadBytes;
       hs.addBytes(dirtySize);
       D3D9BufferSlice slice = AllocStagingBuffer(dirtySize);
       const void* srcData = reinterpret_cast<const uint8_t*>(mapPtr) + copySrcOffset;
-      util::packImageData(
-        slice.mapPtr, srcData, extentBlockCount, formatInfo->elementSize,
-        pitch, pitch * srcTexLevelExtentBlockCount.height);
+      if (unlikely(convert)) {
+        D3D9BumpFormat::Get(convertFormat.FormatType).Expand(
+          slice.mapPtr, srcData, alignedExtent, pitch, pitch * srcTexLevelExtentBlockCount.height);
+      } else {
+        util::packImageData(
+          slice.mapPtr, srcData, extentBlockCount, formatInfo->elementSize,
+          pitch, pitch * srcTexLevelExtentBlockCount.height);
+      }
 
       MtlFormat packedDSFormat = GetPackedDepthStencilFormat(pDestTexture->Desc()->Format);
 
@@ -5414,52 +5444,6 @@ namespace dxvk {
       });
 
       TrackTextureMappingBufferSequenceNumber(pSrcTexture, SrcSubresource);
-    }
-    else {
-      const void* mapPtr = MapTexture(pSrcTexture, SrcSubresource);
-
-      if (unlikely(SrcOffset.x != 0 || SrcOffset.y != 0 || SrcOffset.z != 0
-        || DestOffset.x != 0 || DestOffset.y != 0 || DestOffset.z != 0
-        || SrcExtent != srcTexLevelExtent)) {
-        Logger::warn("Offset and rect not supported with the texture converter.");
-      }
-
-      if (unlikely(srcTexLevelExtent != dstTexLevelExtent)) {
-        Logger::err("Different extents are not supported with the texture converter.");
-        return;
-      }
-
-      uint32_t formatElementSize = formatInfo->elementSize;
-      MtlExtent3D srcBlockSize = util::formatBlockSize(formatInfo);
-      if (formatInfo->flags & MtlFormatFlagMultiPlane) {
-        formatElementSize = formatInfo->planes[0].elementSize;
-        srcBlockSize = { formatInfo->planes[0].blockWidth, formatInfo->planes[0].blockHeight, 1u };
-      }
-      MtlExtent3D srcBlockCount = util::computeBlockCount(srcTexLevelExtent, srcBlockSize);
-      srcBlockCount.height *= std::min(pSrcTexture->GetPlaneCount(), 2u);
-
-      hs.addBytes(pSrcTexture->GetMipSize(SrcSubresource));
-      D3D9BufferSlice slice = AllocStagingBuffer(pSrcTexture->GetMipSize(SrcSubresource));
-      MtlDeviceSize pitch = align(srcBlockCount.width * formatElementSize, 4);
-
-      const MtlFormatInfo* convertedFormatInfo = lookupFormatInfo(convertFormat.FormatColor);
-      MtlSubresourceLayers convertedDstLayers = { convertedFormatInfo->aspects, dstSubresource.mipLevel, dstSubresource.baseLayer, 1 };
-
-      util::packImageData(
-        slice.mapPtr, mapPtr, srcBlockCount, formatElementSize,
-        pitch, std::min(pSrcTexture->GetPlaneCount(), 2u) * pitch * srcBlockCount.height);
-
-      EmitCs([this,
-        cConvertFormat    = convertFormat,
-        cDstImage         = std::move(image),
-        cDstLayers        = convertedDstLayers,
-        cSrcSlice         = std::move(slice.slice)
-      ] (MtlContext* ctx) {
-        auto contextObjects = ctx->beginExternalRendering();
-
-        m_converter->ConvertFormat(contextObjects,
-          cConvertFormat, cDstImage, cDstLayers, cSrcSlice);
-      });
     }
     MarkTextureWritten(pDestTexture);
     UnmapTextures();
