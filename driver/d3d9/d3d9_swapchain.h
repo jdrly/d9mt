@@ -4,6 +4,7 @@
 #include "d3d9_device.h"
 #include "d3d9_format.h"
 #include "d3d9_frame_cap.h"
+#include "d3d9_frame_lead.h"
 #include "d3d9_screen.h"
 
 #include "../mtl/mtl_presenter.h"
@@ -155,6 +156,7 @@ namespace dxvk {
     bool                      m_firstPresentAfterReset = false;
 
     uint32_t                  m_frameLatencyCap = 0;
+    std::shared_ptr<FrameLead> m_frameLead;
 
     HWND                      m_window   = nullptr;
     HMONITOR                  m_monitor  = nullptr;
@@ -222,11 +224,12 @@ namespace dxvk {
       const RECT*    pDestRect,
             HWND     hDestWindowOverride,
             DWORD    dwFlags,
-            PresentThrottle& Throttle);
+            PresentThrottle& Throttle,
+            uint64_t& ticket);
 
     high_resolution_clock::time_point UpdateBackgroundThrottle(const PresentThrottle& Throttle);
 
-    void PresentImage(UINT PresentInterval, double MinDuration);
+    void PresentImage(UINT PresentInterval, double MinDuration, uint64_t& ticket);
 
     // D9MT_FPS_CAP's plan for this Present (m_capPlan, logged when it changes); true if it
     // caps.

@@ -109,6 +109,17 @@ static AppProfile unknownIsGeneric(const std::string& path, const std::string& v
 }
 
 int main() {
+  for (auto id : { G, S }) {
+    auto profile = appProfileFor(id);
+    CHECK(applyFrameLead(profile, nullptr) == Unset && profile.limitFrameLead == 0);
+    for (auto value : { "1", "2", "3", "0" }) {
+      CHECK(applyFrameLead(profile, value) == Used);
+      CHECK(profile.limitFrameLead == uint32_t(*value - '0'));
+    }
+    for (auto value : { "", "4", "-1", "+1", "01", " 2", "3 ", "2x", "4294967297" })
+      CHECK(applyFrameLead(profile, value) == Unknown && profile.limitFrameLead == 0);
+  }
+
   CHECK(passes("resolve", resolveAppProfile));
 
   // Controls: the same table fails each stub.

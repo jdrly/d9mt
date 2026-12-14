@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <cstring>
 
 #include "mtl_device.h"
@@ -263,6 +264,11 @@ namespace dxvk {
       Logger::warn("d9mt: D9MT_LOW_SPIN is neither 0 nor 1, ignored");
     if (m_appProfile.lowSpin)
       Logger::info("d9mt: lowSpin on (D9MT_LOW_SPIN)");
+    const auto lead = applyFrameLead(m_appProfile, std::getenv("D9MT_LIMIT_FRAME_LEAD"));
+    if (lead == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: invalid D9MT_LIMIT_FRAME_LEAD ignored (expected 0, 1, 2 or 3)");
+    if (lead == AppProfileOverride::Used)
+      Logger::info("d9mt: limitFrameLead " + std::to_string(m_appProfile.limitFrameLead) + " (D9MT_LIMIT_FRAME_LEAD)");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
       discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow));
 

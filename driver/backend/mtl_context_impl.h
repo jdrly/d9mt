@@ -75,7 +75,7 @@ namespace dxvk::backend {
     void beginRecording() override;
     void endFrame() override;
     void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false) override;
-    void synchronizeWsi(MtlPresenterSync sync) override;
+    uint64_t synchronizeWsi(MtlPresenterSync sync) override;
 
     void bindShader(MtlShaderStage stage, Rc<MtlShaderFunction>&& fn) override;
     void setVertexLayout(uint32_t nAttr, const MtlVertexAttr* attrs,

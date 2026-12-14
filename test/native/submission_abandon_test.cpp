@@ -128,6 +128,8 @@ int main() {
   // Serials 1 and 2 are submitted (the GPU signals neither yet); retirements and a batch wait.
   const uint64_t s1 = t->onSubmit(0x9u);
   const uint64_t s2 = t->onSubmit(0x9u);
+  CHECK(t->waitFrameSlice(t->nextSerial()) == FrameWait::Cancelled);
+  CHECK(t->waitFrameSlice(s1) == FrameWait::Pending);
   Retired a, c;
   t->retireAfter(s1, a.closure());
   t->retireAfter(s2, c.closure());
@@ -147,6 +149,7 @@ int main() {
   // What is retired after it from now on is leaked at once.
   t->abandon();
   CHECK(t->abandoned());
+  CHECK(t->waitFrameSlice(s1) == FrameWait::Cancelled);
   Retired prefix;
   t->retireAfter(open, prefix.closure());
   batchWith(b, 0xb2u);
@@ -189,6 +192,14 @@ int main() {
 
   CHECK(g_terminations.load() == 0u);
   delete t;
+
+  g_signaled = 0;
+  SubmissionTracker completed(0xde5u);
+  const uint64_t serial = completed.onSubmit(0x9u);
+  g_signaled = serial;
+  CHECK(completed.waitFrameSlice(serial) == FrameWait::Complete);
+  completed.drainAndStopPump();
+  CHECK(completed.waitFrameSlice(serial) == FrameWait::Cancelled);
 
   std::printf("%s\n", g_fail ? "FAIL" : "ok");
   std::fflush(stdout);

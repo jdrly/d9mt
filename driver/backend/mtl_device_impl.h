@@ -184,6 +184,9 @@ namespace dxvk::backend {
     uint64_t getCompletedSerial() override;
     bool     isSerialComplete(uint64_t serial) override;
     uint64_t getNextSerial() override;
+    FrameWait waitFrameSlice(uint64_t serial) override {
+      return m_tracker ? m_tracker->waitFrameSlice(serial) : FrameWait::Cancelled;
+    }
     void     waitForIdle() override;
 
     void     waitForResource(const MtlResource& resource) override;

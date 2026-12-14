@@ -151,6 +151,7 @@ namespace dxvk {
     : D3D9SwapChainExBase(pDevice)
     , m_device           (pDevice->GetDXVKDevice())
     , m_frameLatencyCap  (pDevice->GetOptions()->maxFrameLatency)
+    , m_frameLead        (FrameLead::create(m_device->appProfile().limitFrameLead))
     , m_latencyTracking  (EnableLatencyTracking) {
     this->NormalizePresentParameters(pPresentParams);
     m_presentParams = *pPresentParams;
@@ -181,6 +182,9 @@ namespace dxvk {
   D3D9SwapChainEx::~D3D9SwapChainEx() {
     if (this_thread::isInModuleDetachment())
       return;
+
+    if (m_frameLead)
+      m_frameLead->reset(true);
 
     {
       D3D9DeviceLock lock = m_parent->LockDevice();
@@ -249,7 +253,27 @@ namespace dxvk {
     { hitch::Scope hs(m_parent->Hitch(), hitch::Present, true);
 
       { D3D9DeviceLock lock = m_parent->LockDevice();
-        hr = PresentLocked(pSourceRect, pDestRect, hDestWindowOverride, dwFlags, throttle);
+        uint64_t ticket = 0;
+        if (unlikely(m_frameLead != nullptr)) {
+          if (this_thread::isInModuleDetachment())
+            return D3DERR_DEVICELOST;
+          while (!m_parent->IsDeviceLost() && !(ticket = m_frameLead->tryReserve())) {
+            auto lead = m_frameLead;
+            auto device = m_device;
+            lock = { };
+            if (m_parent->m_multithread.heldByCaller())
+              return D3DERR_WASSTILLDRAWING;
+            const auto result = lead->waitForRoom(
+              [&] (uint64_t serial) { return device->waitFrameSlice(serial); },
+              this_thread::isInModuleDetachment);
+            if (result != FrameWait::Complete)
+              return result == FrameWait::Pending ? D3DERR_WASSTILLDRAWING : D3DERR_DEVICELOST;
+            lock = m_parent->LockDevice();
+          }
+        }
+        hr = PresentLocked(pSourceRect, pDestRect, hDestWindowOverride, dwFlags, throttle, ticket);
+        if (unlikely(ticket != 0))
+          m_frameLead->resolve(ticket, 0);
         until = UpdateBackgroundThrottle(throttle);
         capUntilNs = std::exchange(m_capUntilNs, 0u);
       }
@@ -317,7 +341,8 @@ namespace dxvk {
     const RECT*    pDestRect,
           HWND     hDestWindowOverride,
           DWORD    dwFlags,
-          PresentThrottle& Throttle) {
+          PresentThrottle& Throttle,
+          uint64_t& ticket) {
     // D9MT_BG_FPS: cap while the window is occluded / on another space
     // (default 30, 0 = off); D9MT_BG_FPS_MINIMIZED: cap while minimized
     // (default 10, 0 = use D9MT_BG_FPS); D9MT_STALL_PACE=0: don't pace to the
@@ -458,7 +483,7 @@ namespace dxvk {
       if (unlikely(screenInfoDue) && m_wctx->presenter != nullptr)
         LogScreenInfo(m_wctx->presenter, true);
       screen::timePresent(unlikely(m_presentTrace), screen::PresentTrace::now, [&] {
-        PresentImage(presentInterval, capped ? m_capPlan.minDurationS : 0.0);
+        PresentImage(presentInterval, capped ? m_capPlan.minDurationS : 0.0, ticket);
       }, [&](uint64_t enter, uint64_t end) {
         if (auto* trace = m_wctx->presenter->trace())
           trace->returned(m_wctx->frameId, enter, end);
@@ -691,6 +716,9 @@ namespace dxvk {
           D3DPRESENT_PARAMETERS* pPresentParams,
           D3DDISPLAYMODEEX*      pFullscreenDisplayMode) {
     D3D9DeviceLock lock = m_parent->LockDevice();
+
+    if (m_frameLead)
+      m_frameLead->reset();
 
     HRESULT hr = D3D_OK;
     m_screenInfoCadence.restart();
@@ -948,7 +976,7 @@ namespace dxvk {
   }
 
 
-  void D3D9SwapChainEx::PresentImage(UINT SyncInterval, double MinDuration) {
+  void D3D9SwapChainEx::PresentImage(UINT SyncInterval, double MinDuration, uint64_t& ticket) {
     Rc<MtlTexture>     swapImage     = m_backBuffers[0]->GetCommonTexture()->GetImage();
     Rc<MtlTextureView> swapImageView = m_backBuffers[0]->GetCommonTexture()->GetSampleView(false);
 
@@ -983,7 +1011,7 @@ namespace dxvk {
     // wait (one drawable in flight at most: acquiring ahead on the producer
     // thread let drawables exceed maximumDrawableCount(3), deadlocking both
     // threads).
-    m_parent->EmitCs([
+    auto presentFrame = [
       cPresenter    = m_wctx->presenter,
       cSrcView      = swapImageView,
       cSrcImage     = swapImage,
@@ -998,7 +1026,7 @@ namespace dxvk {
       cSignal       = m_wctx->frameLatencySignal,
       cMinDuration  = MinDuration,
       cScreenBreak  = screenBreak
-    ] (MtlContext* ctx) {
+    ] (MtlContext* ctx) -> uint64_t {
       auto* trace = cPresenter->trace();
       if (unlikely(trace != nullptr))
         trace->dequeue(cFrameId, screen::PresentTrace::now());
@@ -1019,7 +1047,7 @@ namespace dxvk {
         cPresenter->signalFrameLatency(cFrameId);
         if (cSignal != nullptr)
           cSignal->signal(cFrameId);
-        return;
+        return 0;
       }
 
       MtlAcquiredDrawable cDrawable = cPresenter->acquireNextImage(cFrameId);
@@ -1032,7 +1060,7 @@ namespace dxvk {
         cPresenter->signalFrameLatency(cFrameId);
         if (cSignal != nullptr)
           cSignal->signal(cFrameId);
-        return;
+        return 0;
       }
 
       if (cPresentView != nullptr && cPresentView->image != nullptr && cDrawable.texture != nullptr) {
@@ -1074,14 +1102,24 @@ namespace dxvk {
       // above while hidden, where a held drawable would never retire).
       cDrawable.sync.minDuration = cMinDuration;
       cDrawable.sync.trace = trace;
-      ctx->synchronizeWsi(cDrawable.sync);
+      const uint64_t submitted = ctx->synchronizeWsi(cDrawable.sync);
       cPresenter->present(cDrawable);
       Logger::debug("D3D9: frame presented");
 
       cPresenter->signalFrameLatency(cFrameId);
       if (cSignal != nullptr)
         cSignal->signal(cFrameId);
-    });
+      return submitted;
+    };
+
+    if (unlikely(ticket != 0)) {
+      m_parent->EmitCs([lead = m_frameLead, ticket, presentFrame = std::move(presentFrame)] (MtlContext* ctx) {
+        lead->resolve(ticket, presentFrame(ctx));
+      });
+      ticket = 0;
+    } else {
+      m_parent->EmitCs(std::move(presentFrame));
+    }
 
     m_parent->FlushCsChunk();
 

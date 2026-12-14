@@ -105,6 +105,8 @@ public:
   // is given up with an error line, as before.
   void waitFor(uint64_t serial);
 
+  FrameWait waitFrameSlice(uint64_t serial);
+
   // The GPU stopped (see waitFor). Set once; from then on waits on incomplete serials park and
   // the context commits nothing more.
   bool gpuHung() const { return m_gpuHung.load(std::memory_order_acquire); }
@@ -150,7 +152,7 @@ private:
   std::vector<Retirement> m_retirements;
   std::deque<std::pair<uint64_t, std::unique_ptr<RetireBatch>>> m_batches;  // serial order (one submitter, see onSubmit)
   std::vector<std::unique_ptr<RetireBatch>> m_freeBatches;
-  bool m_stop = false;
+  std::atomic<bool> m_stop = { false };
   bool m_drained = false;  // drainAndStopPump ran: the GPU is idle, retireAfter releases at once
 
   const bool m_failFast;   // D9MT_GPU_HUNG unset (not "continue")

@@ -70,6 +70,7 @@ namespace dxvk {
     bool clearVisitCarry = false;
     bool lowSpin = false;
     bool presentFoldResolve = false;
+    uint32_t limitFrameLead = 0;
   };
 
   // The fields' values of an app profile.
@@ -104,6 +105,15 @@ namespace dxvk {
     return profile.id == AppProfileId::Swtor
       ? applyAppProfileSwitch(value, profile.presentFoldResolve)
       : AppProfileOverride::Unset;
+  }
+
+  inline AppProfileOverride applyFrameLead(AppProfile& profile, const char* value) {
+    if (!value)
+      return AppProfileOverride::Unset;
+    if (*value < '0' || *value > '3' || value[1])
+      return AppProfileOverride::Unknown;
+    profile.limitFrameLead = uint32_t(*value - '0');
+    return AppProfileOverride::Used;
   }
 
   inline AppProfileOverride applyLowSpin(AppProfile& profile, const std::string& value) {
