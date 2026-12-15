@@ -363,7 +363,7 @@ namespace dxvk {
     DxvkCsThread(
       const Rc<MtlDevice>&   device,
       const Rc<MtlContext>&  context,
-      bool                   queueWake);
+      bool                   queueWake = false);
     ~DxvkCsThread();
 
     uint64_t dispatchChunk(DxvkCsChunkRef&& chunk);
