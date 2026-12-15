@@ -1248,6 +1248,8 @@ namespace dxvk {
           ConsiderFlush(GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::ChunkFull, true);
 
         m_csData = m_csChunk->pushCmd<M, Cmd>(command, count);
+        if (m_d3d9Options.csRetryAppend && m_csData)
+          m_csBatch.type = type;
       }
 
       return m_csData;

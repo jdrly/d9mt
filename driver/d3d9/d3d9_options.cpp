@@ -126,6 +126,7 @@ namespace dxvk {
     this->constUploadAlign16    = device != nullptr && device->appProfile().constUploadAlign16;
     this->reorderShadowVisits   = device != nullptr && device->appProfile().reorderShadowVisits;
     this->drawVbRange           = device != nullptr && device->appProfile().drawVbRange;
+    this->csRetryAppend         = device != nullptr && device->appProfile().csRetryAppend;
     this->clearVisitCarry       = device != nullptr && device->appProfile().clearVisitCarry;
   }
 

@@ -362,7 +362,8 @@ namespace dxvk {
 
     DxvkCsThread(
       const Rc<MtlDevice>&   device,
-      const Rc<MtlContext>&  context);
+      const Rc<MtlContext>&  context,
+      bool                   queueWake = false);
     ~DxvkCsThread();
 
     uint64_t dispatchChunk(DxvkCsChunkRef&& chunk);
@@ -382,6 +383,7 @@ namespace dxvk {
 
     Rc<MtlDevice>              m_device;
     Rc<MtlContext>             m_context;
+    const bool                 m_queueWake;
 
     alignas(CACHE_LINE_SIZE)
     dxvk::mutex                 m_counterMutex;
@@ -401,6 +403,10 @@ namespace dxvk {
     DxvkCsChunkQueue            m_queueHighPrio;
 
     dxvk::thread                m_thread;
+
+    bool shouldWake() const {
+      return !m_queueWake || (m_queueOrdered.queue.empty() && m_queueHighPrio.queue.empty());
+    }
 
     auto& getQueue(DxvkCsQueue which) {
       return which == DxvkCsQueue::Ordered

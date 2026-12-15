@@ -73,6 +73,8 @@ namespace dxvk {
     bool promotion = false;
     bool presentDeadline = false;
     bool drawVbRange = false;
+    bool csRetryAppend = false;
+    bool csQueueWake = false;
     bool abUsedMask = false;
     bool abSkipEqual = false;
     uint32_t limitFrameLead = 0;
