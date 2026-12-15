@@ -78,6 +78,8 @@ namespace dxvk {
     bool csQueueWake = false;
     bool abUsedMask = false;
     bool abSkipEqual = false;
+    bool bulkNullTable = false;
+    bool releaseArray = false;
     uint32_t limitFrameLead = 0;
   };
 

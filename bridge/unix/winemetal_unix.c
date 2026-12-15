@@ -7457,6 +7457,45 @@ _MTL4ArgumentTable_setSamplerState(void *obj) {
   return STATUS_SUCCESS;
 }
 
+static NTSTATUS
+_MTL4ArgumentTable_initNullBindings(void *obj) {
+  const struct unixcall_mtl4_init_null_bindings *p = obj;
+  if (!wmt_valid_null_bindings(p))
+    return STATUS_UNSUCCESSFUL;
+
+  struct unixcall_mtl4_argtable_setaddress address = { p->table, p->address, 0, 0 };
+  if (p->address)
+    for (address.index = 0; address.index < p->address_count; address.index++)
+      _MTL4ArgumentTable_setAddress(&address);
+
+  const uint64_t *textures = p->textures.ptr;
+  struct unixcall_mtl4_argtable_setresource resource = { p->table, 0, 0 };
+  for (resource.index = 0; resource.index < p->texture_count; resource.index++) {
+    resource.gpu_resource_id = textures[resource.index];
+    if (resource.gpu_resource_id)
+      _MTL4ArgumentTable_setTexture(&resource);
+  }
+  resource.gpu_resource_id = p->sampler;
+  if (p->sampler)
+    for (resource.index = 0; resource.index < p->sampler_count; resource.index++)
+      _MTL4ArgumentTable_setSamplerState(&resource);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+_NSObject_releaseArray(void *obj) {
+  const struct unixcall_nsobject_release_array *p = obj;
+  const obj_handle_t *objects = p->objects.ptr;
+  if (p->count > WMT_RELEASE_CHUNK || !wmt_valid_array(objects, p->count))
+    return STATUS_UNSUCCESSFUL;
+  for (uint64_t i = 0; i < p->count; i++) {
+    NSObject *object = (NSObject *)objects[i];
+    if (object)
+      _NSObject_release(&object);
+  }
+  return STATUS_SUCCESS;
+}
+
 static MTL4RenderPassDescriptor *
 _wm_mtl4_render_pass_descriptor(const struct WMTRenderPassInfo *info) {
   MTL4RenderPassDescriptor *descriptor = [[MTL4RenderPassDescriptor alloc] init];
@@ -8220,6 +8259,7 @@ D9MT_POOLED(_DeveloperHUDProperties_instance)
 D9MT_POOLED(_DeveloperHUDProperties_remove)
 D9MT_POOLED(_DeveloperHUDProperties_updateLabel)
 D9MT_POOLED(_DispatchData_alloc_init)
+D9MT_POOLED(_MTL4ArgumentTable_initNullBindings)
 D9MT_POOLED(_MTL4ArgumentTable_setAddress)
 D9MT_POOLED(_MTL4ArgumentTable_setAddressWithStride)
 D9MT_POOLED(_MTL4ArgumentTable_setSamplerState)
@@ -8667,6 +8707,8 @@ const void *__wine_unix_call_funcs[] = {
     &_D9MT_exitTrace,
     &_MTLDevice_newOverlayPipeline_pooled,
     &_MetalDrawable_overlayScale_pooled,
+    [unix_mtl4_init_null_bindings] = &_MTL4ArgumentTable_initNullBindings_pooled,
+    [unix_nsobject_release_array] = &_NSObject_releaseArray,
 
 };
 
@@ -8896,6 +8938,8 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_D9MT_exitTrace,
     &_MTLDevice_newOverlayPipeline_pooled,
     &_MetalDrawable_overlayScale_pooled,
+    [unix_mtl4_init_null_bindings] = &_MTL4ArgumentTable_initNullBindings_pooled,
+    [unix_nsobject_release_array] = &_NSObject_releaseArray,
 
 };
 #endif

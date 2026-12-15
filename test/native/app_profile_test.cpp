@@ -112,7 +112,8 @@ int main() {
   for (auto id : { G, S }) {
     auto profile = appProfileFor(id);
     for (bool* field : { &profile.presentDeadline, &profile.drawVbRange, &profile.csConstants,
-                         &profile.csRetryAppend, &profile.csQueueWake, &profile.abUsedMask, &profile.abSkipEqual }) {
+                         &profile.csRetryAppend, &profile.csQueueWake, &profile.abUsedMask, &profile.abSkipEqual,
+                         &profile.bulkNullTable, &profile.releaseArray }) {
       CHECK(!*field);
       CHECK(applyStrictSwitch(nullptr, *field) == Unset && !*field);
       CHECK(applyStrictSwitch("1", *field) == Used && *field);

@@ -1916,6 +1916,22 @@ namespace dxvk::backend {
       ArgTableShadow& shadow = pair.shadow[st];
       if (!table)
         continue;
+      if (m_device->appProfile().bulkNullTable) {
+        std::array<uint64_t, kTableTextures> textures;
+        for (uint32_t i = 0; i < textures.size(); i++)
+          textures[i] = nullTextureId(st, i);
+        if (MTL4ArgumentTable_initNullBindings(table, m_nullAddress, shadow.bufferGpuAddress.size(),
+              textures.data(), textures.size(), m_nullSamplerId, shadow.samplerId.size())) {
+          if (m_nullAddress)
+            shadow.bufferGpuAddress.fill(m_nullAddress);
+          for (uint32_t i = 0; i < textures.size(); i++)
+            if (textures[i])
+              shadow.textureId[i] = textures[i];
+          if (m_nullSamplerId)
+            shadow.samplerId.fill(m_nullSamplerId);
+          continue;
+        }
+      }
       if (m_nullAddress) {
         for (uint32_t i = 0u; i < shadow.bufferGpuAddress.size(); i++) {
           MTL4ArgumentTable_setAddress(table, m_nullAddress, i);
