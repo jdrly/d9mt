@@ -74,6 +74,7 @@ namespace dxvk {
     bool presentDeadline = false;
     bool drawVbRange = false;
     bool abUsedMask = false;
+    bool abSkipEqual = false;
     uint32_t limitFrameLead = 0;
   };
 

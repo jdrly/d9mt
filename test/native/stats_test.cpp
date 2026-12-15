@@ -2,6 +2,7 @@
 //   clang++ -std=c++17 -I driver/d3d9 test/native/stats_test.cpp -o /tmp/st && /tmp/st
 #include "d3d9_stats.h"
 #include "../mtl/mtl_ab.h"
+#include "../backend/mtl_texture_kind.h"
 #include "d3d9_present_resolve.h"
 #include "../backend/mtl_profiler_scope.h"
 #include <unistd.h>
@@ -149,13 +150,46 @@ static void testAbRefresh() {
   b.dirtySamplers = 0;
   b.dirtyCbvs = 3;
   CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Update);
+  namespace tex = backend::texkind;
+  const tex::NullIds nulls = { 10, 11, 12 };
+  b.abShadowWords = { 42, tex::nullOf(tex::k2D, nulls), 17 };
+  auto resolved = b.abShadowWords;
+  uint32_t visits = 0;
+  auto resolve = [&](uint32_t i, uint64_t& value) {
+    visits++;
+    value = resolved[i];
+    return true;
+  };
+  auto update = [&] {
+    visits = 0;
+    bool upload = ab::updateWords<true>(b.abShadowWords.data(), 3, resolve);
+    CHECK(visits == 3 && b.abShadowWords == resolved);
+    return upload;
+  };
+  CHECK(!update());
+  resolved[0] += 1ull << 32;
+  CHECK(update());
+  resolved[1] = tex::nullOf(tex::kCube, nulls);
+  CHECK(update());
+  resolved[1] = 51;
+  CHECK(update());
+  resolved[1] = 52;
+  CHECK(update());
+  resolved[2]++;
+  CHECK(update());
+  CHECK(!update());
+  CHECK(ab::updateWords<false>(b.abShadowWords.data(), 3, resolve));
+  CHECK(ab::refresh(b, 1, 3, mask, 5, false) == Refresh::Full);
+  CHECK(ab::refresh(b, 1, 3, mask, 6, true) == Refresh::Full);
   b.dirtyCbvs = b.dirtyTextures = b.dirtySamplers = ~0u;
   CHECK(ab::refresh(b, 1, 3, 0, 5) == Refresh::Full);
   b = Stage();
   b.abGpuAddress = 0;
   CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Full);
   b.abGpuAddress = 128;
-  b.abFnId = 0;
+  ab::invalidateLayout(b);
+  CHECK(!b.abGpuAddress && !b.abFnId);
+  b.abGpuAddress = 128;
   CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Full);
 }
 
@@ -198,6 +232,8 @@ static void testFrontend() {
   build(1, true, 0, 0, 4);
   build(0, true, 2, 0, 0);
   build(1, true, 4, 1, 2);
+  rstats::countAbBuild(enabled, rs.v, 0, true, words, 1, 0, 0, false);
+  rstats::countAbBuild(enabled, rs.v, 1, true, words, 0, 1, 0, false);
   CHECK(enabled == hitch::g_enabled);
   if (!enabled) {
     CHECK(device.locks == 12 && !device.profiled);
@@ -215,7 +251,8 @@ static void testFrontend() {
   f.noteDraw(1, true, true, 0);
   CHECK(f.fusedCandidates == 3);
   CHECK(rs.v[rstats::DrawArgs] == 6 && rs.v[rstats::AbBuild] == 6);
-  CHECK(rs.v[rstats::AbAvoidVs] == 1 && rs.v[rstats::AbAvoidPs] == 1);
+  CHECK(rs.v[rstats::AbAvoidVs] == 1 && rs.v[rstats::AbAvoidPs] == 2);
+  CHECK(rs.v[rstats::AbEqual] == 2 && rs.v[rstats::AbEqualBytes] == 48);
 }
 
 int main(int, char** argv) {
@@ -390,9 +427,12 @@ int main(int, char** argv) {
   rs.v[rstats::AbBuild] = 3;
   rs.v[rstats::AbAvoidPs] = 2;
   rs.v[rstats::NewPairs] = 4;
+  rs.v[rstats::AbEqual] = 2;
+  rs.v[rstats::AbEqualBytes] = 48;
   line = w.take(t, rs, ct, extra, fc, cc, lw);
   CHECK(has(line, " | drawCalls=3 streamCalls=1 streamBinds=1 offsetOnly=1 offsetToDraw=1 chunkRetry=0"
-    " changedVsB=8 copiedVsB=48 changedPsB=4 copiedPsB=32 drawArgs=2 abBuild=3 abAvoidVs=0 abAvoidPs=2 newPairs=4"));
+    " changedVsB=8 copiedVsB=48 changedPsB=4 copiedPsB=32 drawArgs=2 abBuild=3 abAvoidVs=0 abAvoidPs=2 newPairs=4"
+    " abEqual=2 abEqualB=48"));
   std::printf("%s\n", line.c_str());
   // The flush fields are this window's only: 63 Presents, nothing carried over.
   CHECK(has(line, " presentFold=0 presentFallback=0 "));

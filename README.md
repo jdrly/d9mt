@@ -326,6 +326,11 @@ The experimental [`D9MT_AB_USED_MASK=1`](docs/configuration.md) skips an argumen
 buffer upload when only constant buffer slots unused by the current shader changed.
 Both app profiles default to `0` (off).
 
+The experimental [`D9MT_AB_SKIP_EQUAL=1`](docs/configuration.md) skips a second
+upload when the resolved argument buffer words match the current slice in the
+same command buffer. It works with or without `D9MT_AB_USED_MASK` and defaults
+to `0` (off) on both app profiles.
+
 ## Tests
 
 The hash suite is the correctness gate of every pull request. It runs the D3D9 test programs

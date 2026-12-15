@@ -568,6 +568,7 @@ namespace dxvk::backend {
     // D9MT_DEFERRED (deferred passes decide their own load/store actions).
     bool         m_attOpt = false;
     bool         m_abUsedMask = false;
+    bool         m_abSkipEqual = false;
     bool         m_inpassClear = false;   // the app profile's inpassClear, without D9MT_DEFERRED
     bool         m_keepPassOverVisit = false;  // keepPassOverClearVisit (or reorderShadowVisits), with m_attOpt
     bool         m_clearVisitCarry = false;

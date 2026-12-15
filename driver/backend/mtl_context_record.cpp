@@ -69,6 +69,7 @@ namespace dxvk::backend {
         deferredPassesEnabled() ? "D9MT_DEFERRED" : "D9MT_NO_ATTACHMENT_OPT / d9mt.attachmentOpt", ")"));
 
     m_abUsedMask = m_device->appProfile().abUsedMask;
+    m_abSkipEqual = m_device->appProfile().abSkipEqual;
     m_inpassClear = m_device->appProfile().inpassClear && !deferredPassesEnabled();
     m_reorderShadowVisits = m_device->appProfile().reorderShadowVisits && m_attOpt;
     m_clearVisitCarry = m_device->appProfile().clearVisitCarry && m_attOpt;
@@ -436,7 +437,7 @@ namespace dxvk::backend {
     MTL4CommandBuffer_beginCommandBuffer(m_cmdbuf.handle(), m_allocator);
     m_prefixWork = false;
     m_serialPrefixCommitted = true;
-    if (unlikely(m_abUsedMask)) {
+    if (unlikely(m_abUsedMask || m_abSkipEqual)) {
       for (auto& b : m_bindings)
         b.abGpuAddress = 0u;
       m_dirty |= DirtyResources;
@@ -1380,8 +1381,7 @@ namespace dxvk::backend {
     for (uint32_t st = 0u; st < 2u; st++) {
       m_savedScene.ffTex3DSlots[st] = m_bindings[st].ffTex3DSlots;
       m_bindings[st].ffTex3DSlots   = 0u;
-      m_bindings[st].abFnId         = 0u;
-      m_bindings[st].abGpuAddress   = 0u;
+      ab::invalidateLayout(m_bindings[st]);
       m_bindings[st].tableFnId      = 0u;
     }
 
@@ -1446,8 +1446,7 @@ namespace dxvk::backend {
       m_bindings[st].dirtyTextures = ~0u;
       m_bindings[st].dirtySamplers = ~0u;
       m_bindings[st].dirtyCbvs     = ~0u;
-      m_bindings[st].abFnId        = 0u;
-      m_bindings[st].abGpuAddress  = 0u;
+      ab::invalidateLayout(m_bindings[st]);
       m_bindings[st].tableFnId     = 0u;
     }
   }
@@ -2738,7 +2737,7 @@ namespace dxvk::backend {
     Rc<MtlShaderFunction>& slot = (stage == MtlShaderStage::Vertex ? m_vs : m_fs);
     if (slot == fn)
       return;
-    if (unlikely(m_abUsedMask))
+    if (unlikely(m_abUsedMask || m_abSkipEqual))
       m_bindings[uint32_t(stage)].abFnId = 0u;
     slot = std::move(fn);
     m_dirty |= DirtyPso;

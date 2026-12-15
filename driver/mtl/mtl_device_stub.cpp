@@ -286,6 +286,9 @@ namespace dxvk {
     const auto abMask = applyStrictSwitch(std::getenv("D9MT_AB_USED_MASK"), m_appProfile.abUsedMask);
     if (abMask == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_AB_USED_MASK is neither 0 nor 1, ignored");
+    const auto abEqual = applyStrictSwitch(std::getenv("D9MT_AB_SKIP_EQUAL"), m_appProfile.abSkipEqual);
+    if (abEqual == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_AB_SKIP_EQUAL is neither 0 nor 1, ignored");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
       discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow)
       + ", promotion " + (m_appProfile.promotion ? "on" : "off")
@@ -295,7 +298,9 @@ namespace dxvk {
       + ", drawVbRange " + (m_appProfile.drawVbRange ? "on" : "off")
       + (drawRange == AppProfileOverride::Used ? " (D9MT_DRAW_VB_RANGE)" : "")
       + ", abUsedMask " + (m_appProfile.abUsedMask ? "on" : "off")
-      + (abMask == AppProfileOverride::Used ? " (D9MT_AB_USED_MASK)" : ""));
+      + (abMask == AppProfileOverride::Used ? " (D9MT_AB_USED_MASK)" : "")
+      + ", abSkipEqual " + (m_appProfile.abSkipEqual ? "on" : "off")
+      + (abEqual == AppProfileOverride::Used ? " (D9MT_AB_SKIP_EQUAL)" : ""));
 
     // after the app profile: its staticBuffersDirect is one of the memory profile's inputs
     m_memProfile = resolveMemoryProfile(m_config, m_appProfile.staticBuffersDirect);
