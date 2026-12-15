@@ -283,6 +283,9 @@ namespace dxvk {
     const auto drawRange = applyStrictSwitch(std::getenv("D9MT_DRAW_VB_RANGE"), m_appProfile.drawVbRange);
     if (drawRange == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_DRAW_VB_RANGE is neither 0 nor 1, ignored");
+    const auto csConstants = applyStrictSwitch(std::getenv("D9MT_CS_CONSTANTS"), m_appProfile.csConstants);
+    if (csConstants == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_CS_CONSTANTS is neither 0 nor 1, ignored");
     const auto retryAppend = applyStrictSwitch(std::getenv("D9MT_CS_RETRY_APPEND"), m_appProfile.csRetryAppend);
     if (retryAppend == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_CS_RETRY_APPEND is neither 0 nor 1, ignored");
@@ -303,6 +306,8 @@ namespace dxvk {
       + (deadline == AppProfileOverride::Used ? " (D9MT_PRESENT_DEADLINE)" : "")
       + ", drawVbRange " + (m_appProfile.drawVbRange ? "on" : "off")
       + (drawRange == AppProfileOverride::Used ? " (D9MT_DRAW_VB_RANGE)" : "")
+      + ", csConstants " + (m_appProfile.csConstants ? "on" : "off")
+      + (csConstants == AppProfileOverride::Used ? " (D9MT_CS_CONSTANTS)" : "")
       + ", csRetryAppend " + (m_appProfile.csRetryAppend ? "on" : "off")
       + (retryAppend == AppProfileOverride::Used ? " (D9MT_CS_RETRY_APPEND)" : "")
       + ", csQueueWake " + (m_appProfile.csQueueWake ? "on" : "off")

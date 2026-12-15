@@ -73,6 +73,7 @@ namespace dxvk {
     bool promotion = false;
     bool presentDeadline = false;
     bool drawVbRange = false;
+    bool csConstants = false;
     bool csRetryAppend = false;
     bool csQueueWake = false;
     bool abUsedMask = false;
