@@ -47,6 +47,9 @@ namespace dxvk {
   public:
 
     void Track(const Vector4* api, uint32_t start, const float* values, uint32_t count) {
+      if (!m_seeded)
+        return;
+
       for (uint32_t i = 0; i < count && m_count <= MaxDelta; i++) {
         const auto reg = start + i;
         if (!m_dirty[reg] && std::memcmp(&api[reg], values + 4 * i, sizeof(Vector4))) {
@@ -64,9 +67,17 @@ namespace dxvk {
       m_dirty.reset();
     }
 
-    bool CanDefer(const D3D9ConstantBufferSizes& sizes, bool dynamic, bool dma) const {
-      return !dynamic && !dma && sizes.floatBufferSize && !sizes.intBufferSize
-          && !sizes.boolBufferSize && m_count <= MaxDelta;
+    bool CanDefer(const D3D9ConstantBufferSizes& sizes, const D3D9ConstantBufferLayout& floats, bool dma) const {
+      if (dma || floats.isDynamicallyIndexed() || !sizes.floatBufferSize
+       || sizes.intBufferSize || sizes.boolBufferSize || m_count > MaxDelta)
+        return false;
+
+      for (uint32_t i = 0; i < floats.getRangeCount(); i++) {
+        const auto range = floats.getRange(i);
+        if (!range.isShaderDefined && uint32_t(range.srcIndex) + range.count > caps::MaxFloatConstantsVS)
+          return false;
+      }
+      return true;
     }
 
     size_t PayloadSize() const {

@@ -66,7 +66,7 @@ namespace dxvk {
     };
     Shader* GetCommonShader(Shader& shader) { return &shader; }
     struct Api {
-      Vector4 fConsts[256];
+      Vector4 fConsts[257];
       Vector4i iConsts[16];
       uint32_t bConsts[4] = { 7 };
     } api;
@@ -147,6 +147,8 @@ using namespace dxvk;
 int main() {
   const uint32_t mask[8] = { 5, 0, 0, 0, 0, 0, 0, 0x80000000 };
   D3D9ConstantBufferCopy sparse({8, mask}, {}, {});
+  const uint32_t highMask[9] = { 0, 0, 0, 0, 0, 0, 0, 0x80000000, 1 };
+  D3D9ConstantBufferCopy high({9, highMask}, {}, {});
   D3D9ConstantBufferCopy dense({8}, {}, {});
   D3D9ConstantBufferCopy ints({1}, {1}, {});
   D3D9ConstantBufferCopy bools({1}, {}, {4});
@@ -159,8 +161,8 @@ int main() {
     swvp.m_d3d9Options.d3d9FloatEmulation = flush;
     swvp.draw(dense);
     assert(swvp.payloads.empty());
-    assert(!cs.m_csVsConstants->CanDefer({16}, false, true));
-    assert(!cs.m_csVsConstants->CanDefer({}, false, false));
+    assert(!cs.m_csVsConstants->CanDefer({16}, dense.getLayout(D3D9ConstantType::Float), true));
+    assert(!cs.m_csVsConstants->CanDefer({}, {}, false));
     MtlContext a, b;
     for (auto d : {&sync, &cs}) {
       d->m_d3d9Options.d3d9FloatEmulation = flush;
@@ -174,7 +176,7 @@ int main() {
       d->write(2, special);
       d->draw(sparse);
       d->draw(dense);
-      for (auto layout : {&ints, &bools, &dynamic}) {
+      for (auto layout : {&ints, &bools, &dynamic, &high}) {
         d->write(0, Vector4(1.f));
         d->draw(*layout);
         d->draw(sparse);
@@ -185,6 +187,8 @@ int main() {
       d->draw(sparse);
       for (int i = 0; i < 2; i++) {
         d->InvalidateCsVsConstants();
+        for (int j = 0; j < 65; j++)
+          d->write(j, Vector4(float(i + 100)));
         d->api.fConsts[255] = Vector4(float(i));
         d->draw(sparse);
       }
@@ -193,7 +197,7 @@ int main() {
       d->draw(dense);
     }
     assert(sync.payloads.empty());
-    assert((cs.payloads == std::vector<size_t>{4096, 17, 0, 4096, 4096, 4096, 4096, 4096, 4096, 64*17}));
+    assert((cs.payloads == std::vector<size_t>{4096, 17, 0, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 64*17}));
     assert(cs.chunks.size() > 1 && cs.buffer.GetWrapCount() > 0);
     std::thread replay([&] {
       for (auto& chunk : cs.chunks)
@@ -204,7 +208,7 @@ int main() {
     for (auto& chunk : sync.chunks)
       chunk->executeAll(&a);
     replay.join();
-    assert(a.ranges.size() == 14 && a.ranges == b.ranges);
+    assert(a.ranges.size() == 16 && a.ranges == b.ranges);
     auto count = cs.payloads.size();
     cs.m_state.pixelShader.layout = &dense;
     cs.m_consts[1].dirty = true;

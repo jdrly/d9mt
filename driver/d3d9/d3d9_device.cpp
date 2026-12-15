@@ -6276,7 +6276,8 @@ namespace dxvk {
         m_constCounts.noteUpload(uint32_t(ShaderType), staticBytes, staticSize);
 
       if constexpr (ShaderType == D3D9ShaderType::VertexShader) {
-        if (unlikely(m_csVsConstants && m_csVsConstants->CanDefer(dataSize, isDynamicallyIndexed, buffer.UsesDma()))) {
+        if (unlikely(m_csVsConstants && m_csVsConstants->CanDefer(
+              dataSize, layout->getLayout(D3D9ConstantType::Float), buffer.UsesDma()))) {
           auto* mirror = m_csVsConstants.get();
           auto block = EmitCsCmd<uint8_t>(D3D9CmdType::None, mirror->PayloadSize(), [
             mirror, layout, floatBytes = dataSize.floatBufferSize, flushNan = copyArgs.flushNan,
