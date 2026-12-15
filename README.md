@@ -322,6 +322,11 @@ The experimental `D9MT_DRAW_VB_RANGE=1` combines a stream 0 vertex buffer offset
 change with the next draw in one command when no other command intervenes.
 Both app profiles default to `0` (off).
 
+Two independent command stream experiments default to `0` on both app profiles.
+`D9MT_CS_RETRY_APPEND=1` lets the next compatible draw join a draw retried in a
+fresh chunk. `D9MT_CS_QUEUE_WAKE=1` wakes the worker on enqueue only when both
+queues were empty. Set either switch to `0` to disable it.
+
 The experimental [`D9MT_AB_USED_MASK=1`](docs/configuration.md) skips an argument
 buffer upload when only constant buffer slots unused by the current shader changed.
 Both app profiles default to `0` (off).

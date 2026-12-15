@@ -145,6 +145,7 @@ namespace dxvk {
     bool reorderShadowVisits;
     bool clearVisitCarry;
     bool drawVbRange;
+    bool csRetryAppend;
 
     int32_t drefScaling;
 

@@ -61,7 +61,7 @@ namespace dxvk {
     , m_multithread        ( BehaviorFlags & D3DCREATE_MULTITHREADED )
     , m_isSWVP             ( (BehaviorFlags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0 )
     , m_isD3D8Compatible   ( pParent->IsD3D8Compatible() )
-    , m_csThread           ( dxvkDevice, dxvkDevice->createContext() )
+    , m_csThread           ( dxvkDevice, dxvkDevice->createContext(), dxvkDevice->appProfile().csQueueWake )
     , m_csChunk            ( AllocCsChunk() )
     , m_submissionFence    ( new sync::Fence() )
     , m_flushTracker       ( GetMaxFlushType() )

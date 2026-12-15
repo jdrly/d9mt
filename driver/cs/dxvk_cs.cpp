@@ -104,8 +104,9 @@ namespace dxvk {
 
   DxvkCsThread::DxvkCsThread(
     const Rc<MtlDevice>&   device,
-    const Rc<MtlContext>&  context)
-  : m_device(device), m_context(context),
+    const Rc<MtlContext>&  context,
+    bool                   queueWake)
+  : m_device(device), m_context(context), m_queueWake(queueWake),
     m_thread([this] { threadFunc(); }) {
 
   }
@@ -128,11 +129,13 @@ namespace dxvk {
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       seq = ++m_queueOrdered.seqDispatch;
 
+      const bool wake = shouldWake();
       auto& entry = m_queueOrdered.queue.emplace_back();
       entry.chunk = std::move(chunk);
       entry.seq = seq;
 
-      m_condOnAdd.notify_one();
+      if (wake)
+        m_condOnAdd.notify_one();
     }
 
     return seq;
@@ -148,11 +151,13 @@ namespace dxvk {
       if (synchronize)
         timeline = ++q.seqDispatch;
 
+      const bool wake = shouldWake();
       auto& entry = q.queue.emplace_back();
       entry.chunk = std::move(chunk);
       entry.seq = timeline;
 
-      m_condOnAdd.notify_one();
+      if (wake)
+        m_condOnAdd.notify_one();
 
       if (queue == DxvkCsQueue::HighPriority) {
         m_hasHighPrio.store(true);
