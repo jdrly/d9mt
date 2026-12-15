@@ -163,6 +163,7 @@ namespace dxvk::backend {
     for (const PendingRemoval& p : released) {
       lifetime::checkRelease(p.alloc, "texture");
       NSObject_release(p.alloc);
+      m_pendingBytes -= p.bytes;
       if (p.hostMem)
         VirtualFree(p.hostMem, 0, MEM_RELEASE);
     }
@@ -194,7 +195,6 @@ namespace dxvk::backend {
       const PendingRemoval& p = m_pending[i];
       if (p.serial <= completedSerial) {
         MTLResidencySet_removeAllocation(m_set.handle(), p.alloc);
-        m_pendingBytes -= p.bytes;
         m_residentBytes -= p.bytes;
         m_removed.push_back(p);
         due++;

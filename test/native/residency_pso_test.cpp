@@ -70,7 +70,7 @@ extern "C" obj_handle_t MetalLayer_residencySet(obj_handle_t) { return g_layerSe
 // An add of g_blockOn blocks (inside the tracker's lock) until g_unblock: an owner that is slow,
 // or, never unblocked, one that died there.
 static std::mutex g_blockMutex;
-static std::condition_variable g_blockCond;
+static auto& g_blockCond = *new std::condition_variable;
 static obj_handle_t g_blockOn = 0u;
 static bool g_holding = false, g_unblock = false;
 
@@ -160,9 +160,14 @@ static void testAddCommitTeardown() {
 
     // Retiring every serial takes the buffer out, never a pipeline.
     tracker.allocDestroyed(buf, nullptr, 3u, 64u);
-    tracker.serialRetired(10u);
+    tracker.serialRetired(2u);
+    CHECK(staged(buf) && tracker.pendingBytes() == 64u);
+    tracker.serialRetired(3u);
+    CHECK(!staged(buf) && committed(buf) && tracker.pendingBytes() == 64u);
     tracker.beforeSubmit();
+    CHECK(!committed(buf) && refs(buf) == 1 && tracker.pendingBytes() == 64u);
     tracker.releaseCommitted();
+    CHECK(tracker.pendingBytes() == 0u);
     CHECK(!committed(buf));
     CHECK(refs(buf) == 0);
     CHECK(committed(psoA) && committed(psoB));

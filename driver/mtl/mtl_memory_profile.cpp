@@ -33,9 +33,8 @@ namespace dxvk {
     if (isAuto)
       tier = autoMemoryTier(physRam);
 
-    MtlMemoryProfile p = memoryProfileForTier(tier);
+    MtlMemoryProfile p = memoryProfileForTier(tier, physRam);
     p.autoTier = isAuto;
-    p.physRam  = physRam;
 
     if (int32_t mb = config.getOption<int32_t>("d9mt.reportedVramMB", 0); mb > 0)
       p.reportedVramMB = uint32_t(mb);

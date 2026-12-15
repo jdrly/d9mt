@@ -272,6 +272,9 @@ namespace dxvk::backend {
       " woDemoted=", m_frontendStats.writeOnlyDemoted.load(),
       " stagingNew=", m_frontendStats.stagingNew.load(),
       " stagingReused=", m_frontendStats.stagingReused.load());
+    if (m_appProfile.reorderShadowVisits)
+      line += str::format(" shadowBytes=", shadowBudget.live.load(), " fxBytes=", shadowBudget.fx.load(),
+                          " shadowWorkingSetPeak=", shadowBudget.highWater);
     for (uint32_t i = 0u; i < uint32_t(MtlMemCategory::Count); i++) {
       int64_t n = m_memCount[i].load(std::memory_order_relaxed);
       if (!n)
@@ -570,7 +573,7 @@ namespace dxvk::backend {
     texture->m_device = this;  // MtlTexture::createView (StretchRect, ColorFill)
     texture->bytes = bytes;
     const MtlFormatInfo* fi = lookupFormatInfo(info.format);
-    texture->renameable = m_appProfile.reorderShadowVisits
+    texture->renameable = m_appProfile.reorderShadowVisits && memoryProfile().shadowCapBytes
                        && info.type == MtlImageType::e2D
                        && texture->m_info.mipLevels == 1u
                        && texture->m_info.numLayers == 1u
@@ -579,6 +582,8 @@ namespace dxvk::backend {
                        && (fi->flags & MtlFormatFlagDepth) != 0u
                        && (info.usage & MtlUsage::DepthStencil)
                        && (info.usage & MtlUsage::Sampled);
+    if (texture->renameable)
+      texture->shadowPool = std::make_shared<ShadowBackingPool>();
     return texture;
   }
 
@@ -586,15 +591,15 @@ namespace dxvk::backend {
     const Rc<MtlTexture>& image, const MtlImageViewKey& key) {
     auto* impl = static_cast<MtlTextureImpl*>(image.ptr());
 
-    std::unique_lock<std::mutex> lock(impl->viewMutex, std::defer_lock);
+    std::unique_lock<std::mutex> lock;
     if (unlikely(impl->renameable))
-      lock.lock();
+      lock = std::unique_lock<std::mutex>(impl->shadowPool->viewMutex);
 
     uint64_t gpuResourceId = 0u;
     uint8_t  kind = 0xFEu;
     WmtTexture owned;
     ShadowBacking* activeBacking = nullptr;
-    if (unlikely(impl->renameable) && impl->shadowPool != nullptr) {
+    if (unlikely(impl->renameable) && !impl->shadowPool->backings.empty()) {
       activeBacking = &impl->shadowPool->backings[impl->shadowPool->activeIdx];
       for (const auto& cv : activeBacking->views) {
         if (cv.key == key) {
