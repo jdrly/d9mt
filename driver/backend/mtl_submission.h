@@ -32,6 +32,7 @@ struct RetireBatch {
   std::vector<Rc<MtlResource>>                              keepAlive;
   WmtCommandBuffer initCmdbuf;
   WmtCommandBuffer cmdbuf;
+  bool releaseArray = false;
 
   bool empty() const {
     return recycles.empty() && objects.empty() && signals.empty() && keepAlive.empty()

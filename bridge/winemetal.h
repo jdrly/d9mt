@@ -51,6 +51,8 @@ WINEMETAL_API void NSObject_retain(obj_handle_t obj);
 
 WINEMETAL_API void NSObject_release(obj_handle_t obj);
 
+WINEMETAL_API void NSObject_releaseArray(const obj_handle_t *objects, uint64_t count);
+
 WINEMETAL_API obj_handle_t NSArray_object(obj_handle_t array, uint64_t index);
 
 WINEMETAL_API uint64_t NSArray_count(obj_handle_t array);
@@ -2200,6 +2202,11 @@ WINEMETAL_API void MTL4CommandQueue_waitForDrawable(obj_handle_t queue, obj_hand
 WINEMETAL_API void MTL4CommandQueue_signalDrawable(obj_handle_t queue, obj_handle_t drawable);
 WINEMETAL_API void MTL4CommandQueue_signalEvent(obj_handle_t queue, obj_handle_t event, uint64_t value);
 WINEMETAL_API void MTL4CommandQueue_waitForEvent(obj_handle_t queue, obj_handle_t event, uint64_t value);
+
+WINEMETAL_API bool MTL4ArgumentTable_initNullBindings(
+    obj_handle_t table, uint64_t address, uint32_t address_count, const uint64_t *textures,
+    uint32_t texture_count, uint64_t sampler, uint32_t sampler_count
+);
 
 WINEMETAL_API void MTL4ArgumentTable_setAddress(obj_handle_t table, uint64_t gpu_address, uint64_t index);
 WINEMETAL_API void MTL4ArgumentTable_setAddressWithStride(

@@ -855,8 +855,12 @@ namespace dxvk::backend {
       r.first = nullptr;
     }
     recycles.clear();
-    for (obj_handle_t o : objects)
-      NSObject_release(o);
+    if (releaseArray) {
+      NSObject_releaseArray(objects.data(), objects.size());
+    } else {
+      for (obj_handle_t o : objects)
+        NSObject_release(o);
+    }
     objects.clear();
     for (auto& s : signals)
       s.first->signal(s.second);

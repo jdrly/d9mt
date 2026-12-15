@@ -338,6 +338,11 @@ upload when the resolved argument buffer words match the current slice in the
 same command buffer. It works with or without `D9MT_AB_USED_MASK` and defaults
 to `0` (off) on both app profiles.
 
+Two independent bridge experiments default to `0` on both app profiles.
+[`D9MT_BULK_NULL_TABLE=1`](docs/configuration.md) initializes each new argument
+table’s null bindings in one Wine call. [`D9MT_RELEASE_ARRAY=1`](docs/configuration.md)
+releases a retired batch’s Metal objects in order, in groups of up to 4096 per call.
+
 ## Tests
 
 The hash suite is the correctness gate of every pull request. It runs the D3D9 test programs

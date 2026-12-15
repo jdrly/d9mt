@@ -298,6 +298,12 @@ namespace dxvk {
     const auto abEqual = applyStrictSwitch(std::getenv("D9MT_AB_SKIP_EQUAL"), m_appProfile.abSkipEqual);
     if (abEqual == AppProfileOverride::Unknown)
       Logger::warn("d9mt: D9MT_AB_SKIP_EQUAL is neither 0 nor 1, ignored");
+    const auto bulkNull = applyStrictSwitch(std::getenv("D9MT_BULK_NULL_TABLE"), m_appProfile.bulkNullTable);
+    if (bulkNull == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_BULK_NULL_TABLE is neither 0 nor 1, ignored");
+    const auto releaseArray = applyStrictSwitch(std::getenv("D9MT_RELEASE_ARRAY"), m_appProfile.releaseArray);
+    if (releaseArray == AppProfileOverride::Unknown)
+      Logger::warn("d9mt: D9MT_RELEASE_ARRAY is neither 0 nor 1, ignored");
     Logger::info(appProfileFieldsLine(m_appProfile, staticHow, inpassHow, visitHow, psHow, psIrHow, flushCapHow,
       discardDsHow, dropDsHow, align16How, reorderShadowHow, clearCarryHow)
       + ", promotion " + (m_appProfile.promotion ? "on" : "off")
@@ -315,7 +321,11 @@ namespace dxvk {
       + ", abUsedMask " + (m_appProfile.abUsedMask ? "on" : "off")
       + (abMask == AppProfileOverride::Used ? " (D9MT_AB_USED_MASK)" : "")
       + ", abSkipEqual " + (m_appProfile.abSkipEqual ? "on" : "off")
-      + (abEqual == AppProfileOverride::Used ? " (D9MT_AB_SKIP_EQUAL)" : ""));
+      + (abEqual == AppProfileOverride::Used ? " (D9MT_AB_SKIP_EQUAL)" : "")
+      + ", bulkNullTable " + (m_appProfile.bulkNullTable ? "on" : "off")
+      + (bulkNull == AppProfileOverride::Used ? " (D9MT_BULK_NULL_TABLE)" : "")
+      + ", releaseArray " + (m_appProfile.releaseArray ? "on" : "off")
+      + (releaseArray == AppProfileOverride::Used ? " (D9MT_RELEASE_ARRAY)" : ""));
 
     // after the app profile: its staticBuffersDirect is one of the memory profile's inputs
     m_memProfile = resolveMemoryProfile(m_config, m_appProfile.staticBuffersDirect);

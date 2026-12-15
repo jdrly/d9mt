@@ -443,6 +443,7 @@ namespace dxvk::backend {
     RetireBatch& retireBatch() {
       if (unlikely(m_retire == nullptr))
         m_retire = std::make_unique<RetireBatch>();
+      m_retire->releaseArray = m_device->appProfile().releaseArray;
       return *m_retire;
     }
 
