@@ -71,6 +71,7 @@ namespace dxvk {
     if (m_captures.flags.test(D3D9CapturedStateFlag::VertexDecl) && m_state.vertexDecl != nullptr)
       m_parent->SetVertexDeclaration(m_state.vertexDecl.ptr());
 
+    m_parent->InvalidateCsVsConstants();
     ApplyOrCapture<D3D9StateFunction::Apply, false>();
     m_parent->MaterializeVertexRange();
 

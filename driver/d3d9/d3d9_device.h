@@ -24,6 +24,7 @@
 
 
 #include <cstdint>
+#include <memory>
 #include <unordered_set>
 #include "d3d9_bridge.h"
 
@@ -1117,6 +1118,11 @@ namespace dxvk {
     const D3D9ConstantLayout& GetVertexConstantLayout() { return m_consts[uint32_t(D3D9ShaderType::VertexShader)].layout; }
     const D3D9ConstantLayout& GetPixelConstantLayout()  { return m_consts[uint32_t(D3D9ShaderType::PixelShader)].layout; }
 
+    void InvalidateCsVsConstants() {
+      if (m_csVsConstants)
+        m_csVsConstants->Invalidate();
+    }
+
     void ResetState(D3DPRESENT_PARAMETERS* pPresentationParameters);
     HRESULT ResetSwapChain(D3DPRESENT_PARAMETERS* pPresentationParameters, D3DDISPLAYMODEEX* pFullscreenDisplayMode);
 
@@ -1656,6 +1662,7 @@ namespace dxvk {
     uint32_t                        m_robustSSBOAlignment     = 1;
     uint32_t                        m_robustUBOAlignment      = 1;
 
+    std::unique_ptr<D3D9CsVsConstants> m_csVsConstants;
     D3D9ConstantSets                m_consts[uint32_t(D3D9ShaderType::PixelShader) + 1];
 
     D3D9UserDefinedAnnotation*      m_annotation = nullptr;

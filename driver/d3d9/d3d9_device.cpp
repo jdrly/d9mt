@@ -98,6 +98,9 @@ namespace dxvk {
 
     CreateConstantBuffers();
 
+    if (m_d3d9Options.csConstants && !canSWVP)
+      m_csVsConstants = std::make_unique<D3D9CsVsConstants>();
+
     m_availableMemory = DetermineInitialTextureMemory();
     m_memStats = m_dxvkDevice->memoryProfile().statsInterval != 0u;
     m_hitchMs  = hitch::thresholdFromEnv();
@@ -432,6 +435,7 @@ namespace dxvk {
 
   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::Reset(D3DPRESENT_PARAMETERS* pPresentationParameters) {
     D3D9DeviceLock lock = LockDevice();
+    InvalidateCsVsConstants();
     MaterializeVertexRange();
 
     Logger::info("Device reset");
@@ -4577,6 +4581,7 @@ namespace dxvk {
           D3DPRESENT_PARAMETERS* pPresentationParameters,
           D3DDISPLAYMODEEX*      pFullscreenDisplayMode) {
     D3D9DeviceLock lock = LockDevice();
+    InvalidateCsVsConstants();
     MaterializeVertexRange();
 
     HRESULT hr;
@@ -6270,6 +6275,23 @@ namespace dxvk {
       if (unlikely(hitch::g_enabled))
         m_constCounts.noteUpload(uint32_t(ShaderType), staticBytes, staticSize);
 
+      if constexpr (ShaderType == D3D9ShaderType::VertexShader) {
+        if (unlikely(m_csVsConstants && m_csVsConstants->CanDefer(dataSize, isDynamicallyIndexed, buffer.UsesDma()))) {
+          auto* mirror = m_csVsConstants.get();
+          auto block = EmitCsCmd<uint8_t>(D3D9CmdType::None, mirror->PayloadSize(), [
+            mirror, layout, floatBytes = dataSize.floatBufferSize, flushNan = copyArgs.flushNan,
+            reservation = buffer.ReserveVsConstants(staticSize)
+          ] (MtlContext* ctx, const uint8_t* data, size_t bytes) mutable {
+            auto dst = static_cast<char*>(reservation.slice->mapPtr) + reservation.offset;
+            mirror->Replay(data, bytes, layout, floatBytes, flushNan, dst, reservation.size);
+            reservation.Bind(ctx);
+          });
+          mirror->Snapshot(static_cast<uint8_t*>(block->first()), m_state.vsConsts->fConsts);
+          constants.dirty = false;
+          return;
+        }
+      }
+
       auto staticData = buffer.Alloc(staticSize);
       auto staticOffset = 0u;
 
@@ -6322,6 +6344,9 @@ namespace dxvk {
         m_dirty.set(D3D9DeviceDirtyFlag::PushDataVs);
       }
     }
+
+    if constexpr (ShaderType == D3D9ShaderType::VertexShader)
+      InvalidateCsVsConstants();
 
     constants.dirty = false;
   }
@@ -8346,6 +8371,11 @@ namespace dxvk {
         StartRegister, pConstantData, Count);
     }
 
+    if constexpr (ShaderType == D3D9ShaderType::VertexShader && ConstantType == D3D9ConstantType::Float) {
+      if (unlikely(m_csVsConstants != nullptr))
+        m_csVsConstants->Track(m_state.vsConsts->fConsts, StartRegister, pConstantData, Count);
+    }
+
     auto update = [&] {
       return UpdateStateConstants<ShaderType, ConstantType, T>(&m_state, StartRegister, pConstantData, Count);
     };
@@ -8938,6 +8968,7 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::ResetState(D3DPRESENT_PARAMETERS* pPresentationParameters) {
+    InvalidateCsVsConstants();
     SetDepthStencilSurface(nullptr);
 
     for (uint32_t i = 0; i < caps::MaxSimultaneousRenderTargets; i++)
