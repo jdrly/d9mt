@@ -70,6 +70,7 @@ namespace dxvk::backend {
     // Pipeline states in the set (pipelineCreated), not counted in netResident().
     uint64_t residentPsos()    const { return m_psoCount.load(); }
     // Bytes added minus bytes removed / still waiting for removal (as passed by callers).
+    void accountUnreportedBytes(uint64_t bytes) { m_residentBytes += bytes; }
     uint64_t residentBytes()   const { return m_residentBytes.load(); }
     uint64_t pendingBytes()    const { return m_pendingBytes.load(); }
 

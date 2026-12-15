@@ -55,14 +55,11 @@ namespace dxvk::backend {
 
   class MtlTextureViewImpl;
 
-  // One physical Metal texture backing in a depth-stencil shadow texture's rename pool
-  // (reorderShadowVisits). Its cached views share its lifetime; it stays resident until the
-  // logical MtlTextureImpl is destroyed, and is only recycled once lastUseSerial has retired
-  // on the GPU (ADR-0001).
   struct ShadowBacking {
     WmtTexture owned;
     uint64_t   gpuResourceId = 0u;
     uint64_t   lastUseSerial = 0u;
+    uint32_t   idleFrames = 0u;
 
     struct CachedView {
       MtlImageViewKey key;
@@ -74,8 +71,34 @@ namespace dxvk::backend {
   };
 
   struct ShadowBackingPool {
+    std::mutex viewMutex;
+    MtlDeviceImpl* device = nullptr;
+    MtlMemCategory category = {};
+    uint64_t bytes = 0;
+    uint32_t demand = 0;
+    uint32_t recent = 0;
+    uint32_t idleFrames = 0;
+
+    void retire(ShadowBacking& backing, uint64_t serial);
+    ~ShadowBackingPool();
+
     std::vector<ShadowBacking> backings;
     uint32_t                   activeIdx = 0u;
+  };
+
+  struct ShadowBudget {
+    std::vector<std::weak_ptr<ShadowBackingPool>> pools;
+    std::atomic<uint64_t> live{0}, fx{0};
+    static constexpr uint32_t CooldownFrames = 8;
+    uint64_t highWater = 0;
+    uint64_t growth = 0;
+    uint32_t cooldown = 0;
+
+    uint64_t used(const MtlResidencyTracker& tracker) {
+      const uint64_t total = live.load() + fx.load() + tracker.pendingBytes();
+      highWater = std::max(highWater, total);
+      return total;
+    }
   };
 
   class MtlTextureImpl : public MtlTexture {
@@ -95,17 +118,18 @@ namespace dxvk::backend {
     uint64_t           vtxEpoch = 0u;
     // A CAMetalLayer drawable's texture (the presenter's wrapper, MtlPresenterImpl)
     bool               drawable = false;
-    // Lazy shadow-map renaming (reorderShadowVisits): true for single-subresource 2D sampled
-    // depth-stencil textures. Only those lock viewMutex or allocate shadowPool (on first rename).
     bool               renameable = false;
     bool               sampledSinceWrite = false;  // CS thread only
     uint64_t           sampledInPassEpoch = 0u;    // CS thread only: m_pass.epoch that sampled the active backing
-    std::mutex         viewMutex;
+    uint64_t           fxBytes = 0;
     std::vector<MtlTextureViewImpl*> liveViews;    // protected by viewMutex when renameable
-    std::unique_ptr<ShadowBackingPool> shadowPool;
+    std::shared_ptr<ShadowBackingPool> shadowPool;
 
     void stampActiveBacking(uint64_t serial) {
       if (unlikely(shadowPool != nullptr)) {
+        std::lock_guard<std::mutex> lock(shadowPool->viewMutex);
+        if (shadowPool->backings.empty())
+          return;
         ShadowBacking& b = shadowPool->backings[shadowPool->activeIdx];
         if (serial > b.lastUseSerial)
           b.lastUseSerial = serial;
@@ -223,6 +247,7 @@ namespace dxvk::backend {
     SubmissionTracker& submissions() { return *m_tracker; }
     UploadRing&        uploadRing()  { return *m_ring; }
 
+    ShadowBudget shadowBudget;
     MtlResidencyTracker& residency() { return *m_residency; }
 
     obj_handle_t getDepthStencilState(const MtlDepthStencilState& ds);
@@ -311,40 +336,40 @@ namespace dxvk::backend {
 
   };
 
-  // Defined inline (weak comdat) so every TU constructing MtlTextureImpl
-  // shares one definition instead of emitting conflicting strong symbols.
+  inline void ShadowBackingPool::retire(ShadowBacking& b, uint64_t serial) {
+    for (auto& cv : b.views) {
+      const obj_handle_t vh = cv.owned.detach();
+      device->submissions().retireAfter(serial, [vh] {
+        lifetime::checkRelease(vh, "shadow view");
+        NSObject_release(vh);
+      });
+    }
+    device->memSub(category, bytes);
+    device->residency().allocDestroyed(b.owned.detach(), nullptr, serial, bytes);
+    device->shadowBudget.live -= bytes;
+  }
+
+  inline ShadowBackingPool::~ShadowBackingPool() {
+    if (device) {
+      const uint64_t serial = device->submissions().nextSerial();
+      for (auto& b : backings)
+        retire(b, serial);
+    }
+  }
+
   inline MtlTextureImpl::~MtlTextureImpl() {
     if (residencyDevice) {
-      if (unlikely(shadowPool != nullptr)) {
-        // owned holds an extra retain of the active backing; drop it while the pool entry
-        // still keeps the handle alive, then retire every backing and its cached views.
+      if (unlikely(shadowPool && shadowPool->device)) {
         owned.reset();
-        SubmissionTracker& st = residencyDevice->submissions();
-        const uint64_t retireSerial = st.nextSerial();
-        for (ShadowBacking& b : shadowPool->backings) {
-          for (ShadowBacking::CachedView& cv : b.views) {
-            if (cv.owned) {
-              const obj_handle_t vh = cv.owned.detach();
-              st.retireAfter(retireSerial, [vh] () {
-                lifetime::checkRelease(vh, "shadow view");
-                NSObject_release(vh);
-              });
-            }
-          }
-          if (b.owned) {
-            residencyDevice->memSub(info.category, bytes);
-            residencyDevice->residency().allocDestroyed(
-              b.owned.detach(), nullptr, retireSerial, bytes);
-          }
-        }
-        shadowPool.reset();
         return;
       }
       if (owned) {
         residencyDevice->memSub(info.category, bytes);
         residencyDevice->residency().allocDestroyed(
           owned.detach(), nullptr,
-          residencyDevice->submissions().nextSerial(), bytes);
+          residencyDevice->submissions().nextSerial(), fxBytes ? fxBytes : bytes);
+        if (unlikely(fxBytes))
+          residencyDevice->shadowBudget.fx -= fxBytes;
       }
     }
   }
@@ -356,7 +381,7 @@ namespace dxvk::backend {
     if (image != nullptr) {
       auto* img = static_cast<MtlTextureImpl*>(image.ptr());
       if (unlikely(img->renameable)) {
-        std::lock_guard<std::mutex> lock(img->viewMutex);
+        std::lock_guard<std::mutex> lock(img->shadowPool->viewMutex);
         auto& lv = img->liveViews;
         for (size_t i = 0u; i < lv.size(); i++) {
           if (lv[i] == this) {

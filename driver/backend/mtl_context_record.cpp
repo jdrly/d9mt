@@ -71,7 +71,8 @@ namespace dxvk::backend {
     m_abUsedMask = m_device->appProfile().abUsedMask;
     m_abSkipEqual = m_device->appProfile().abSkipEqual;
     m_inpassClear = m_device->appProfile().inpassClear && !deferredPassesEnabled();
-    m_reorderShadowVisits = m_device->appProfile().reorderShadowVisits && m_attOpt;
+    m_reorderShadowVisits = m_device->appProfile().reorderShadowVisits && m_attOpt
+                         && m_device->memoryProfile().shadowCapBytes;
     m_clearVisitCarry = m_device->appProfile().clearVisitCarry && m_attOpt;
     m_keepPassOverVisit = (m_device->appProfile().keepPassOverClearVisit && m_attOpt)
                        || m_reorderShadowVisits || m_clearVisitCarry;
@@ -703,7 +704,6 @@ namespace dxvk::backend {
   void MtlContextImpl::endFrame() {
     m_frameBoundaryFlush = true;
     m_frameEnding = true;
-    m_reorderFallback = false;
     m_attFrame++;
 
     uint64_t completed = m_device->submissions().completedSerial();
@@ -713,6 +713,8 @@ namespace dxvk::backend {
       m_device->residency().serialRetired(completed);
       m_device->uploadRing().onComplete(completed);
       m_device->uploadRing().onFrame();
+      if (unlikely(m_reorderShadowVisits))
+        m_reorderFallback = !admitShadowFrame(completed);
       checkCanaries(completed);
     }
     prof::onFrameEnd();
@@ -766,6 +768,8 @@ namespace dxvk::backend {
     MTL4CommandQueue_waitForDrawable(m_device->wmtQueue(), sync.drawable);
     m_submitReason = "present";
     submit(false);
+    if (unlikely(m_reorderShadowVisits) && !shadowFrameFits())
+      m_reorderFallback = true;
 
     if (unlikely(m_overlayTiming.frame)) {
       ++m_overlayTiming.frame;
@@ -1092,10 +1096,92 @@ namespace dxvk::backend {
     t->stampActiveBacking(m_currentSerial);
   }
 
+  bool MtlContextImpl::shadowFrameFits() {
+    auto& budget = m_device->shadowBudget;
+    auto& tracker = m_device->residency();
+    const uint64_t cap = m_device->memoryProfile().shadowCapBytes;
+    for (auto& slot : m_fx.slots) {
+      if (!slot)
+        continue;
+      auto* output = static_cast<MtlTextureImpl*>(slot->output->image.ptr());
+      if (!output->fxBytes) {
+        output->fxBytes = output->bytes;
+        if (!output->fxBytes) {
+          output->fxBytes = uint64_t(output->extent.width) * output->extent.height * 4;
+          tracker.accountUnreportedBytes(output->fxBytes);
+        }
+        budget.fx += output->fxBytes;
+      }
+    }
+
+    const uint64_t used = budget.used(tracker);
+    if (used > cap || budget.growth > cap - used)
+      budget.cooldown = ShadowBudget::CooldownFrames;
+    return !budget.cooldown;
+  }
+
+  bool MtlContextImpl::admitShadowFrame(uint64_t completed) {
+    auto& budget = m_device->shadowBudget;
+    auto& tracker = m_device->residency();
+    const bool pressure = budget.cooldown || budget.used(tracker) > m_device->memoryProfile().shadowCapBytes;
+    bool trimmed = false;
+    budget.growth = 0;
+    for (size_t i = 0; i < budget.pools.size();) {
+      auto pool = budget.pools[i].lock();
+      if (!pool) {
+        budget.pools[i] = std::move(budget.pools.back());
+        budget.pools.pop_back();
+        continue;
+      }
+      ++i;
+      std::lock_guard<std::mutex> lock(pool->viewMutex);
+      if (pool->demand) {
+        pool->recent = pool->demand;
+        pool->demand = pool->idleFrames = 0;
+      } else if (++pool->idleFrames >= 60) {
+        pool->recent = 0;
+      }
+
+      auto& entries = pool->backings;
+      uint32_t available = 0;
+      for (size_t j = entries.size(); j-- > 0;) {
+        auto& b = entries[j];
+        if (j == pool->activeIdx || b.lastUseSerial > completed)
+          continue;
+        if (++b.idleFrames < 120 && !pressure) {
+          ++available;
+          continue;
+        }
+        pool->retire(b, b.lastUseSerial);
+        entries.erase(entries.begin() + j);
+        if (j < pool->activeIdx)
+          --pool->activeIdx;
+        trimmed = true;
+      }
+      if (pool->recent > available) {
+        const uint32_t extra = pool->recent - available;
+        if (entries.size() + extra > m_shadowPoolSize)
+          budget.cooldown = ShadowBudget::CooldownFrames;
+        budget.growth += extra * pool->bytes;
+      }
+    }
+    if (trimmed) {
+      tracker.serialRetired(completed);
+      if (tracker.beforeSubmit())
+        tracker.releaseCommitted();
+    }
+    if (shadowFrameFits())
+      return true;
+    --budget.cooldown;
+    return false;
+  }
+
   bool MtlContextImpl::renameShadowTexture(MtlTextureImpl* img) {
     if (img == nullptr || !img->renameable)
       return false;
+    auto& budget = m_device->shadowBudget;
     if (m_shadowPoolSize <= 1u) {
+      budget.cooldown = ShadowBudget::CooldownFrames;
       noteReorderFallback(ShadowFallbackReason::Pool);
       return false;
     }
@@ -1105,16 +1191,12 @@ namespace dxvk::backend {
     uint32_t newIdx = ~0u;
     ShadowBacking freshBacking;
     try {
-      std::unique_ptr<ShadowBackingPool> initialPool;
-      std::unique_lock<std::mutex> lock(img->viewMutex);
-
-      // Lazily initialize the backing pool on first rename: backing 0 is the texture's original
-      // Metal texture and its existing unique live views. Reserve up to m_shadowPoolSize so
-      // backings never reallocate while pooled, and mutate pool.backings only under viewMutex.
-      if (img->shadowPool == nullptr) {
-        auto pool = std::make_unique<ShadowBackingPool>();
-        pool->backings.reserve(m_shadowPoolSize);
-        ShadowBacking b0;
+      ShadowBackingPool& pool = *img->shadowPool;
+      std::unique_lock<std::mutex> lock(pool.viewMutex);
+      const bool initial = pool.backings.empty();
+      ShadowBacking b0;
+      if (initial) {
+        pool.backings.reserve(m_shadowPoolSize);
         b0.owned         = WmtTexture::retain(img->owned.handle());
         b0.gpuResourceId = img->gpuResourceId;
         b0.lastUseSerial = std::max(img->trackingSerial(), m_currentSerial);
@@ -1135,13 +1217,9 @@ namespace dxvk::backend {
             });
           }
         }
-        pool->backings.push_back(std::move(b0));
-        pool->activeIdx = 0u;
-        initialPool = std::move(pool);
       }
-
-      ShadowBackingPool& pool = initialPool ? *initialPool : *img->shadowPool;
-      ShadowBacking& cur = pool.backings[pool.activeIdx];
+      ShadowBacking& cur = initial ? b0 : pool.backings[pool.activeIdx];
+      pool.demand = initial ? 1u : pool.demand + 1u;
 
       // Pick a retired backing from the pool (ADR-0001: lastUseSerial <= completedSerial across
       // all users, including any carried scene pass whose command buffer commits later).
@@ -1161,7 +1239,11 @@ namespace dxvk::backend {
       // viewMutex (createRawTexture touches residency/memory accounting), then re-acquire
       // viewMutex before appending to pool.backings.
       if (newIdx == ~0u) {
-        if (pool.backings.size() >= m_shadowPoolSize) {
+        const uint64_t cap = m_device->memoryProfile().shadowCapBytes;
+        const uint64_t used = budget.used(m_device->residency());
+        if (pool.backings.size() >= m_shadowPoolSize || !img->bytes || used >= cap
+         || img->bytes > (cap - used) / (initial ? 2 : 1)) {
+          budget.cooldown = ShadowBudget::CooldownFrames;
           lock.unlock();
           noteReorderFallback(ShadowFallbackReason::Pool);
           return false;
@@ -1171,7 +1253,9 @@ namespace dxvk::backend {
         if (!freshBacking.owned)
           throw std::bad_alloc();
         lock.lock();
-        newIdx = uint32_t(pool.backings.size());
+        newIdx = initial ? 1u : uint32_t(pool.backings.size());
+        if (initial && budget.pools.size() == budget.pools.capacity())
+          budget.pools.reserve(std::max<size_t>(1, budget.pools.size() * 2));
       }
 
       ShadowBacking& nb = freshBacking.owned ? freshBacking : pool.backings[newIdx];
@@ -1223,6 +1307,7 @@ namespace dxvk::backend {
 
       cur.lastUseSerial = std::max(cur.lastUseSerial, m_currentSerial);
       nb.lastUseSerial = m_currentSerial;
+      nb.idleFrames = cur.idleFrames = 0;
       img->owned = std::move(active);
       img->texture.tex = MtlObjectHandle(nb.owned.handle());
       img->texture.generation++;
@@ -1238,11 +1323,19 @@ namespace dxvk::backend {
       }
       for (auto& cv : missing)
         nb.views.push_back(std::move(cv));
-      if (freshBacking.owned)
+      if (freshBacking.owned) {
+        if (initial) {
+          budget.pools.emplace_back(img->shadowPool);
+          pool.device = img->residencyDevice;
+          pool.category = img->info.category;
+          pool.bytes = img->bytes;
+          pool.backings.push_back(std::move(b0));
+        }
         pool.backings.push_back(std::move(freshBacking));
+        budget.live += img->bytes * (initial ? 2 : 1);
+        budget.used(m_device->residency());
+      }
       pool.activeIdx = newIdx;
-      if (initialPool)
-        img->shadowPool = std::move(initialPool);
     } catch (const std::bad_alloc&) {
       if (freshBacking.owned) {
         m_device->memSub(img->info.category, img->bytes);

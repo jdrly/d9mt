@@ -38,6 +38,11 @@ int main() {
                            MtlMemoryTier::Ultra, MtlMemoryTier::Unlimited }) {
     CHECK(parseMemoryTier(memoryTierName(x), t, isAuto) && !isAuto && t == x);
     CHECK(memoryProfileForTier(x).tier == x);
+    CHECK(memoryProfileForTier(x, 8 * GiB).shadowCapBytes == 0);
+    CHECK(memoryProfileForTier(x, 8 * GiB + 512 * MiB).shadowCapBytes == 0);
+    const uint64_t caps[] = {0, 256, 384, 512, 512};
+    CHECK(memoryProfileForTier(x, 8 * GiB + 512 * MiB + 1).shadowCapBytes == caps[unsigned(x)] * MiB);
+    CHECK(memoryProfileForTier(x).shadowCapBytes == caps[unsigned(x)] * MiB);
   }
 
   // `unlimited` must be the pre-profile driver: 4096 MB d3d9 cap, no budget,

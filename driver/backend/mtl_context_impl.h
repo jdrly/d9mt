@@ -593,6 +593,8 @@ namespace dxvk::backend {
     void         noteReorderFallback(ShadowFallbackReason reason);
     bool         drawWritesAnyColor(const PendingPass& p) const;
     bool         drawSamplesTarget(const PendingPass& scene, const MtlTexture* extraForbidden) const;
+    bool         shadowFrameFits();
+    bool         admitShadowFrame(uint64_t completed);
     bool         renameShadowTexture(MtlTextureImpl* img);
     bool         tryBeginDrawingVisit();
     void         finishDrawingVisitPass();

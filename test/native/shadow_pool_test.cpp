@@ -270,25 +270,20 @@ namespace dxvk::backend {
   struct MtlSamplerKey { };
   class MtlSamplerState : public RcObject { };
 
-  struct ShadowBacking {
-    struct CachedView {
-      MtlImageViewKey key;
-      WmtTexture      owned;
-      uint64_t        gpuResourceId = 0u;
-      uint8_t         kind = 0xFEu;
-    };
-    WmtTexture              owned;
-    uint64_t                gpuResourceId = 0u;
-    uint64_t                lastUseSerial = 0u;
-    std::vector<CachedView> views;
-  };
-
-  struct ShadowBackingPool {
-    std::vector<ShadowBacking> backings;
-    uint32_t                   activeIdx = 0u;
-  };
-
+  using MtlMemCategory = uint32_t;
   class MtlDeviceImpl;
+  struct MtlResidencyTracker {
+    std::atomic<uint64_t> pending{0};
+    uint64_t pendingBytes() const { return pending.load(); }
+    uint64_t estimated = 0;
+    void accountUnreportedBytes(uint64_t bytes) { estimated += bytes; }
+    void serialRetired(uint64_t) { }
+    bool beforeSubmit() { return true; }
+    void releaseCommitted() { }
+  };
+
+#include "shadow_pool.inc"
+
   class MtlTextureViewImpl;
 
   class MtlTexture : public RcObject {
@@ -363,9 +358,11 @@ namespace dxvk::backend {
     MtlImageCreateInfo info;
     MtlDeviceImpl*     residencyDevice = nullptr;
     bool               renameable = true;
-    std::mutex         viewMutex;
+    uint64_t           fxBytes = 0;
+    struct { uint32_t width = 2048, height = 2048; } extent;
     std::vector<MtlTextureViewImpl*> liveViews;
-    std::unique_ptr<ShadowBackingPool> shadowPool;
+    std::shared_ptr<ShadowBackingPool> shadowPool = std::make_shared<ShadowBackingPool>();
+#include "shadow_stamp.inc"
     ~MtlTextureImpl() override;
   };
 
@@ -376,8 +373,11 @@ namespace dxvk::backend {
     ~MtlTextureViewImpl() override;
   };
 
-  class MtlDeviceImpl {
+  class MtlDeviceImpl : public MtlResidencyTracker {
   public:
+    ShadowBudget shadowBudget;
+    uint64_t shadowCapBytes = 512u << 20;
+    MtlDeviceImpl& memoryProfile() { return *this; }
     SubmissionTracker& submissions() { return m_submissions; }
 
     std::function<void()> duringAllocation;
@@ -411,72 +411,24 @@ namespace dxvk::backend {
     MtlDeviceImpl& residency() { return *this; }
     void allocDestroyed(obj_handle_t h, void*, uint64_t serial, uint64_t bytes) {
       destroyed += bytes;
-      CHECK(!serial && destroyed == refunded);
-      NSObject_release(h);
+      CHECK(destroyed == refunded || destroyed == refunded + estimated);
+      pending += bytes;
+      auto release = [this, h, bytes] {
+        lifetime::checkRelease(h, "texture");
+        NSObject_release(h);
+        pending -= bytes;
+      };
+      if (serial > submissions().completedSerial())
+        submissions().retireAfter(serial, release);
+      else
+        release();
     }
     std::atomic<uint32_t> m_rawViewsCreated{0u};
   private:
     SubmissionTracker m_submissions;
   };
 
-  inline MtlTextureImpl::~MtlTextureImpl() {
-    if (shadowPool != nullptr) {
-      owned.reset();
-      SubmissionTracker& st = residencyDevice->submissions();
-      const uint64_t retireSerial = st.nextSerial();
-      for (ShadowBacking& b : shadowPool->backings) {
-        for (ShadowBacking::CachedView& cv : b.views) {
-          if (cv.owned) {
-            const obj_handle_t vh = cv.owned.detach();
-            st.retireAfter(retireSerial, [vh] () {
-              lifetime::checkRelease(vh, "shadow view");
-              NSObject_release(vh);
-            });
-          }
-        }
-        if (b.owned) {
-          const obj_handle_t th = b.owned.detach();
-          st.retireAfter(retireSerial, [th] () {
-            lifetime::checkRelease(th, "shadow backing");
-            NSObject_release(th);
-          });
-        }
-      }
-      shadowPool.reset();
-    } else if (owned) {
-      const obj_handle_t th = owned.detach();
-      SubmissionTracker& st = residencyDevice->submissions();
-      st.retireAfter(st.nextSerial(), [th] () {
-        lifetime::checkRelease(th, "texture");
-        NSObject_release(th);
-      });
-    }
-  }
-
-  inline MtlTextureViewImpl::~MtlTextureViewImpl() {
-    if (image != nullptr) {
-      auto* img = static_cast<MtlTextureImpl*>(image.ptr());
-      if (unlikely(img->renameable)) {
-        std::lock_guard<std::mutex> lock(img->viewMutex);
-        auto& lv = img->liveViews;
-        for (size_t i = 0u; i < lv.size(); i++) {
-          if (lv[i] == this) {
-            lv[i] = lv.back();
-            lv.pop_back();
-            break;
-          }
-        }
-      }
-    }
-    if (residencyDevice && owned) {
-      const obj_handle_t h = owned.detach();
-      SubmissionTracker& st = residencyDevice->submissions();
-      st.retireAfter(st.nextSerial(), [h] () {
-        lifetime::checkRelease(h, "texture view");
-        NSObject_release(h);
-      });
-    }
-  }
+#include "shadow_retire.inc"
 
   enum : uint32_t { DirtyResources = 1u << 0 };
 
@@ -498,6 +450,10 @@ namespace dxvk::backend {
     ShadowFallbackReason reason = ShadowFallbackReason::Pool;
     void noteReorderFallback(ShadowFallbackReason r) { reason = r; }
     void ensureCommandBuffer() { }
+    struct FxSlot { Rc<MtlTextureView> output; };
+    struct { std::array<FxSlot*, 3> slots = {}; } m_fx;
+    bool shadowFrameFits();
+    bool admitShadowFrame(uint64_t completed);
     bool renameShadowTexture(MtlTextureImpl* img);
   };
 
@@ -591,7 +547,7 @@ static void testDuplicateKeyRetirement() {
 }
 
 static void checkViews(MtlTextureImpl* img) {
-  std::lock_guard<std::mutex> lock(img->viewMutex);
+  std::lock_guard<std::mutex> lock(img->shadowPool->viewMutex);
   std::lock_guard<std::mutex> handles(mock_mtl::g_mu);
   CHECK(img->owned.handle() == img->texture.tex.raw);
   CHECK(img->gpuResourceId == img->owned.handle());
@@ -620,7 +576,7 @@ static void testFailedRename() {
   bool renamed = ctx.renameShadowTexture(img.ptr());
   checkViews(img.ptr());
   CHECK(ctx.reason == MtlContextImpl::ShadowFallbackReason::Allocation);
-  CHECK(dev.refunded == img->bytes && !img->shadowPool);
+  CHECK(dev.refunded == img->bytes && img->shadowPool->backings.empty() && dev.shadowBudget.pools.empty());
   CHECK(!renamed && img->texture.generation == 0u && img->gpuResourceId == original);
   CHECK(a->gpuResourceId == ha && b->gpuResourceId == hb && c->gpuResourceId == hc);
   CHECK(!ctx.m_dirty && ctx.m_keepAlive.empty() && !dev.submissions().pendingCount());
@@ -686,6 +642,7 @@ static void testConcurrentGrowthAndViews() {
   // App thread: continuously creates & drops duplicate-key and distinct-key views while pool grows.
   std::thread appThread([&] () {
     for (uint32_t i = 0u; i < 4000u && !stop.load(std::memory_order_relaxed); i++) {
+      img->stampActiveBacking(1);
       MtlImageViewKey k{ 260u, i % 4u };
       Rc<MtlTextureView> v = dev.createImageView(Rc<MtlTexture>(img.ptr()), k);
       if (v == nullptr) {
@@ -703,6 +660,10 @@ static void testConcurrentGrowthAndViews() {
     ctx.m_currentSerial = step + 2u;
     dev.submissions().setNextSerial(ctx.m_currentSerial);
     CHECK(ctx.renameShadowTexture(img.ptr()));
+    if (step % 20 == 0) {
+      dev.shadowBudget.cooldown = 1;
+      ctx.admitShadowFrame(dev.submissions().completedSerial());
+    }
     checkViews(img.ptr());
     if (step >= 8u)
       dev.submissions().advanceCompleted(ctx.m_currentSerial - 6u);
@@ -722,7 +683,109 @@ static void testConcurrentGrowthAndViews() {
   }
 }
 
+static void testAdmission() {
+  mock_mtl::reset();
+  MtlDeviceImpl dev;
+  MtlContextImpl ctx;
+  ctx.m_device = &dev;
+  auto img = makeShadowTex(dev);
+  dev.shadowCapBytes = img->bytes * 3;
+  CHECK(ctx.renameShadowTexture(img.ptr()));
+  CHECK(ctx.admitShadowFrame(0));
+  CHECK(dev.shadowBudget.growth == img->bytes);
+  auto output = makeShadowTex(dev);
+  output->bytes = 0;
+  MtlContextImpl::FxSlot slot{dev.createImageView(output, {80u, 1u})};
+  ctx.m_fx.slots[0] = &slot;
+  CHECK(!ctx.shadowFrameFits());
+  CHECK(!ctx.admitShadowFrame(0));
+  CHECK(dev.shadowBudget.fx == img->bytes && dev.estimated == img->bytes);
+  dev.submissions().advanceCompleted(1);
+  ctx.m_fx.slots = {};
+  slot.output = nullptr;
+  output = nullptr;
+  for (int i = 0; i < 7; ++i)
+    CHECK(!ctx.admitShadowFrame(1));
+  CHECK(ctx.admitShadowFrame(1));
+  ctx.m_currentSerial = 2;
+  dev.submissions().setNextSerial(2);
+  CHECK(ctx.renameShadowTexture(img.ptr()));
+  CHECK(ctx.renameShadowTexture(img.ptr()));
+  CHECK(!ctx.admitShadowFrame(1));
+  CHECK(dev.shadowBudget.growth == img->bytes * 2);
+  std::thread destroy([image = std::move(img)] () mutable { image = nullptr; });
+  ctx.admitShadowFrame(1);
+  destroy.join();
+  CHECK(!dev.shadowBudget.live && dev.pendingBytes() == dev.shadowCapBytes);
+  dev.submissions().advanceCompleted(2);
+  CHECK(!dev.pendingBytes() && !mock_mtl::liveHandleCount());
+}
+
+static void testBoundsAndTrim() {
+  mock_mtl::reset();
+  MtlDeviceImpl dev;
+  MtlContextImpl ctx;
+  ctx.m_device = &dev;
+  auto img = makeShadowTex(dev);
+  auto view = dev.createImageView(img, {260u, 1u});
+  auto other = makeShadowTex(dev);
+  const uint64_t bytes = img->bytes;
+  dev.shadowCapBytes = 5 * bytes;
+  auto fx = makeShadowTex(dev);
+  fx->bytes = bytes / 2;
+  MtlContextImpl::FxSlot slot{dev.createImageView(fx, {80u, 1u})};
+  ctx.m_fx.slots[0] = &slot;
+  CHECK(ctx.admitShadowFrame(0));
+  CHECK(ctx.renameShadowTexture(img.ptr()));
+  ctx.m_currentSerial = 2;
+  dev.submissions().setNextSerial(2);
+  CHECK(ctx.renameShadowTexture(img.ptr()));
+  auto& budget = dev.shadowBudget;
+  CHECK(budget.live == 3 * bytes && budget.fx == bytes / 2);
+  CHECK(!ctx.renameShadowTexture(other.ptr()));
+  CHECK(budget.highWater == 3 * bytes + bytes / 2);
+  auto& pool = *img->shadowPool;
+  const auto active = img->gpuResourceId, id = view->gpuResourceId;
+  CHECK(!ctx.admitShadowFrame(0));
+  CHECK(pool.backings.size() == 3 && pool.activeIdx == 2);
+  dev.submissions().advanceCompleted(1);
+  CHECK(!ctx.admitShadowFrame(1));
+  CHECK(pool.backings.size() == 2 && pool.activeIdx == 1);
+  CHECK(img->gpuResourceId == active && view->gpuResourceId == id);
+  checkViews(img.ptr());
+  img->stampActiveBacking(3);
+  CHECK(pool.backings[1].lastUseSerial == 3);
+  ctx.m_fx.slots = {};
+  slot.output = nullptr;
+  fx = nullptr;
+  CHECK(!budget.fx && dev.pendingBytes() == bytes / 2);
+  dev.submissions().advanceCompleted(2);
+  for (int i = 0; i < 6; ++i)
+    CHECK(!ctx.admitShadowFrame(2));
+  CHECK(ctx.admitShadowFrame(2));
+  CHECK(pool.activeIdx == 0 && pool.backings.size() == 1);
+  CHECK(budget.live == bytes && !dev.pendingBytes());
+  ctx.m_currentSerial = 3;
+  dev.submissions().setNextSerial(3);
+  CHECK(ctx.renameShadowTexture(img.ptr()));
+  const auto finalId = view->gpuResourceId;
+  dev.submissions().advanceCompleted(3);
+  for (int i = 0; i < 119; ++i)
+    CHECK(ctx.admitShadowFrame(3));
+  CHECK(pool.backings.size() == 2);
+  CHECK(ctx.admitShadowFrame(3));
+  CHECK(pool.activeIdx == 0 && pool.backings.size() == 1 && view->gpuResourceId == finalId);
+  checkViews(img.ptr());
+  view = nullptr;
+  img = other = nullptr;
+  dev.submissions().advanceCompleted(4);
+  CHECK(ctx.admitShadowFrame(4) && budget.pools.empty() && !budget.live);
+  CHECK(!mock_mtl::liveHandleCount());
+}
+
 int main() {
+  testAdmission();
+  testBoundsAndTrim();
   testFailedRename();
   testDuplicateKeyRetirement();
   testConcurrentGrowthAndViews();
