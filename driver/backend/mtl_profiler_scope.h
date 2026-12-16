@@ -75,7 +75,7 @@ namespace dxvk::backend::prof {
 
   constexpr uint32_t kWindowFrames = 256u;
 
-  inline const bool g_profEnabled = std::getenv("D9MT_PROFILE") != nullptr;
+  inline const bool g_profEnabled = dxvk::profileEnabled();
 
   // Raw cheap-clock ticks per bucket in the current window.
   inline uint64_t g_ticks[BucketCount] = {};

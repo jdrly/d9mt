@@ -1210,6 +1210,14 @@ static void testMissProfile() {
   sc->shutdown();
   CHECK(lines.empty());
 
+  for (const char* off : { "0", "" }) {
+    setenv("D9MT_PROFILE", off, 1);
+    sc = new MtlStateCache(&be, cfg);
+    sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Miss);
+    sc->shutdown();
+    CHECK(lines.empty());
+  }
+
   setenv("D9MT_PROFILE", "1", 1);
   sc = new MtlStateCache(&be, cfg);
   sc->record(key.stateBytes(), vs.ptr(), nullptr, done.ptr(), MtlPsoUse::Late);

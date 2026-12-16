@@ -278,7 +278,8 @@ namespace dxvk::backend {
     uint64_t estimated = 0;
     void accountUnreportedBytes(uint64_t bytes) { estimated += bytes; }
     void serialRetired(uint64_t) { }
-    bool beforeSubmit(uint64_t) { return true; }
+    uint32_t beforeSubmitCalls = 0u;
+    bool beforeSubmit(uint64_t serial) { CHECK(serial == 0u); beforeSubmitCalls++; return true; }
     void releaseCommitted(uint64_t) { }
   };
 
@@ -696,7 +697,9 @@ static void testAdmission() {
   auto output = makeShadowTex(dev);
   output->bytes = 0;
   MtlContextImpl::FxSlot slot{dev.createImageView(output, {80u, 1u})};
+  MtlContextImpl::FxSlot directSlot{};
   ctx.m_fx.slots[0] = &slot;
+  ctx.m_fx.slots[1] = &directSlot;
   CHECK(!ctx.shadowFrameFits());
   CHECK(!ctx.admitShadowFrame(0));
   CHECK(dev.shadowBudget.fx == img->bytes && dev.estimated == img->bytes);
@@ -775,6 +778,7 @@ static void testBoundsAndTrim() {
   CHECK(pool.backings.size() == 2);
   CHECK(ctx.admitShadowFrame(3));
   CHECK(pool.activeIdx == 0 && pool.backings.size() == 1 && view->gpuResourceId == finalId);
+  CHECK(dev.beforeSubmitCalls > 0u);
   checkViews(img.ptr());
   view = nullptr;
   img = other = nullptr;

@@ -1328,6 +1328,11 @@ namespace dxvk {
     desc.IsBackBuffer       = TRUE;
     desc.IsAttachmentOnly   = FALSE;
     desc.IsLockable         = true;
+    if (unlikely(m_parent->GetOptions()->sceneScale
+        && m_presentParams.MultiSampleType == D3DMULTISAMPLE_NONE
+        && (desc.Format == D3D9Format::A8R8G8B8 || desc.Format == D3D9Format::X8R8G8B8)
+        && backend::fx::computeSceneScaleDims(desc.Width, desc.Height, m_parent->GetOptions()->sceneScale).width != 0))
+      desc.ImageUsage |= MtlTextureUsageShaderWrite;
 
     for (uint32_t i = 0; i < bufferCount; i++) {
       D3D9Surface* surface;

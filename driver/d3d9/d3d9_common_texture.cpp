@@ -386,6 +386,8 @@ namespace dxvk {
       imageInfo.usage = imageInfo.usage | MtlUsage::RenderTarget;
     if (m_desc.ImageUsage & MtlTextureUsageShaderRead)
       imageInfo.usage = imageInfo.usage | MtlUsage::Sampled;
+    if (m_desc.ImageUsage & MtlTextureUsageShaderWrite)
+      imageInfo.usage = imageInfo.usage | MtlUsage::ShaderWrite;
 
     imageInfo.category = isRT ? MtlMemCategory::TexRT
                        : isDS ? MtlMemCategory::TexDS

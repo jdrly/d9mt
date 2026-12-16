@@ -42,6 +42,11 @@ using FakeScope = prof::BasicScope<FakeClock>;
 int main(int argc, char** argv) {
   (void) argc;
   if (!prof::g_profEnabled) {
+    CHECK(!dxvk::profileEnvEnabled(nullptr));
+    CHECK(!dxvk::profileEnvEnabled(""));
+    CHECK(!dxvk::profileEnvEnabled("0"));
+    CHECK(dxvk::profileEnvEnabled("1"));
+    CHECK(dxvk::profileEnvEnabled("yes"));
     CHECK(!cheap_clock::process().tsc && cheap_clock::process().nsPerTick == 1.0);
     { FakeScope scope(prof::Submit); FakeClock::t += 100u; }
     CHECK(prof::g_ticks[prof::Submit] == 0u);
@@ -52,6 +57,13 @@ int main(int argc, char** argv) {
     prof::countTableFlush(0u, 3u);
     for (uint64_t c : prof::g_counts) CHECK(c == 0u);
     if (g_fail) return 1;
+    const char* cur = std::getenv("D9MT_PROFILE");
+    if (cur == nullptr) {
+      setenv("D9MT_PROFILE", "0", 1);
+      execv(argv[0], argv);
+      std::printf("FAIL: could not re-run with D9MT_PROFILE=0\n");
+      return 1;
+    }
     setenv("D9MT_PROFILE", "1", 1);
     execv(argv[0], argv);
     std::printf("FAIL: could not re-run with D9MT_PROFILE=1\n");

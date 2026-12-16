@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include "util_profile.h"
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <x86intrin.h>
@@ -159,7 +160,7 @@ namespace dxvk::cheap_clock {
 
   inline Calibration initialCalibration() {
 #if D9MT_CHEAP_CLOCK_TSC
-    if (std::getenv("D9MT_PROFILE") != nullptr)
+    if (dxvk::profileEnabled())
       return measure(tsc, steadyNs);
 #endif
     return Calibration();

@@ -145,9 +145,9 @@ namespace dxvk::backend {
     DetachSafeLock lock(m_mutex, s_detaching);
     if (!lock)
       return false;
-    m_lastSubmitSerial = std::max(m_lastSubmitSerial, commitSerial);
     if (m_dirty)
       commitLocked(m_lastSubmitSerial);
+    m_lastSubmitSerial = std::max(m_lastSubmitSerial, commitSerial);
     return true;
   }
 
@@ -155,15 +155,26 @@ namespace dxvk::backend {
     std::vector<PendingRemoval> released;
 
     { DetachSafeLock lock(m_mutex, s_detaching);
-      if (!lock || m_committed.empty() || m_committed.front().commitSerial > completedSerial)
+      if (!lock || m_committedHead >= m_committed.size() || m_committed[m_committedHead].commitSerial > completedSerial)
         return;
       if (m_committed.back().commitSerial <= completedSerial) {
-        released.swap(m_committed);
+        if (m_committedHead == 0u) {
+          released.swap(m_committed);
+        } else {
+          released.assign(m_committed.begin() + m_committedHead, m_committed.end());
+          m_committed.clear();
+          m_committedHead = 0u;
+        }
       } else {
-        auto end = std::upper_bound(m_committed.begin(), m_committed.end(), completedSerial,
+        auto begin = m_committed.begin() + m_committedHead;
+        auto end = std::upper_bound(begin, m_committed.end(), completedSerial,
           [] (uint64_t serial, const PendingRemoval& p) { return serial < p.commitSerial; });
-        released.assign(m_committed.begin(), end);
-        m_committed.erase(m_committed.begin(), end);
+        released.assign(begin, end);
+        m_committedHead = size_t(end - m_committed.begin());
+        if (m_committedHead * 2u >= m_committed.size()) {
+          m_committed.erase(m_committed.begin(), m_committed.begin() + m_committedHead);
+          m_committedHead = 0u;
+        }
       }
     }
 

@@ -11,6 +11,7 @@
 #include "../util/log/log.h"
 #include "../util/util_exit_trace.h"
 #include "../util/util_likely.h"
+#include "../util/util_profile.h"
 #include "../util/util_string.h"
 
 #ifdef _WIN32
@@ -1075,7 +1076,7 @@ namespace dxvk {
     load();
 
     std::unique_ptr<MissProfile> profile;
-    if (std::getenv("D9MT_PROFILE") != nullptr) {
+    if (dxvk::profileEnabled()) {
       profile = std::make_unique<MissProfile>();
       profile->loaded = m_db;
     }

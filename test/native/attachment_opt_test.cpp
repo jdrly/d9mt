@@ -301,6 +301,22 @@ int main() {
     CHECK(depth.restores == 0 && stencil.restores == 0);
   }
 
+  {
+    Sim nativeBb;
+    const Value black = { { 0.0f, 0.0f, 0.0f, 1.0f }, 0u };
+    for (uint32_t f = 1u; f <= 10u; f++) {
+      SlotInput i = in(Content::Defined);
+      SlotDecision d = nativeBb.passAt(f, i, &black);
+      CHECK(d.load == Load::Clear && d.store == Store::DontCare);
+      CHECK(!slotNeedsPass(i, d));
+      CHECK(nativeBb.st.content == Content::Lazy);
+      noteOverwrite(nativeBb.st);
+      CHECK(nativeBb.st.content == Content::Defined);
+      CHECK(!readRecently(nativeBb.st, f));
+    }
+    CHECK(nativeBb.restores == 0);
+  }
+
   if (g_fail) {
     std::printf("%d check(s) failed\n", g_fail);
     return 1;
