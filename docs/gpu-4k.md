@@ -559,6 +559,14 @@ Only `D9MT_METALFX=1` requests spatial scaling. Full-frame, single-sample SDR BG
 inputs smaller than the drawable in both dimensions and with the same aspect ratio
 use perceptual processing. A same-size present skips MetalFX.
 
+With the switch off, the drawable follows the Wine client rectangle. With it on,
+the main thread publishes the window backing scale and layer bounds together.
+The presenter rounds the bounds times that scale to pixels. It uses this size
+on Retina when it exceeds the client size at the same aspect ratio, up to 2×
+per axis and within the device texture limit. A client already in physical
+pixels stays at its own size. The swapchain uses the acquired texture extent,
+including while a resize or display change is still pending.
+
 The CS thread shares one scaler across up to three private outputs for the current
 input and output dimensions. Each slot has a command allocator. A slot is reusable
 only after its serial completes. A single 128 MiB private Metal heap per device
@@ -574,3 +582,19 @@ scaler. The final transfer copies into a matching drawable that permits copies, 
 renders a 1:1 nearest blit for a framebuffer-only drawable. The transfer and canary
 share the scaler's command buffer. The submission holds the source, slot and drawable
 until retirement (ADR-0001).
+
+Run the geometry regression with the presenter's method and a fake asynchronous
+layer from the repository root. Compile the same test with an i686 Windows
+compiler (compile only) to check the WoW64 layout.
+
+```sh
+mkdir -p build/geometry
+sed -n '/^    const bool *m_metalFX/,/^    double *m_geomSeenH/p
+  /^    void syncLayerGeometry/,/^    }$/ { s/) override {/) {/; p; }' \
+  driver/backend/mtl_presenter_impl.cpp > build/geometry/sync.inc
+c++ -std=c++17 -Ibuild/geometry -fsanitize=address,undefined -fno-sanitize-recover=all \
+  test/native/metalfx_geometry.cpp -o build/geometry/check
+env -u D9MT_METALFX build/geometry/check
+D9MT_METALFX=0 build/geometry/check
+D9MT_METALFX=1 build/geometry/check
+```

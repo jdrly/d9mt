@@ -4363,6 +4363,16 @@ _MetalLayer_setProps(void *obj) {
   return STATUS_SUCCESS;
 }
 
+@interface D9mtLayerBacking : NSObject {
+@public
+  _Atomic bool pending;
+}
+@property(atomic) struct WMTLayerBacking snapshot;
+@end
+
+@implementation D9mtLayerBacking
+@end
+
 static NTSTATUS
 _MetalLayer_getProps(void *obj) {
   struct unixcall_generic_obj_ptr_noret *params = obj;
@@ -4377,6 +4387,25 @@ _MetalLayer_getProps(void *obj) {
   props->drawable_width = layer.drawableSize.width;
   props->pixel_format = layer.pixelFormat;
   props->maximum_drawable_count = (uint32_t)layer.maximumDrawableCount;
+  if (props->query_backing && layer) {
+    static char backing_key;
+    D9mtLayerBacking *backing = objc_getAssociatedObject(layer, &backing_key);
+    if (!backing) {
+      backing = [[[D9mtLayerBacking alloc] init] autorelease];
+      objc_setAssociatedObject(layer, &backing_key, backing, OBJC_ASSOCIATION_RETAIN);
+    }
+    props->backing = backing.snapshot;
+    if (!atomic_exchange(&backing->pending, true)) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        NSView *view = [layer.delegate isKindOfClass:NSView.class] ? (NSView *)layer.delegate : nil;
+        CGSize bounds = layer.bounds.size;
+        backing.snapshot = (struct WMTLayerBacking){
+          view.window.backingScaleFactor, bounds.width, bounds.height
+        };
+        atomic_store(&backing->pending, false);
+      });
+    }
+  }
   return STATUS_SUCCESS;
 }
 

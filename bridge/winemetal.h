@@ -1868,6 +1868,12 @@ WINEMETAL_API bool MTL4CommandBuffer_encodeSpatialScale(obj_handle_t cmdbuf, obj
 
 WINEMETAL_API bool MTLDevice_supportsFXTemporalScaler(obj_handle_t device);
 
+struct WMTLayerBacking {
+  double backing_scale;
+  double bounds_width;
+  double bounds_height;
+};
+
 struct WMTLayerProps {
   obj_handle_t device;
   double contents_scale;
@@ -1878,7 +1884,10 @@ struct WMTLayerProps {
   bool framebuffer_only;
   enum WMTPixelFormat pixel_format;
   uint32_t maximum_drawable_count;
+  uint32_t query_backing;
+  struct WMTLayerBacking backing;
 };
+STATIC_ASSERT(sizeof(WMTLayerProps) == 72);
 
 WINEMETAL_API void MetalLayer_setProps(obj_handle_t layer, const struct WMTLayerProps *props);
 
