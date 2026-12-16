@@ -255,6 +255,13 @@ static void testFrontend() {
   CHECK(rs.v[rstats::AbEqual] == 2 && rs.v[rstats::AbEqualBytes] == 48);
 }
 
+static void checkLines(const stats::Window::Lines& lines) {
+  std::printf("%s\n%s\n", lines.stats.c_str(), lines.elig.c_str());
+  CHECK(lines.stats.size() + hitch::stampSuffix("23:59:59.999").size() < 960);
+  CHECK(lines.elig.size() < 960);
+  CHECK(!has(lines.stats, "drawCalls=") && !has(lines.stats, "splitMiBSubmit="));
+}
+
 int main(int, char** argv) {
   testAbRefresh();
   testFrontend();
@@ -356,8 +363,9 @@ int main(int, char** argv) {
   CHECK(lw.cs == 1u && lw.gpu == 2u && lw.staticBuffer == 2u && lw.readback == 1u);
   CHECK(lw.csNs == 1500000u && lw.gpuNs == 4250000u && lw.readbackNs == 2000000u);
 
-  std::string line = w.take(t, rs, ct, extra, fc, cc, lw);
-  std::printf("%s\n", line.c_str());
+  auto lines = w.take(t, rs, ct, extra, fc, cc, lw);
+  const auto& line = lines.stats;
+  checkLines(lines);
   CHECK(has(line, "STATS t=1 fps=58.3 "));
   CHECK(has(line, " ms=17.2/60.0/60.0 slow33=2 slow50=1 "));
   CHECK(has(line, "| rp=30.0 skip=2.0 cb=13.0 draws=1500 "));
@@ -373,9 +381,6 @@ int main(int, char** argv) {
                   " | constVs=4.0/3.0 constPs=2.0/2.0 upVs=2.0 upVsKiB=8.0 upVsPadKiB=1.0"
                   " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0"));
   CHECK(has(line, " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0 upSpec=4.0 upSpecKiB=0.3 upWrap=1.00"
-                  " | splitMiBSubmit=315.0 splitMiBXfer=0.0 splitMiBClear=105.0 splitMiBOther=0.0"
-                  " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0"
-                  " shReord=9.0 shRen=8.0 shFb=1/0/0/0/0/0/2/0/0/0 shFbAlloc=3"
                   " | lockCs=1/1.50ms lockGpu=2/4.25ms lockStatic=2 demoted=1 readWait=1/2.00ms"));
   { // #80: countSplit (splitCheck's classification) picks the first reason that holds, and the
     // reasons' bytes add up to SplitBytes.
@@ -393,9 +398,11 @@ int main(int, char** argv) {
           + c[rstats::SplitBytesOther] == c[rstats::SplitBytes]);
     CHECK(c[rstats::SplitBytes] == 4124u && c[rstats::Draws] == 0u);
   }
-  const std::string tail = " | drawCalls=0 streamCalls=0 streamBinds=0 offsetOnly=0 offsetToDraw=0 chunkRetry=1416"
-    " changedVsB=0 copiedVsB=422912 changedPsB=0 copiedPsB=15104 drawArgs=0 abBuild=0 abAvoidVs=0 abAvoidPs=0 newPairs=0";
-  CHECK(line.compare(line.size() - tail.size(), tail.size(), tail) == 0);   // the end of the line
+  CHECK(lines.elig == "ELIG t=1 | drawCalls=0 streamCalls=0 streamBinds=0 offsetOnly=0 offsetToDraw=0 chunkRetry=1416"
+    " changedVsB=0 copiedVsB=422912 changedPsB=0 copiedPsB=15104 drawArgs=0 abBuild=0 abAvoidVs=0 abAvoidPs=0 newPairs=0"
+    " | splitMiBSubmit=315.0 splitMiBXfer=0.0 splitMiBClear=105.0 splitMiBOther=0.0"
+    " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0"
+    " shReord=9.0 shRen=8.0 shFb=1/0/0/0/0/0/2/0/0/0 shFbAlloc=3");
 
   // The next window reports deltas only, and a negative saving (restores).
   for (int i = 0; i < 63; i++) {
@@ -429,11 +436,14 @@ int main(int, char** argv) {
   rs.v[rstats::NewPairs] = 4;
   rs.v[rstats::AbEqual] = 2;
   rs.v[rstats::AbEqualBytes] = 48;
-  line = w.take(t, rs, ct, extra, fc, cc, lw);
-  CHECK(has(line, " | drawCalls=3 streamCalls=1 streamBinds=1 offsetOnly=1 offsetToDraw=1 chunkRetry=0"
+  lines = w.take(t, rs, ct, extra, fc, cc, lw);
+  CHECK(lines.elig == "ELIG t=2 | drawCalls=3 streamCalls=1 streamBinds=1 offsetOnly=1 offsetToDraw=1 chunkRetry=0"
     " changedVsB=8 copiedVsB=48 changedPsB=4 copiedPsB=32 drawArgs=2 abBuild=3 abAvoidVs=0 abAvoidPs=2 newPairs=4"
-    " abEqual=2 abEqualB=48"));
-  std::printf("%s\n", line.c_str());
+    " abEqual=2 abEqualB=48"
+    " | splitMiBSubmit=0.0 splitMiBXfer=0.0 splitMiBClear=0.0 splitMiBOther=1.0"
+    " | clrOpen=0.0 clrPending=0.0 clrViewFull=0.0 clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0"
+    " shReord=0.0 shRen=0.0 shFb=0/0/0/0/0/0/0/0/0/0");
+  checkLines(lines);
   // The flush fields are this window's only: 63 Presents, nothing carried over.
   CHECK(has(line, " presentFold=0 presentFallback=0 "));
   CHECK(has(line, " | flushChunk=0.0/0.0 flushRt=0.0/0.0 "));
@@ -442,9 +452,6 @@ int main(int, char** argv) {
   CHECK(has(line, " | constVs=0.0/0.0 constPs=1.0/0.0 upVs=0.0 upVsKiB=0.0 upVsPadKiB=0.0 upPs=0.0 "));
   CHECK(has(line, " upSpec=0.0 upSpecKiB=0.0 upWrap=0.00 | "));
   CHECK(has(line, " splitMiB=1.0 "));
-  CHECK(has(line, " | splitMiBSubmit=0.0 splitMiBXfer=0.0 splitMiBClear=0.0 splitMiBOther=1.0"
-                  " | clrOpen=0.0 clrPending=0.0 clrViewFull=0.0 clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0"
-                  " shReord=0.0 shRen=0.0 shFb=0/0/0/0/0/0/0/0/0/0"));
   CHECK(has(line, " ms=16.0/16.0/16.0 slow33=0 slow50=0 "));
   CHECK(has(line, " rp=0.0 "));
   CHECK(has(line, " restore=1.0 savedMiB=-1.0 attMs=0.00 clrFold=0.0 clrPass=0.0 "));
@@ -453,10 +460,28 @@ int main(int, char** argv) {
   // The lock waits are this window's only too.
   CHECK(has(line, " | lockCs=1/0.50ms lockGpu=0/0.00ms lockStatic=0 demoted=0 readWait=0/0.00ms"));
 
+  CHECK(std::abs(w.seconds(t) - 2.02) < 0.01);
+  CHECK(w.addFrame(t += stats::Window::PeriodNs));
+  constexpr uint64_t large = 10000000000000000000ull;
+  extra.frontend = { large, large, large, large, large };
+  fc.flushed[uint32_t(stats::FlushOrigin::ChunkFull)] += large;
+  for (unsigned stage : { 0u, 1u }) {
+    cc.changedBytes[stage] += large;
+    cc.uploadBytes[stage] += large;
+  }
+  for (auto counter : { rstats::DrawArgs, rstats::AbBuild, rstats::AbAvoidVs, rstats::AbAvoidPs,
+                        rstats::NewPairs, rstats::AbEqual, rstats::AbEqualBytes, rstats::ShadowFbAllocation })
+    rs.v[counter] += large;
+  lw.readback += large;
+  lines = w.take(t, rs, ct, extra, fc, cc, lw);
+  checkLines(lines);
+  CHECK(has(line, "STATS t=3 ") && has(line, " readWait=10000000000000000000/0.00ms"));
+  CHECK(has(lines.elig, "ELIG t=3 | drawCalls=9999999999999999997 streamCalls=9999999999999999999 "));
+  CHECK(has(lines.elig, " abEqual=10000000000000000000 abEqualB=10000000000000000000 |"));
+  CHECK(has(lines.elig, " shFbAlloc=10000000000000000000"));
+
   // RESTORE: what the restores were for, per second and for the session.
   {
-    CHECK(std::abs(w.seconds(t) - 2.02) < 0.01);
-
     rstore::Log log;
     rstore::Key shadow;
     shadow.format = 260u; shadow.width = shadow.height = 2048u;

@@ -91,6 +91,24 @@ class Counters(unittest.TestCase):
         self.assertEqual(rows[('STATS', 'lockCs')][:2], ['3', '3'])
         self.assertEqual(rows[('STATS', 'lockStatic')][:2], ['1', '1'])
 
+    def test_elig_follows_last_stats_window(self):
+        old = self.log('old', prof(), 'STATS t=1 | splitMiBSubmit=1.5 shFb=1/2 drawCalls=18446744073709551614')
+        new = self.log('new', prof(), 'warn:  STATS t=2 | lockCs=3/0.75ms | at=12:00:01.250',
+                       'warn:  ELIG t=2 | drawCalls=18446744073709551615 | splitMiBSubmit=2.5 | shFb=4/5')
+        rc, rows, err = run(old, new)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(rows[('STATS', 'splitMiBSubmit')], ['1.5', '2.5', '+1'])
+        self.assertEqual(rows[('STATS', 'shFb.2')], ['2', '5', '+3'])
+        self.assertEqual(rows[('STATS', 'drawCalls')], ['18446744073709551614', '18446744073709551615', '+1'])
+        self.assertEqual(rows[('STATS', 'lockCs')], ['-', '3', ''])
+
+        partial = self.log('partial', prof(), 'STATS t=2 | draws=1', 'ELIG t=2 | drawCalls=9',
+                           'STATS t=2 | draws=2', 'ELIG t=1 | drawCalls=7')
+        rc, rows, err = run(new, partial)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(rows[('STATS', 'drawCalls')][1], '-')
+        self.assertEqual(rows[('STATS', 'draws')][1], '2')
+
     def test_repeat_and_text(self):
         b = self.log('b', prof(), STATS.format(t=2, draws=6000, att='on'))
         h = self.log('h', prof(), STATS.format(t=2, draws=6000, att='off'))

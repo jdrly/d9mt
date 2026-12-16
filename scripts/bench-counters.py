@@ -5,8 +5,8 @@
 
 Each log is the stderr of one bench run with D9MT_PROFILE=1 (ci/gpu/run.sh bench, part A). From
 each it takes the last PROF line (a full window: PROF is printed every 256 frames and never for a
-partial one) and the last STATS line (a full second, for the same reason), and from them every
-counter, never a time:
+partial one) and the last STATS line (a full second) with its optional matching ELIG line.
+ELIG counters stay under STATS for comparison with older runs. Counters only, never a time:
 - PROF: the fields after the first "|". A field printed as <total>(<per frame>/f) gives
   total / win, which is exact; <x>/f gives x; a bare number is the window's total. Left out: the
   bucket times before the first "|", unsubWaitUs, csExec and allocWaitMs. The fields after
@@ -39,19 +39,25 @@ STATS_SKIP = {'attMs', 'at'}
 NUM = r'-?\d+(?:\.\d+)?(?:e[-+]?\d+)?'
 
 
-def last_line(path, tag):
-    found = None
+def last_lines(path):
+    p = s = elig = None
     with open(path, errors='replace') as f:
         for line in f:
-            m = re.search(r'(?:^|\s)(' + re.escape(tag) + r'.*)$', line.rstrip('\r\n'))
-            if m:
-                found = m.group(1)
-    return found
+            m = re.search(r'(?:^|\s)(PROF frame=.*|(STATS|ELIG) t=(\d+)\b.*)', line)
+            if not m:
+                continue
+            if m[2] == 'STATS':
+                s, window, elig = m[1], m[3], None
+            elif m[2] == 'ELIG':
+                if s and m[3] == window:
+                    elig = m[1]
+            else:
+                p = m[1]
+    return p, s, elig
 
 
 def number(text):
-    v = float(text)
-    return int(v) if v == int(v) and 'e' not in text and '.' not in text else v
+    return int(text) if re.fullmatch(r'-?\d+', text) else float(text)
 
 
 def parts(key, val, out):
@@ -118,14 +124,17 @@ def stats(line):
 
 def counters(path):
     try:
-        p, s = last_line(path, 'PROF frame='), last_line(path, 'STATS t=')
+        p, s, elig = last_lines(path)
     except OSError as e:
         sys.exit(f'bench-counters: {e}')
     missing = [n for n, l in (('PROF', p), ('STATS', s)) if l is None]
     if missing:
         print(f'bench-counters: {path} has no {" and no ".join(missing)} line', file=sys.stderr)
         sys.exit(1)
-    return {'PROF': prof(p), 'STATS': stats(s)}
+    window = stats(s)
+    if elig:
+        window.update(stats(elig))
+    return {'PROF': prof(p), 'STATS': window}
 
 
 def show(v):
