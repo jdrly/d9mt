@@ -30,6 +30,8 @@
 #include <vector>
 
 #include "../../bridge/winemetal.h"
+#include "../../driver/mtl/mtl_ab.h"
+#include "../../driver/mtl/mtl_app_profile.h"
 #include "../../driver/mtl/mtl_metalfx.h"
 #include "../../driver/util/util_exit_trace.h"
 #include "commit_path_sig.h"
@@ -88,9 +90,11 @@ namespace dxvk::backend {
     enum Counter { CntPassCloseSubmit, CntPassCloseRt, CntPassCloseClear, CntPassCloseXfer };
     struct Scope { explicit Scope(Zone) { } };
     static inline void bump(Counter) { }
+    static int abCause(bool, bool, uint32_t, uint32_t, uint32_t) { return 0; }
+    static void countAbFlush(uint32_t, int) { }
     static bool g_profEnabled = false;
   }
-  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, Count }; }
+  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, AbAvoidVs, AbAvoidPs, Count }; }
   namespace lifetime {
     static inline void checkSubmitSerial(uint64_t, uint64_t) { }
     static inline void beginTeardown() { }
@@ -181,10 +185,14 @@ namespace dxvk::backend {
     void allocDestroyed(obj_handle_t, void*, uint64_t, uint64_t) { }
   };
   struct FakeRing {
+    uint64_t current = 128;
+    bool inCurrentChunk(uint64_t address) const { return address == current; }
     void onSubmit(uint64_t) { g.ringSubmits++; }
     void onComplete(uint64_t) { }
   };
   struct FakeDevice {
+    AppProfile profile;
+    const AppProfile& appProfile() const { return profile; }
     FakeSubmissions subs;
     FakeResidency   res;
     FakeRing        ring;
@@ -234,7 +242,13 @@ namespace dxvk::backend {
       obj_handle_t encoder = 0;
       Rc<MtlTexture> resolveTo[4];
     } m_pass, m_visit;
-    struct StageBinding { uint32_t pushExtent = 0u, pushDirtyHi = 0u; uint64_t abGpuAddress = 0u; };
+    struct StageBinding {
+      uint32_t pushExtent = 0u, pushDirtyHi = 0u;
+      uint64_t abGpuAddress = 0u, abSerial = 0u, abFnId = 0u;
+      uint32_t dirtyCbvs = 0u, dirtyTextures = 0u, dirtySamplers = 0u;
+      std::array<int, 8> cbvs = {};
+      std::vector<uint64_t> abShadowWords;
+    };
 
     FakeDevice*      m_device = nullptr;
     WmtCommandBuffer m_cmdbuf, m_initCmdbuf;
@@ -290,6 +304,25 @@ namespace dxvk::backend {
     static constexpr int kCmdChunkFlushBytes = 1;
     bool deferredPassesEnabled() { return false; }
     uint64_t attBytes(MtlTexture* t, uint32_t) { return t->bytes; }
+    enum class Kind { Cbv, Texture, Sampler };
+    struct Word { Kind kind; uint8_t reg; };
+    struct Shader {
+      uint64_t library = 1;
+      std::array<int8_t, 8> cbvSlotMap = {};
+      std::array<Word, 1> abWords = {{ { Kind::Cbv, 1 } }};
+      uint32_t abCbvMask = ab::Unknown;
+    } shader;
+
+    bool needsAbUpload(uint32_t dirty, uint64_t value) {
+      const auto* fn = &shader;
+      const uint32_t st = 0;
+      auto& b = m_bindings[st];
+      b.dirtyCbvs = dirty;
+      auto resolve = [&](uint32_t, uint64_t& word) { word = value; return true; };
+#include "ab_flush.inc"
+      return false;
+    }
+
     void beginRecording() {
       m_currentSerial = m_device->subs.nextSerial();
       m_cmdbuf = WmtCommandBuffer::adopt(++g_nextCmdbuf);
@@ -358,6 +391,44 @@ struct Setup {
 };
 
 #if HAS_CLEAR_CARRY
+static void testAbUploads() {
+  using namespace dxvk;
+  for (bool mask : { false, true }) {
+    for (bool equal : { false, true }) {
+      Setup s(true, false);
+      auto& c = s.ctx;
+      s.dev.profile.abUsedMask = c.m_abUsedMask = mask;
+      s.dev.profile.abSkipEqual = c.m_abSkipEqual = equal;
+      auto* m_program = &c;
+      auto* m_fn = &c.shader;
+#include "ab_mask.inc"
+      auto flush = [&](uint32_t dirty, uint64_t value) {
+        const bool upload = c.needsAbUpload(dirty, value);
+        if (upload)
+          c.m_bindings[0].abGpuAddress = s.dev.ring.current;
+        return upload;
+      };
+      assert(flush(2, 42));
+      assert(flush(2, 42) == !equal);
+      assert(c.shader.abCbvMask == (mask || equal ? 2u : ab::Unknown));
+      assert(flush(2, 43));
+      if (mask)
+        assert(!flush(1, 99));
+      if (!equal)
+        continue;
+      s.dev.ring.current += 128;
+      assert(flush(2, 43));
+      c.shader.library++;
+      assert(flush(2, 43));
+      c.commitPrefix();
+      assert(flush(2, 43));
+      c.submit(false);
+      c.beginRecording();
+      assert(flush(2, 43));
+    }
+  }
+}
+
 static MtlRenderTargets targets(uint64_t bytes = 8ull << 20) {
   MtlRenderTargets t;
   t.depthStencil = new MtlTextureView();
@@ -537,6 +608,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "--metalfx")
     return 0;
 #if HAS_CLEAR_CARRY
+  testAbUploads();
   testClearCarry();
 #endif
   for (bool withInit : { false, true }) {

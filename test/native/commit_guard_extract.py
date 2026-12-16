@@ -51,6 +51,11 @@ def main():
     if 'm_clearVisitCarry' in src:
         transfer = pathlib.Path(sys.argv[1]).with_name('mtl_context_transfer.cpp').read_text()
 
+        shader = (pathlib.Path(sys.argv[1]).parents[1] / 'd3d9/d3d9_shader.cpp').read_text()
+        start = shader.index('\n', shader.index('ApplyCbvSlotMap(m_fn.ptr(), cbvMap);'))
+        end = shader.index(';', shader.index('m_fn->abCbvMask =', start))
+        (out / 'ab_mask.inc').write_text(shader[start:end + 1] + '\n')
+
         def method(text, name, through=None, tail=""):
             anchor = ' MtlContextImpl::' + name + '('
             if text.count(anchor) != 1:
@@ -60,6 +65,13 @@ def main():
             if through:
                 body = body[:body.index(through) + len(through)] + tail
             return body.replace('MtlContextImpl::', '') + '\n  }\n'
+
+        flush = method(transfer, 'flushResources')
+        start = flush.index('const uint64_t fnId = uint64_t(fn->library);')
+        end = flush.index('const texkind::NullIds', start)
+        upload = flush.index('const bool upload =', end)
+        decision = flush[upload:flush.index(';', upload) + 1]
+        (out / 'ab_flush.inc').write_text(flush[start:end] + decision + '\n          return upload;\n        }\n')
 
         carry = ''.join(method(src, name) for name in (
             'flushCommandList', 'bindRenderTargets', 'resolveVisit', 'realizeVisit', 'closePass',
