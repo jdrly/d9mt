@@ -348,9 +348,13 @@ namespace dxvk::stats {
       return m_startNs ? double(nowNs - m_startNs) * 1e-9 : 0.0;
     }
 
-    // The line for the window that ends now; starts the next window.
-    std::string take(uint64_t nowNs, const rstats::Snapshot& rs, const CompileTotals& ct, const Extra& extra,
-                     const FlushCounts& fc, const ConstCounts& cc, const LockWaitCounts& lw) {
+    struct Lines {
+      std::string stats;
+      std::string elig;
+    };
+
+    Lines take(uint64_t nowNs, const rstats::Snapshot& rs, const CompileTotals& ct, const Extra& extra,
+               const FlushCounts& fc, const ConstCounts& cc, const LockWaitCounts& lw) {
       const double winS = double(nowNs - m_winStartNs) * 1e-9;
       const size_t n = m_dts.size();
 
@@ -378,6 +382,7 @@ namespace dxvk::stats {
       auto pf = [&] (uint32_t c) { return double(d[c]) / rf; };
       const double savedMiB = double(int64_t(d[rstats::BytesSaved])) / rf / double(1u << 20);
 
+      const double t = seconds(nowNs);
       char buf[640];
       std::snprintf(buf, sizeof(buf),
         "STATS t=%.0f fps=%.1f ms=%.1f/%.1f/%.1f slow33=%u slow50=%u"
@@ -386,7 +391,7 @@ namespace dxvk::stats {
         " attMs=%.2f clrFold=%.1f clrPass=%.1f"
         " | sh=%llu pso=%llu wait=%llu/%.1fms | allocMiB=%llu att=%s"
         " | split=%.1f splitSubmit=%.1f splitXfer=%.1f splitClear=%.1f splitMiB=%.1f carried=%.1f carryRefused=%.1f carryCap=%.1f",
-        double(nowNs - m_startNs) * 1e-9, winS > 0.0 ? double(n) / winS : 0.0,
+        t, winS > 0.0 ? double(n) / winS : 0.0,
         n ? sum / double(n) : 0.0, p99, mx, slow33, slow50,
         pf(rstats::RenderPasses), pf(rstats::PassesSkipped), pf(rstats::CmdBufs), pf(rstats::Draws),
         pf(rstats::LoadLoad), pf(rstats::LoadClear), pf(rstats::LoadDontCare),
@@ -406,37 +411,63 @@ namespace dxvk::stats {
         "Chunk", "Rt", "Ds", "EndScene", "Tex", "Buf", "Throttle", "Wait", "Query", "Present", "Other"
       };
       const double pn = n ? double(n) : 1.0;
-      std::string line = buf;
+      Lines lines { buf, {} };
       std::snprintf(buf, sizeof(buf), " presentFold=%llu presentFallback=%llu",
         (unsigned long long)d[rstats::PresentFolded], (unsigned long long)d[rstats::PresentFallback]);
-      line += buf;
+      lines.stats += buf;
       for (uint32_t i = 0u; i < uint32_t(FlushOrigin::Count); i++) {
         std::snprintf(buf, sizeof(buf), "%s flush%s=%.1f/%.1f", i ? "" : " |", kOrigins[i],
           double(fc.flushed[i] - m_fc.flushed[i]) / pn, double(fc.refused[i] - m_fc.refused[i]) / pn);
-        line += buf;
+        lines.stats += buf;
       }
       std::snprintf(buf, sizeof(buf), " flushCapped=%.1f", double(fc.capped - m_fc.capped) / pn);
-      line += buf;
+      lines.stats += buf;
 
       // Shader constants per Present: writes/changed, uploads, their KiB and padding KiB.
       static constexpr const char* kStages[2] = { "Vs", "Ps" };
       for (uint32_t s = 0u; s < 2u; s++) {
         std::snprintf(buf, sizeof(buf), "%s const%s=%.1f/%.1f", s ? "" : " |", kStages[s],
           double(cc.writes[s] - m_cc.writes[s]) / pn, double(cc.changed[s] - m_cc.changed[s]) / pn);
-        line += buf;
+        lines.stats += buf;
       }
       for (uint32_t s = 0u; s < 2u; s++) {
         std::snprintf(buf, sizeof(buf), " up%s=%.1f up%sKiB=%.1f up%sPadKiB=%.1f",
           kStages[s], double(cc.uploads[s] - m_cc.uploads[s]) / pn,
           kStages[s], double(cc.uploadBytes[s] - m_cc.uploadBytes[s]) / 1024.0 / pn,
           kStages[s], double(cc.padBytes[s] - m_cc.padBytes[s]) / 1024.0 / pn);
-        line += buf;
+        lines.stats += buf;
       }
       std::snprintf(buf, sizeof(buf), " upSpec=%.1f upSpecKiB=%.1f upWrap=%.2f",
         double(cc.specUploads - m_cc.specUploads) / pn,
         double(cc.specBytes - m_cc.specBytes) / 1024.0 / pn,
         double(cc.wraps - m_cc.wraps) / pn);
-      line += buf;
+      lines.stats += buf;
+
+      const auto& f = extra.frontend;
+      std::snprintf(buf, sizeof(buf),
+        "ELIG t=%.0f | drawCalls=%llu streamCalls=%llu streamBinds=%llu offsetOnly=%llu offsetToDraw=%llu chunkRetry=%llu"
+        " changedVsB=%llu copiedVsB=%llu changedPsB=%llu copiedPsB=%llu"
+        " drawArgs=%llu abBuild=%llu abAvoidVs=%llu abAvoidPs=%llu newPairs=%llu",
+        t, (unsigned long long)(f.drawCalls - m_frontend.drawCalls),
+        (unsigned long long)(f.streamCalls - m_frontend.streamCalls),
+        (unsigned long long)(f.streamBinds - m_frontend.streamBinds),
+        (unsigned long long)(f.offsetOnly - m_frontend.offsetOnly),
+        (unsigned long long)(f.fusedCandidates - m_frontend.fusedCandidates),
+        (unsigned long long)(fc.chunkRetries() - m_fc.chunkRetries()),
+        (unsigned long long)(cc.changedBytes[0] - m_cc.changedBytes[0]),
+        (unsigned long long)(cc.copiedBytes(0) - m_cc.copiedBytes(0)),
+        (unsigned long long)(cc.changedBytes[1] - m_cc.changedBytes[1]),
+        (unsigned long long)(cc.copiedBytes(1) - m_cc.copiedBytes(1)),
+        (unsigned long long)d[rstats::DrawArgs], (unsigned long long)d[rstats::AbBuild],
+        (unsigned long long)d[rstats::AbAvoidVs], (unsigned long long)d[rstats::AbAvoidPs],
+        (unsigned long long)d[rstats::NewPairs]);
+      lines.elig = buf;
+
+      if (d[rstats::AbEqual]) {
+        std::snprintf(buf, sizeof(buf), " abEqual=%llu abEqualB=%llu",
+          (unsigned long long)d[rstats::AbEqual], (unsigned long long)d[rstats::AbEqualBytes]);
+        lines.elig += buf;
+      }
 
       // Split bytes by reason and the clear paths (#80, #127), per render-thread frame.
       constexpr double MiB = 1.0 / double(1u << 20);
@@ -459,10 +490,10 @@ namespace dxvk::stats {
         (unsigned long long)d[rstats::ShadowFbRestore],
         (unsigned long long)d[rstats::ShadowFbEarlyEnc],
         (unsigned long long)d[rstats::ShadowFbOther]);
-      line += buf;
+      lines.elig += buf;
       if (d[rstats::ShadowFbAllocation]) {
         std::snprintf(buf, sizeof(buf), " shFbAlloc=%llu", (unsigned long long)d[rstats::ShadowFbAllocation]);
-        line += buf;
+        lines.elig += buf;
       }
 
       // Lock waits: the window's totals, not per frame (a few in a second are worth seeing).
@@ -473,33 +504,7 @@ namespace dxvk::stats {
         (unsigned long long)(lw.staticBuffer - m_lw.staticBuffer),
         (unsigned long long)(lw.demoted - m_lw.demoted),
         (unsigned long long)(lw.readback - m_lw.readback), double(lw.readbackNs - m_lw.readbackNs) * 1e-6);
-      line += buf;
-
-      const auto& f = extra.frontend;
-      std::snprintf(buf, sizeof(buf),
-        " | drawCalls=%llu streamCalls=%llu streamBinds=%llu offsetOnly=%llu offsetToDraw=%llu chunkRetry=%llu"
-        " changedVsB=%llu copiedVsB=%llu changedPsB=%llu copiedPsB=%llu"
-        " drawArgs=%llu abBuild=%llu abAvoidVs=%llu abAvoidPs=%llu newPairs=%llu",
-        (unsigned long long)(f.drawCalls - m_frontend.drawCalls),
-        (unsigned long long)(f.streamCalls - m_frontend.streamCalls),
-        (unsigned long long)(f.streamBinds - m_frontend.streamBinds),
-        (unsigned long long)(f.offsetOnly - m_frontend.offsetOnly),
-        (unsigned long long)(f.fusedCandidates - m_frontend.fusedCandidates),
-        (unsigned long long)(fc.chunkRetries() - m_fc.chunkRetries()),
-        (unsigned long long)(cc.changedBytes[0] - m_cc.changedBytes[0]),
-        (unsigned long long)(cc.copiedBytes(0) - m_cc.copiedBytes(0)),
-        (unsigned long long)(cc.changedBytes[1] - m_cc.changedBytes[1]),
-        (unsigned long long)(cc.copiedBytes(1) - m_cc.copiedBytes(1)),
-        (unsigned long long)d[rstats::DrawArgs], (unsigned long long)d[rstats::AbBuild],
-        (unsigned long long)d[rstats::AbAvoidVs], (unsigned long long)d[rstats::AbAvoidPs],
-        (unsigned long long)d[rstats::NewPairs]);
-      line += buf;
-
-      if (d[rstats::AbEqual]) {
-        std::snprintf(buf, sizeof(buf), " abEqual=%llu abEqualB=%llu",
-          (unsigned long long)d[rstats::AbEqual], (unsigned long long)d[rstats::AbEqualBytes]);
-        line += buf;
-      }
+      lines.stats += buf;
 
       m_frontend = f;
       m_rs = rs;
@@ -509,7 +514,7 @@ namespace dxvk::stats {
       m_lw = lw;
       m_winStartNs = nowNs;
       m_dts.clear();
-      return line;
+      return lines;
     }
 
   private:

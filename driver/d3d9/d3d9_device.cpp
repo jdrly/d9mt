@@ -6099,7 +6099,9 @@ namespace dxvk {
         lw = m_lockWaits;
       }
       const double t = m_statsWindow.seconds(nowNs);
-      Logger::warn(m_statsWindow.take(nowNs, rs, ct, extra, fc, cc, lw) + hitch::stampSuffix(wallClockStamp()));
+      auto lines = m_statsWindow.take(nowNs, rs, ct, extra, fc, cc, lw);
+      Logger::warn(lines.stats + hitch::stampSuffix(wallClockStamp()));
+      Logger::warn(lines.elig);
       std::string restores = m_restoreWindow.take(t, rs.v[rstats::Frames],
         m_dxvkDevice->restoreLog().snapshot());
       if (!restores.empty())
