@@ -384,7 +384,7 @@ namespace dxvk::backend {
     // or later, and nothing that was submitted is waited for or released (#63).
     if (unlikely(m_device->submissions().abandoned()))
       return false;
-    if (unlikely(!m_device->residency().beforeSubmit())) {
+    if (unlikely(!m_device->residency().beforeSubmit(m_device->submissions().nextSerial()))) {
       m_device->submissions().abandon();
       Logger::warn("D9MT: detach: skipped submit: the residency set couldn't be committed (a thread"
         " the process exit ended holds its lock); nothing more goes to the GPU, and what it used"
@@ -1167,8 +1167,8 @@ namespace dxvk::backend {
     }
     if (trimmed) {
       tracker.serialRetired(completed);
-      if (tracker.beforeSubmit())
-        tracker.releaseCommitted();
+      if (tracker.beforeSubmit(m_device->submissions().nextSerial()))
+        tracker.releaseCommitted(completed);
     }
     if (shadowFrameFits())
       return true;

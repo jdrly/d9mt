@@ -392,9 +392,10 @@ namespace dxvk::backend {
       if (m_tracker)
         m_tracker->processRetirements();
       if (m_tracker && m_residency) {
-        m_residency->serialRetired(m_tracker->completedSerial());
-        m_residency->beforeSubmit();  // commit the removals and free them now
-        m_residency->releaseCommitted();
+        const uint64_t completed = m_tracker->completedSerial();
+        m_residency->serialRetired(completed);
+        if (m_residency->beforeSubmit(0u))
+          m_residency->releaseCommitted(completed);
       }
       p = VirtualAlloc(nullptr, SIZE_T(size),
           MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -435,18 +436,19 @@ namespace dxvk::backend {
     obj_handle_t handle = MTLDevice_newBuffer(m_device.handle(), &bufferInfo);
 
     if (!handle) {
+      if (bufferInfo.memory.get())
+        VirtualFree(bufferInfo.memory.get(), 0, MEM_RELEASE);
       Logger::err("MtlDeviceImpl: createBuffer failed");
       return nullptr;
     }
 
     Rc<MtlBufferImpl> buffer = new MtlBufferImpl();
-    buffer->owned = WmtBuffer::adopt(handle);
     buffer->size = info.size;
     buffer->info = info;
     buffer->bindDevice(this);
 
     Rc<MtlAllocationImpl> storage = new MtlAllocationImpl();
-    storage->owned = WmtBuffer::retain(handle);
+    storage->owned = WmtBuffer::adopt(handle);
     storage->handle.buf = MtlObjectHandle(handle);
     storage->mapPtr = bufferInfo.memory.get();
     storage->gpuAddress = bufferInfo.gpu_address;
@@ -698,6 +700,8 @@ namespace dxvk::backend {
     obj_handle_t handle = MTLDevice_newBuffer(m_device.handle(), &bufferInfo);
 
     if (!handle) {
+      if (bufferInfo.memory.get())
+        VirtualFree(bufferInfo.memory.get(), 0, MEM_RELEASE);
       Logger::err("MtlDeviceImpl: renameBuffer failed");
       return nullptr;
     }

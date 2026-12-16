@@ -180,7 +180,8 @@ namespace dxvk::backend {
   struct FakeResidency {
     bool commits = true;
     // Before #63 its caller discards the result.
-    bool beforeSubmit() { g.residencyCommits++; return commits; }
+    uint64_t commitSerial = 0;
+    bool beforeSubmit(uint64_t serial) { commitSerial = serial; g.residencyCommits++; return commits; }
     void serialRetired(uint64_t) { g.serialRetired++; }
     void allocDestroyed(obj_handle_t, void*, uint64_t, uint64_t) { }
   };
@@ -660,6 +661,7 @@ int main(int argc, char** argv) {
       s.ctx.m_abSkipEqual = skipEqual;
       s.ctx.m_bindings[1].abGpuAddress = 128;
       s.ctx.commitPrefix();
+      assert(s.dev.res.commitSerial == s.dev.subs.nextSerial());
       assert(!s.ctx.m_bindings[1].abGpuAddress && (s.ctx.m_dirty & DirtyResources));
       EXPECT(what, queueCommits, 1u); EXPECT(what, retireAfter, withInit ? 2u : 1u);
       EXPECT(what, newCmdbufs, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);

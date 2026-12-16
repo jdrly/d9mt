@@ -189,7 +189,7 @@ static void checkResidentOnceDone(const char* what, RenderPsoCache::Entry* e, Mt
   if (!inSet)
     std::printf("FAIL %s: PSO %llx built but not in the residency set\n", what, (unsigned long long)h);
   CHECK(inSet);
-  res.beforeSubmit();
+  res.beforeSubmit(1u);
   CHECK(committed(h));
 }
 
@@ -217,7 +217,7 @@ int main() {
     // An internal pipeline (blit, fill, depth clear).
     const obj_handle_t internal = cache->getSync(keyFor(0x200u), 0x200u, 0x201u, "blitVsMain", "blitFsMain");
     CHECK(internal != 0u && staged(internal));
-    res.beforeSubmit();
+    res.beforeSubmit(1u);
     CHECK(committed(internal));
     dev.join();
 

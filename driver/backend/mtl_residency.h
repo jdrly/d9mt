@@ -44,15 +44,11 @@ namespace dxvk::backend {
     // Commits pending adds/removes: once per submit, and only if the set changed. False only
     // while the process detaches and a dead thread holds the tracker's lock (DetachSafeLock):
     // then nothing is committed, and the caller must not commit to the queue either (#63).
-    bool beforeSubmit();
+    bool beforeSubmit(uint64_t commitSerial);
 
-    // Removes allocations whose last use has retired from the set. They are
-    // released (object, then host memory) by the first serialRetired() or
-    // releaseCommitted() after the next commit, so one commit covers adds
-    // and removes alike and releasing stays off the pre-commit path.
     void serialRetired(uint64_t completedSerial);
 
-    void releaseCommitted();
+    void releaseCommitted(uint64_t completedSerial);
 
     // A CAMetalLayer's residency set on the queue (its drawables' textures), retained while it
     // is attached. detachLayer only takes it out of the list and returns it (0 if it wasn't
@@ -81,20 +77,22 @@ namespace dxvk::backend {
   private:
 
     struct PendingRemoval {
-      obj_handle_t alloc   = 0u;
-      void*        hostMem = nullptr;
-      uint64_t     serial  = 0u;
-      uint64_t     bytes   = 0u;
+      obj_handle_t alloc        = 0u;
+      void*        hostMem      = nullptr;
+      uint64_t     serial       = 0u;
+      uint64_t     bytes        = 0u;
+      uint64_t     commitSerial = 0u;
     };
 
     bool retireLocked(uint64_t completedSerial);
-    void commitLocked();
+    void commitLocked(uint64_t commitSerial);
 
     obj_handle_t    m_queue = 0u;
     bool            m_batchCommits = true;
     WmtResidencySet m_set;
 
     std::mutex                  m_mutex;
+    uint64_t                    m_lastSubmitSerial = 0u;
     bool                        m_dirty = false;
     std::vector<PendingRemoval> m_pending;
     std::vector<PendingRemoval> m_removed;    // out of the set, awaiting commit

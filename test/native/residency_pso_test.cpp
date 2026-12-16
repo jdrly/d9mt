@@ -20,6 +20,8 @@
 //     -I $N/directx -include test/native/stubs/virtual_free.h test/native/residency_pso_test.cpp \
 //     driver/backend/mtl_residency.cpp -o residency_pso_test && ./residency_pso_test
 #include "mtl_residency.h"
+#include "mtl/mtl_resource.h"
+#include "mtl/mtl_memory_profile.h"
 
 #include <unistd.h>
 
@@ -111,7 +113,26 @@ extern "C" void NSObject_release(obj_handle_t h) {
     CHECK(g_committed.count(h) == 0u);
 }
 
-extern "C" int VirtualFree(void*, size_t, unsigned) { return 1; }  // stubs/virtual_free.h
+static std::map<void*, obj_handle_t> g_host;
+static bool g_failBuffer = false;
+
+extern "C" obj_handle_t MTLDevice_newBuffer(obj_handle_t, WMTBufferInfo* info) {
+  static obj_handle_t next = 0xf000u;
+  if (g_failBuffer)
+    return 0u;
+  created(++next);
+  g_host.at(info->memory.get()) = next;
+  return next;
+}
+
+extern "C" int VirtualFree(void* ptr, size_t size, unsigned type) {
+  CHECK(size == 0 && type == MEM_RELEASE);
+  const auto handle = g_host.at(ptr);
+  CHECK(!handle || g_refs.at(handle) == 0);
+  g_host.erase(ptr);
+  delete[] static_cast<char*>(ptr);
+  return 1;
+}
 
 namespace dxvk {
   void Logger::err(const std::string& message) { std::lock_guard l(g_model); g_errors.push_back(message); }
@@ -128,6 +149,108 @@ static bool committed(obj_handle_t h) { std::lock_guard l(g_model); return g_com
 
 // ---- tests ------------------------------------------------------------------------------
 
+namespace dxvk {
+  #include "buffer_info.inc"
+  class MtlDevice { };
+}
+
+namespace dxvk::backend {
+  #include "buffer_types.inc"
+
+  class MtlDeviceImpl : public MtlDevice {
+  public:
+    MtlResidencyTracker* m_residency;
+    MtlMemoryProfile profile;
+    WmtDevice m_device;
+    bool m_labels = false;
+    unsigned m_diagBuffersCreated = 0, m_diagBuffersRenamed = 0, m_diagBuffersRecycled = 0;
+
+    Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo&);
+    Rc<MtlAllocation> renameBuffer(MtlBuffer*);
+    MtlResidencyTracker& residency() { return *m_residency; }
+    MtlDeviceImpl& submissions() { return *this; }
+    uint64_t nextSerial() { return 1u; }
+    const MtlMemoryProfile& memoryProfile() { return profile; }
+    bool tryRecycle(uint64_t, uint64_t) { return true; }
+    void memRecycled(int64_t) { }
+    void memAdd(MtlMemCategory, uint64_t) { }
+    void memSub(MtlMemCategory, uint64_t) { }
+    void labelResource(obj_handle_t, MtlMemCategory, const char*, uint64_t) { }
+    WMTResourceOptions storageOptions(MtlCpuAccess) { return {}; }
+    void* hostAlloc(uint64_t size) {
+      auto* ptr = new char[size];
+      g_host.emplace(ptr, 0u);
+      return ptr;
+    }
+  };
+
+  #include "buffer_impl.inc"
+}
+
+static void testBufferOwnership() {
+  MtlResidencyTracker tracker(1u, 2u);
+  MtlDeviceImpl device;
+  device.m_residency = &tracker;
+  device.profile.recycledPerBuffer = 1u;
+  dxvk::MtlBufferCreateInfo info;
+  info.size = 64u;
+  info.cpuAccess = dxvk::MtlCpuAccess::Write;
+  auto buffer = device.createBuffer(info);
+  const auto initial = buffer->handle.buf;
+  auto* ptr = buffer->mapPtr(0);
+  tracker.beforeSubmit(1u);
+
+  g_failBuffer = true;
+  CHECK(!device.createBuffer(info));
+  CHECK(g_host.size() == 1u);
+  CHECK(!device.renameBuffer(buffer.ptr()));
+  CHECK(g_host.size() == 1u);
+  g_failBuffer = false;
+
+  auto old = buffer->assignStorage(device.renameBuffer(buffer.ptr()));
+  auto* impl = static_cast<MtlBufferImpl*>(buffer.ptr());
+  impl->recycleStorage(buffer->assignStorage(device.renameBuffer(buffer.ptr())));
+  impl->recycleStorage(std::move(old));
+  old = nullptr;
+  tracker.serialRetired(1u);
+  tracker.beforeSubmit(0u);
+  tracker.releaseCommitted(1u);
+  CHECK(refs(initial) == 0 && !g_host.count(ptr));
+  buffer = nullptr;
+  CHECK(refs(initial) == 0);
+}
+
+static void testSnapshotRetirement(bool batch) {
+  MtlResidencyTracker tracker(1u, 2u, batch);
+  for (auto h : { 0xe000u, 0xe001u }) {
+    created(h);
+    tracker.allocCreated(h, 64u);
+    auto* ptr = new char[64];
+    g_host.emplace(ptr, h);
+    tracker.allocDestroyed(h, ptr, h == 0xe000u ? 2u : 3u, 64u);
+  }
+  tracker.beforeSubmit(1u);
+  tracker.beforeSubmit(4u);
+  tracker.serialRetired(2u);
+  tracker.beforeSubmit(4u);
+  tracker.releaseCommitted(2u);
+  CHECK(!committed(0xe000u) && committed(0xe001u));
+  CHECK(refs(0xe000u) == 1 && g_host.size() == 2u && tracker.pendingBytes() == 128u);
+  CHECK(tracker.pendingRemovals() == 1u && tracker.residentBytes() == 64u);
+
+  tracker.beforeSubmit(5u);
+  tracker.serialRetired(3u);
+  tracker.beforeSubmit(0u);
+  tracker.releaseCommitted(3u);
+  CHECK(!committed(0xe001u) && refs(0xe001u) == 1 && g_host.size() == 2u);
+  CHECK(tracker.pendingRemovals() == 0u && tracker.residentBytes() == 0u);
+  tracker.serialRetired(4u);
+  CHECK(g_host.size() == 1u);
+  CHECK(refs(0xe000u) == 0 && refs(0xe001u) == 1 && tracker.pendingBytes() == 64u);
+  tracker.serialRetired(5u);
+  CHECK(refs(0xe001u) == 0 && tracker.pendingBytes() == 0u && g_host.empty());
+}
+
 static void testAddCommitTeardown() {
   const obj_handle_t psoA = 0xa001u, psoB = 0xa002u, buf = 0xb001u;
   created(psoA); created(psoB); created(buf);
@@ -142,7 +265,7 @@ static void testAddCommitTeardown() {
     CHECK(tracker.residentPsos() == 1u);
     CHECK(tracker.netResident() == 0);       // pipelines aren't counted as allocations
 
-    CHECK(tracker.beforeSubmit());
+    CHECK(tracker.beforeSubmit(0u));
     CHECK(committed(psoA));
 
     tracker.pipelineCreated(0u);             // a failed build: nothing
@@ -155,7 +278,7 @@ static void testAddCommitTeardown() {
 
     tracker.pipelineCreated(psoB);
     tracker.allocCreated(buf, 64u);
-    tracker.beforeSubmit();
+    tracker.beforeSubmit(0u);
     CHECK(committed(psoB) && committed(buf));
 
     // Retiring every serial takes the buffer out, never a pipeline.
@@ -164,9 +287,9 @@ static void testAddCommitTeardown() {
     CHECK(staged(buf) && tracker.pendingBytes() == 64u);
     tracker.serialRetired(3u);
     CHECK(!staged(buf) && committed(buf) && tracker.pendingBytes() == 64u);
-    tracker.beforeSubmit();
+    tracker.beforeSubmit(0u);
     CHECK(!committed(buf) && refs(buf) == 1 && tracker.pendingBytes() == 64u);
-    tracker.releaseCommitted();
+    tracker.releaseCommitted(0u);
     CHECK(tracker.pendingBytes() == 0u);
     CHECK(!committed(buf));
     CHECK(refs(buf) == 0);
@@ -193,7 +316,7 @@ static void testConcurrentAdds() {
   {
     MtlResidencyTracker tracker(0xde5u, 0x9u);
     std::atomic<bool> stop = { false };
-    std::thread submitter([&] { while (!stop.load()) tracker.beforeSubmit(); });
+    std::thread submitter([&] { while (!stop.load()) tracker.beforeSubmit(0u); });
     std::vector<std::thread> workers;
     for (uint32_t t = 0u; t < kThreads; t++) {
       workers.emplace_back([&, t] {
@@ -206,7 +329,7 @@ static void testConcurrentAdds() {
     stop = true;
     submitter.join();
 
-    tracker.beforeSubmit();
+    tracker.beforeSubmit(0u);
     CHECK(tracker.residentPsos() == kThreads * kPerThread);
     uint32_t inSet = 0u;
     for (obj_handle_t p : psos)
@@ -230,7 +353,7 @@ static void testNoSet() {
     tracker.pipelineCreated(pso);
     CHECK(refs(pso) == 1);
     CHECK(tracker.residentPsos() == 0u);
-    CHECK(tracker.beforeSubmit());           // no set, nothing to commit: the queue commit goes ahead
+    CHECK(tracker.beforeSubmit(0u));           // no set, nothing to commit: the queue commit goes ahead
   }
   g_setFails = false;
   CHECK(!g_errors.empty());                  // "newResidencySet failed" was logged
@@ -265,8 +388,8 @@ static void testLiveOwnerWaitedFor() {
     CHECK(done.load() && staged(pso) && staged(buf));
     tracker.allocDestroyed(buf, nullptr, 0u, 16u);
     tracker.serialRetired(1u);
-    CHECK(tracker.beforeSubmit());
-    tracker.releaseCommitted();
+    CHECK(tracker.beforeSubmit(0u));
+    tracker.releaseCommitted(0u);
   }
   NSObject_release(pso);
 }
@@ -282,7 +405,7 @@ static void testLiveOwnerWaitedFor() {
   alignas(MtlResidencyTracker) static unsigned char storage[sizeof(MtlResidencyTracker)];
   MtlResidencyTracker* tracker = new (storage) MtlResidencyTracker(0xde5u, 0x9u);
   tracker->allocCreated(buf2, 16u);
-  CHECK(tracker->beforeSubmit());
+  CHECK(tracker->beforeSubmit(0u));
 
   { std::lock_guard l(g_blockMutex); g_blockOn = dying; g_holding = g_unblock = false; }
   std::thread([tracker] { tracker->pipelineCreated(dying); }).detach();  // never returns
@@ -296,8 +419,8 @@ static void testLiveOwnerWaitedFor() {
     step = "pipelineCreated";  tracker->pipelineCreated(pso);
     step = "allocDestroyed";   tracker->allocDestroyed(buf2, nullptr, 0u, 16u);
     step = "serialRetired";    tracker->serialRetired(~0ull);
-    step = "beforeSubmit";     CHECK(!tracker->beforeSubmit());   // nothing committed: no queue commit may follow
-    step = "releaseCommitted"; tracker->releaseCommitted();
+    step = "beforeSubmit";     CHECK(!tracker->beforeSubmit(0u));   // nothing committed: no queue commit may follow
+    step = "releaseCommitted"; tracker->releaseCommitted(0u);
     step = "attachLayer";      CHECK(!tracker->attachLayer(0x1a7u));
     step = "detachLayer";      CHECK(tracker->detachLayer(0x1a7u) == 0u);
     step = "~MtlResidencyTracker"; tracker->~MtlResidencyTracker();
@@ -327,6 +450,10 @@ int main() {
   testAddCommitTeardown();
   testConcurrentAdds();
   testNoSet();
+  testSnapshotRetirement(true);
+  testSnapshotRetirement(false);
+  testBufferOwnership();
+  CHECK(g_host.empty());
   testLiveOwnerWaitedFor();
 
   for (const auto& r : g_refs)
