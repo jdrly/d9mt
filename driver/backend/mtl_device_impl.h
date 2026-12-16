@@ -37,7 +37,6 @@ namespace dxvk::backend {
 
   class MtlBufferImpl : public MtlBuffer {
   public:
-    WmtBuffer owned;
     MtlBufferCreateInfo info = { };
 
     ~MtlBufferImpl();

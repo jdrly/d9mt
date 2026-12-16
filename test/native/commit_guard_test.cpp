@@ -154,7 +154,8 @@ namespace dxvk::backend {
   struct FakeResidency {
     bool commits = true;
     // Before #63 its caller discards the result.
-    bool beforeSubmit() { g.residencyCommits++; return commits; }
+    uint64_t commitSerial = 0;
+    bool beforeSubmit(uint64_t serial) { commitSerial = serial; g.residencyCommits++; return commits; }
     void serialRetired(uint64_t) { g.serialRetired++; }
     void allocDestroyed(obj_handle_t, void*, uint64_t, uint64_t) { }
   };
@@ -297,6 +298,7 @@ int main() {
       std::snprintf(what, sizeof(what), "prefix%s", tag);
       Setup s(true, withInit);
       s.ctx.commitPrefix();
+      assert(s.dev.res.commitSerial == s.dev.subs.nextSerial());
       EXPECT(what, queueCommits, 1u); EXPECT(what, retireAfter, withInit ? 2u : 1u);
       EXPECT(what, newCmdbufs, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
     }

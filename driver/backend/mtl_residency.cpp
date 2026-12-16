@@ -1,5 +1,6 @@
 #include "mtl_residency.h"
 
+#include <algorithm>
 #include <windows.h>
 
 #include "../util/log/log.h"
@@ -72,8 +73,8 @@ namespace dxvk::backend {
       psos.swap(m_psos);
       m_psoCount = 0u;
     }
-    beforeSubmit();
-    releaseCommitted();
+    beforeSubmit(0u);
+    releaseCommitted(~0ull);
     for (obj_handle_t pso : psos)
       NSObject_release(pso);
 
@@ -135,25 +136,33 @@ namespace dxvk::backend {
     m_pendingBytes += bytes;
   }
 
-  bool MtlResidencyTracker::beforeSubmit() {
+  bool MtlResidencyTracker::beforeSubmit(uint64_t commitSerial) {
     if (!m_set)
       return true;
 
     DetachSafeLock lock(m_mutex, s_detaching);
     if (!lock)
       return false;
+    m_lastSubmitSerial = std::max(m_lastSubmitSerial, commitSerial);
     if (m_dirty)
-      commitLocked();
+      commitLocked(m_lastSubmitSerial);
     return true;
   }
 
-  void MtlResidencyTracker::releaseCommitted() {
+  void MtlResidencyTracker::releaseCommitted(uint64_t completedSerial) {
     std::vector<PendingRemoval> released;
 
     { DetachSafeLock lock(m_mutex, s_detaching);
-      if (!lock || m_committed.empty())
+      if (!lock || m_committed.empty() || m_committed.front().commitSerial > completedSerial)
         return;
-      released.swap(m_committed);
+      if (m_committed.back().commitSerial <= completedSerial) {
+        released.swap(m_committed);
+      } else {
+        auto end = std::upper_bound(m_committed.begin(), m_committed.end(), completedSerial,
+          [] (uint64_t serial, const PendingRemoval& p) { return serial < p.commitSerial; });
+        released.assign(m_committed.begin(), end);
+        m_committed.erase(m_committed.begin(), end);
+      }
     }
 
     // Order matters: set removal + commit (beforeSubmit) -> object release ->
@@ -161,6 +170,7 @@ namespace dxvk::backend {
     for (const PendingRemoval& p : released) {
       lifetime::checkRelease(p.alloc, "texture");
       NSObject_release(p.alloc);
+      m_pendingBytes -= p.bytes;
       if (p.hostMem)
         VirtualFree(p.hostMem, 0, MEM_RELEASE);
     }
@@ -170,17 +180,15 @@ namespace dxvk::backend {
     if (!m_set)
       return;
 
-    // Removed by an earlier call and committed since (normally by the
-    // submit that just ran): release them now, off the pre-commit path.
-    releaseCommitted();
+    releaseCommitted(completedSerial);
 
     { DetachSafeLock lock(m_mutex, s_detaching);
       if (!lock || !retireLocked(completedSerial) || m_batchCommits)
         return;
       // Legacy: commit the removals right away, as before batching.
-      commitLocked();
+      commitLocked(m_lastSubmitSerial);
     }
-    releaseCommitted();
+    releaseCommitted(completedSerial);
   }
 
   bool MtlResidencyTracker::retireLocked(uint64_t completedSerial) {
@@ -192,7 +200,6 @@ namespace dxvk::backend {
       const PendingRemoval& p = m_pending[i];
       if (p.serial <= completedSerial) {
         MTLResidencySet_removeAllocation(m_set.handle(), p.alloc);
-        m_pendingBytes -= p.bytes;
         m_residentBytes -= p.bytes;
         m_removed.push_back(p);
         due++;
@@ -212,10 +219,12 @@ namespace dxvk::backend {
     return due != 0u;
   }
 
-  void MtlResidencyTracker::commitLocked() {
+  void MtlResidencyTracker::commitLocked(uint64_t commitSerial) {
     MTLResidencySet_commit(m_set.handle());
     m_dirty = false;
     m_commits++;
+    for (auto& p : m_removed)
+      p.commitSerial = commitSerial;
     m_committed.insert(m_committed.end(), m_removed.begin(), m_removed.end());
     m_removed.clear();
   }
