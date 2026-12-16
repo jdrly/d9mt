@@ -32,7 +32,14 @@ OUT="${RESIDENCY_OUT:-$V2/build/native-tests}"
 mkdir -p "$OUT"
 INC=(-I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx"
      -include "$V2/test/native/stubs/virtual_free.h")
-TRACKER=("$V2/test/native/residency_pso_test.cpp" "$SRC/driver/backend/mtl_residency.cpp")
+sed -n '/^  enum class MtlMemCategory /,/^  };/p; /^  struct MtlBufferCreateInfo /,/^  };/p' \
+  "$SRC/driver/mtl/mtl_device.h" > "$OUT/buffer_info.inc"
+sed -n '/^  class MtlAllocationImpl /,/^  };/p; /^  class MtlBufferImpl /,/^  };/p' \
+  "$SRC/driver/backend/mtl_device_impl.h" > "$OUT/buffer_types.inc"
+sed -n '/^  inline .*MtlBufferImpl::/,/^  }$/p' "$SRC/driver/backend/mtl_device_impl.h" > "$OUT/buffer_impl.inc"
+sed -E -n '/^  MtlAllocationImpl::~MtlAllocationImpl/,/^  }$/p; /^  Rc<.*> MtlDeviceImpl::(create|rename)Buffer\(/,/^  }$/p' \
+  "$SRC/driver/backend/mtl_device_impl.cpp" >> "$OUT/buffer_impl.inc"
+TRACKER=(-I"$OUT" "$V2/test/native/residency_pso_test.cpp" "$SRC/driver/backend/mtl_residency.cpp")
 CACHE=("$V2/test/native/pso_residency_test.cpp" "$SRC/driver/backend/mtl_pso_cache.cpp"
        "$SRC/driver/backend/mtl_residency.cpp" "$SRC/driver/mtl/mtl_state_cache.cpp"
        "$SRC/driver/mtl/mtl_state_cache_core.cpp")
@@ -64,7 +71,7 @@ if ! grep -q 'void abandon()' "$SRC/driver/backend/mtl_submission.h"; then
   echo "$n: skipped ($SRC has no SubmissionTracker::abandon)"
 else
   for v in plain asan; do
-    f=(); nn=$n; [ $v = asan ] && { f=(-fsanitize=address,undefined -fno-sanitize-recover=all); nn=${n}_asan; }
+    f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
     if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx" \
          -include "$V2/test/native/stubs/win_submission.h" "$V2/test/native/submission_abandon_test.cpp" \
          "$SRC/driver/backend/mtl_submission.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
@@ -82,7 +89,7 @@ if ! python3 -I "$V2/test/native/device_teardown_extract.py" "$SRC/driver/backen
   echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
 else
   for v in plain asan; do
-    f=(); nn=$n; [ $v = asan ] && { f=(-fsanitize=address,undefined -fno-sanitize-recover=all); nn=${n}_asan; }
+    f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
     if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
       echo "$nn: FAIL (build, $OUT/$nn.build.log)"; fails=$((fails + 1)); continue
     fi
@@ -98,7 +105,7 @@ if ! python3 -I "$V2/test/native/commit_guard_extract.py" "$SRC/driver/backend/m
   echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
 else
   for v in plain asan; do
-    f=(); nn=$n; [ $v = asan ] && { f=(-fsanitize=address,undefined -fno-sanitize-recover=all); nn=${n}_asan; }
+    f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
     if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I "$OUT/$n.src" -I "$V2/test/native" "$V2/test/native/commit_guard_test.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
       echo "$nn: FAIL (build, $OUT/$nn.build.log)"; fails=$((fails + 1)); continue
     fi

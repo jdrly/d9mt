@@ -278,8 +278,8 @@ namespace dxvk::backend {
     uint64_t estimated = 0;
     void accountUnreportedBytes(uint64_t bytes) { estimated += bytes; }
     void serialRetired(uint64_t) { }
-    bool beforeSubmit() { return true; }
-    void releaseCommitted() { }
+    bool beforeSubmit(uint64_t) { return true; }
+    void releaseCommitted(uint64_t) { }
   };
 
 #include "shadow_pool.inc"
