@@ -4,6 +4,7 @@
 #include "mtl_profiler.h"
 
 #include "../mtl/mtl_context.h"
+#include "../mtl/mtl_metalfx.h"
 #include "../util/log/log.h"
 #include "../util/util_exit_trace.h"
 #include "../util/thread.h"
@@ -15,6 +16,7 @@
 #include <cstddef>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <mutex>
 #include "../util/util_fatal_log.h"
@@ -111,7 +113,7 @@ namespace dxvk::backend {
         { std::lock_guard<dxvk::mutex> lock(m_descMutex);
           m_desc.vsync = vsync;
         }
-        applyProps(vsync ? "vsync on" : "vsync off", m_device->appProfile().promotion);
+        applyProps(vsync ? "vsync on" : "vsync off", m_metalFX || m_device->appProfile().promotion);
       }
     }
 
@@ -119,15 +121,32 @@ namespace dxvk::backend {
       if (!m_layer || !clientWidth || !clientHeight)
         return;
 
-      /* Wine's client rect is already in backing pixels, so it IS the
-       * drawable size — scaling it again would double the drawable. */
       WMTLayerProps cur = { };
+      cur.query_backing = m_metalFX;
       MetalLayer_getProps(m_layer, &cur);
 
       double w = double(clientWidth);
       double h = double(clientHeight);
+      double scale = 0.0;
+      if (m_metalFX) {
+        const auto& backing = cur.backing;
+        const double factor = backing.backing_scale;
+        const double pw = std::round(backing.bounds_width * factor);
+        const double ph = std::round(backing.bounds_height * factor);
+        const auto limit = m_device->deviceInfo().maxTextureSize2D;
+        if (factor == 1.0 || (factor > 1.0 && pw == w && ph == h)) {
+          scale = factor;
+        } else if (factor > 1.0 && pw > 0 && ph > 0 && pw <= limit && ph <= limit
+                && pw <= 2 * w && ph <= 2 * h
+                && fx::eligible(clientWidth, clientHeight, uint32_t(pw), uint32_t(ph))) {
+          w = pw;
+          h = ph;
+          scale = factor;
+        }
+      }
 
-      if (cur.drawable_width == w && cur.drawable_height == h) {
+      if (cur.drawable_width == w && cur.drawable_height == h
+       && (!scale || cur.contents_scale == scale)) {
         m_geomReqW = m_geomReqH = 0.0;
         m_geomSeenW = w;
         m_geomSeenH = h;
@@ -138,7 +157,7 @@ namespace dxvk::backend {
       // queued (main thread busy) the layer still reports the old size, so
       // don't queue another full property set every frame.
       auto now = Clock::now();
-      if (m_geomReqW == w && m_geomReqH == h
+      if (m_geomReqW == w && m_geomReqH == h && m_geomReqScale == scale
        && msSince(m_geomReqAt, now) < kGeometryResendMs)
         return;
 
@@ -147,18 +166,21 @@ namespace dxvk::backend {
         && (cur.drawable_width != m_geomSeenW || cur.drawable_height != m_geomSeenH);
 
       logLayer(str::format("MtlPresenter: drawableSize ", cur.drawable_width, "x", cur.drawable_height,
-        " -> ", clientWidth, "x", clientHeight,
+        " -> ", w, "x", h,
         external ? " (layer was resized externally)" : "",
         m_geomReqW != 0.0 ? " (previous request not applied yet)" : ""));
 
       m_geomReqW  = w;
       m_geomReqH  = h;
+      m_geomReqScale = scale;
       m_geomReqAt = now;
       m_geomSeenW = m_geomSeenH = 0.0;
 
       WMTLayerProps props = cur;
-      if (m_device->appProfile().promotion)
+      if (m_metalFX || m_device->appProfile().promotion)
         props.display_sync_enabled = m_desc.vsync;
+      if (scale)
+        props.contents_scale = scale;
       props.drawable_width  = w;
       props.drawable_height = h;
       MetalLayer_setProps(m_layer, &props);
@@ -374,8 +396,10 @@ namespace dxvk::backend {
     LogLimiter                m_layerLog = { 20u, std::chrono::seconds(10) };
 
     // App thread only (syncLayerGeometry / applyProps).
+    const bool                m_metalFX = fx::enabled(std::getenv("D9MT_METALFX"));
     double                    m_geomReqW  = 0.0;
     double                    m_geomReqH  = 0.0;
+    double                    m_geomReqScale = 0.0;
     Clock::time_point         m_geomReqAt = { };
     double                    m_geomSeenW = 0.0;
     double                    m_geomSeenH = 0.0;
@@ -582,6 +606,7 @@ namespace dxvk::backend {
       if (props.drawable_width > 0.0 && props.drawable_height > 0.0) {
         m_geomReqW  = props.drawable_width;
         m_geomReqH  = props.drawable_height;
+        m_geomReqScale = 0.0;
         m_geomReqAt = Clock::now();
         m_geomSeenW = m_geomSeenH = 0.0;
       }
