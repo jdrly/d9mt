@@ -194,7 +194,11 @@ run_host_job() {
     return
   fi
 
-  if "$OUT/$n" > "$OUT/$n.log" 2>&1; then
+  local args=()
+  if [ "$n" = commit_guard_test ]; then
+    args+=(--metalfx)
+  fi
+  if "$OUT/$n" "${args[@]}" > "$OUT/$n.log" 2>&1; then
     printf '%s: ok\n' "$n" > "$OUT/$n.result"
     printf '0\n' > "$OUT/$n.rc"
   else
@@ -232,6 +236,8 @@ sed -n '/^    const bool *m_metalFX/,/^    double *m_geomSeenH/p
   /^    void syncLayerGeometry/,/^    }$/ { s/) override {/) {/; p; }' \
   driver/backend/mtl_presenter_impl.cpp > "$OUT/sync.inc" || exit 1
 host metalfx_geometry -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT" test/native/metalfx_geometry.cpp
+python3 -I test/native/commit_guard_extract.py driver/backend/mtl_context_record.cpp "$OUT/commit_guard_test.src" || exit 1
+host commit_guard_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/commit_guard_test.src" test/native/commit_guard_test.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp
 host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp
 host block_fill_test -I driver test/native/block_fill_test.cpp
@@ -302,7 +308,6 @@ skip state_cache_test "scripts/test-state-cache.sh (DXVK's native headers; plain
 skip pso_key_hash_test "scripts/test-pso-key-hash.sh (DXVK's native headers)"
 skip residency_pso_test "scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan)"
 skip pso_residency_test "scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan)"
-skip commit_guard_test "scripts/test-residency.sh (extracts the commit path from mtl_context_record.cpp; plain and ASan/UBSan)"
 skip submission_abandon_test "scripts/test-residency.sh (DXVK's native headers; plain and ASan/UBSan)"
 skip device_teardown_test "scripts/test-residency.sh (extracts the device destructor from mtl_device_impl.cpp; plain and ASan/UBSan)"
 skip shadow_pool_test "scripts/test-residency.sh (extracts createImageView and renameShadowTexture; plain, ASan/UBSan and TSan)"

@@ -3,6 +3,7 @@
 #include "d3d9_options.h"
 
 #include "../mtl/mtl_device.h"
+#include "../mtl/mtl_metalfx.h"
 
 #include "d3d9_caps.h"
 
@@ -121,6 +122,9 @@ namespace dxvk {
       Logger::info("D9MT: flush cap ImplicitStrongHint (app profile flushCap): weak flush hints don't submit");
     else if (this->flushCapStrong)
       Logger::info("D9MT: flush cap off (d3d9.reproducibleCommandStream caps every heuristic flush instead)");
+
+    if (device != nullptr && device->appProfile().sceneScale)
+      sceneScale = backend::fx::parseSceneScale(std::getenv("D9MT_SCENE_SCALE"));
 
     this->discardDepthAtPresent = device != nullptr && device->appProfile().discardDepthAtPresent;
     this->constUploadAlign16    = device != nullptr && device->appProfile().constUploadAlign16;

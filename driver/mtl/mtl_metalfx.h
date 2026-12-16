@@ -2,7 +2,10 @@
 
 #include "mtl_types.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <numeric>
 #include <cstdint>
 
 #include "../../bridge/winemetal.h"
@@ -34,9 +37,102 @@ namespace dxvk::backend::fx {
     src[1] = { int32_t(w), int32_t(h), 1 };
   }
 
+  inline float parseSceneScale(const char* value) {
+    if (!value)
+      return 0;
+    char* end;
+    const float scale = std::strtof(value, &end);
+    return !*end && scale >= 0.5f && scale <= 0.9f ? scale : 0;
+  }
+
+  inline MtlExtent2D computeSceneScaleDims(uint32_t w, uint32_t h, float scale) {
+    if (w < 1280 || h < 720 || !(scale >= 0.5f && scale <= 0.9f))
+      return {};
+    auto even = [scale](uint32_t n) {
+      return 2u * uint32_t(double(n) * scale / 2 + 0.5);
+    };
+    const uint32_t g = std::gcd(w, h), rw = w / g, rh = h / g;
+    if (rw <= 64 && rh <= 64) {
+      const auto minPairs = std::max((319 + rw) / rw, (179 + rh) / rh);
+      const auto factor = std::max(2 * minPairs, even(g));
+      return {rw * factor, rh * factor};
+    }
+    return {std::clamp(even(w), 640u, w - 2), std::clamp(even(h), 360u, h - 2)};
+  }
+
+  inline bool sceneEligible(uint32_t w, uint32_t h, uint32_t width, uint32_t height) {
+    return w < width && h < height && width <= 2ull * w && height <= 2ull * h;
+  }
+
+  enum class SceneScalePhase { Idle, Scene3D, PostComposite, NativeUI };
+
+  struct SceneScale {
+    MtlExtent2D native, scaled;
+    SceneScalePhase phase = SceneScalePhase::Idle;
+
+    void reset(MtlExtent2D size, uint32_t samples, float scale) {
+      native = size;
+      scaled = samples <= 1 ? computeSceneScaleDims(size.width, size.height, scale) : MtlExtent2D{};
+      phase = SceneScalePhase::Idle;
+    }
+
+    bool active() const { return scaled.width != 0; }
+    bool mirrorClear() const { return active() && phase == SceneScalePhase::Idle; }
+    bool inScene() const {
+      return phase == SceneScalePhase::Scene3D || phase == SceneScalePhase::PostComposite;
+    }
+
+    bool bindScaled() {
+      if (!active() || phase != SceneScalePhase::Idle)
+        return false;
+      phase = SceneScalePhase::Scene3D;
+      return true;
+    }
+
+    bool drawBackbuffer(bool depth, float bias) {
+      if (phase == SceneScalePhase::Scene3D) {
+        phase = SceneScalePhase::PostComposite;
+        return false;
+      }
+      return phase == SceneScalePhase::PostComposite && (!depth || bias <= -0.5f);
+    }
+
+    bool clearStencil() const { return phase == SceneScalePhase::PostComposite; }
+
+    bool finish(bool present = false) {
+      const bool upscale = inScene();
+      if (present)
+        phase = SceneScalePhase::Idle;
+      else if (upscale)
+        phase = SceneScalePhase::NativeUI;
+      return upscale;
+    }
+  };
+
+  inline uint32_t scaleEdge(uint64_t edge, uint32_t size, uint32_t scaled) {
+    return edge >= size ? scaled : uint32_t((edge * scaled + size / 2) / size);
+  }
+
+  inline MtlRect scaleRect(MtlRect rect, MtlExtent2D size, MtlExtent2D scaled) {
+    const auto x = scaleEdge(rect.x, size.width, scaled.width);
+    const auto y = scaleEdge(rect.y, size.height, scaled.height);
+    return {x, y,
+      scaleEdge(uint64_t(rect.x) + rect.width, size.width, scaled.width) - x,
+      scaleEdge(uint64_t(rect.y) + rect.height, size.height, scaled.height) - y};
+  }
+
+  inline void scaleViewport(MtlViewport& vp, MtlExtent2D size, MtlExtent2D scaled) {
+    const float sx = float(scaled.width) / size.width, sy = float(scaled.height) / size.height;
+    vp.originX *= sx;
+    vp.originY *= sy;
+    vp.width *= sx;
+    vp.height *= sy;
+    vp.scissor = scaleRect(vp.scissor, size, scaled);
+    vp.scissorEmpty = !vp.scissor.width || !vp.scissor.height;
+  }
+
   inline bool eligible(uint32_t w, uint32_t h, uint32_t width, uint32_t height) {
-    return w && h && w < width && h < height
-        && width <= 2ull * w && height <= 2ull * h
+    return sceneEligible(w, h, width, height)
         && uint64_t(w) * height == uint64_t(h) * width;
   }
 

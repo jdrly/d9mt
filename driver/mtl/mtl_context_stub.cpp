@@ -74,6 +74,7 @@ namespace dxvk {
                                        const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize, MtlDeviceSize, MtlFormat) { MTL_STUB("copyBufferToTexture"); }
   void MtlContext::resolveTexture(const Rc<MtlTexture>&, const Rc<MtlTexture>&, MtlResolveRegion, MtlFormat, MtlResolveMode, MtlResolveMode) { MTL_STUB("resolveTexture"); }
   bool MtlContext::blitTextureView(const Rc<MtlTextureView>&, const MtlOffset3D[2], const Rc<MtlTextureView>&, const MtlOffset3D[2], MtlSamplerFilter, bool) { MTL_STUB("blitTextureView"); return false; }
+  void MtlContext::upscaleTexture(const Rc<MtlTextureView>&, const Rc<MtlTextureView>&, float, const char*) { }
   WMTFXStatus MtlContext::presentUpscale(const MtlAcquiredDrawable&, const Rc<MtlTexture>&, MtlRect) { return WMTFXUnsupported; }
   void MtlContext::generateMipmaps(const Rc<MtlTextureView>&, MtlSamplerFilter) { MTL_STUB("generateMipmaps"); }
   void MtlContext::transformImage(const Rc<MtlTexture>&, MtlSubresourceRange, MtlBarrierScope) { MTL_STUB("transformImage"); }

@@ -3909,7 +3909,7 @@ new_fx_slot(id<MTLDevice> device, id<MTL4Compiler> compiler, struct WMTFXSlot *s
       info->color_format != WMTPixelFormatBGRA8Unorm || info->output_format != WMTPixelFormatBGRA8Unorm ||
       !info->input_width || !info->input_height ||
       info->input_width >= info->output_width || info->input_height >= info->output_height ||
-      (uint64_t)info->input_width * info->output_height != (uint64_t)info->input_height * info->output_width)
+      info->output_width > 2ull * info->input_width || info->output_height > 2ull * info->input_height)
     return WMTFXInvalid;
 
   Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");

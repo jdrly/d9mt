@@ -1131,16 +1131,50 @@ namespace dxvk::backend {
   WMTFXStatus MtlContextImpl::presentUpscale(const MtlAcquiredDrawable& drawable,
                                               const Rc<MtlTexture>& src, MtlRect fit) {
     static const bool enabled = fx::enabled(std::getenv("D9MT_METALFX"));
-    const auto& dst = drawable.texture;
     if (!enabled || m_fx.unsupported)
       return WMTFXUnsupported;
-    if (!src || !dst || !drawable.view || m_fxPrefix)
+    if (!src || !drawable.texture || !drawable.view ||
+        !fx::eligible(src->extent.width, src->extent.height, fit.width, fit.height))
+      return WMTFXInvalid;
+    return encodeUpscale(src, drawable.view, fit, drawable.framebufferOnly);
+  }
+
+  void MtlContextImpl::upscaleTexture(const Rc<MtlTextureView>& src, const Rc<MtlTextureView>& dst,
+                                     float scale, const char* trigger) {
+    const auto se = src->image->extent, de = dst->image->extent;
+    const MtlRect fit = {0, 0, de.width, de.height};
+    const bool success = encodeUpscale(src->image, dst, fit, false) == WMTFXSuccess;
+    if (!success) {
+      MtlOffset3D dstBox[2], srcBox[2];
+      fx::blitBoxes(fit, se.width, se.height, dstBox, srcBox);
+      blitTextureView(dst, dstBox, src, srcBox, MtlSamplerFilter::Linear, false);
+    }
+    commitSceneScale();
+
+    static const bool trace = fx::enabled(std::getenv("D9MT_METALFX_TRACE"));
+    if (trace) {
+      static thread_local std::string last;
+      auto line = str::format("D9MT-FX-SCENE: scale=", scale, " scaled=", se.width, "x", se.height,
+        " native=", de.width, "x", de.height, " trigger=", trigger, " route=", success ? "fx" : "linear");
+      if (last != line) {
+        Logger::info(line);
+        last = std::move(line);
+      }
+    }
+  }
+
+  WMTFXStatus MtlContextImpl::encodeUpscale(const Rc<MtlTexture>& src, const Rc<MtlTextureView>& dstView,
+                                           MtlRect fit, bool framebufferOnly) {
+    const auto& dst = dstView->image;
+    if (m_fx.unsupported)
+      return WMTFXUnsupported;
+    if (!src || !dst || m_fxPrefix)
       return WMTFXInvalid;
     const MtlSize se = src->extent, de = dst->extent;
     if (src->format != MtlFormat::BGRA8Unorm || dst->format != src->format ||
         src->info().type != MtlImageType::e2D || src->info().sampleCount != 1 ||
         src->info().numLayers != 1 || dst->info().sampleCount != 1 ||
-        !fx::eligible(se.width, se.height, fit.width, fit.height))
+        !fx::sceneEligible(se.width, se.height, fit.width, fit.height))
       return WMTFXInvalid;
 
     const fx::Key key = { se.width, se.height, fit.width, fit.height };
@@ -1194,12 +1228,12 @@ namespace dxvk::backend {
     lifetime::noteUse(output->texture.tex, m_currentSerial, lifetime::Use::CopyDst);
 
     const bool bars = fit.width != de.width || fit.height != de.height;
-    if (!bars && fx::copyAllowed(drawable.framebufferOnly, output->format, dst->format)) {
+    if (!bars && fx::copyAllowed(framebufferOnly, output->format, dst->format)) {
       copyTexture(dst, {}, {}, output, {}, {}, de);
     } else {
       MtlOffset3D dstBox[2], srcBox[2];
       fx::blitBoxes(fit, fit.width, fit.height, dstBox, srcBox);
-      if (!blitTextureView(drawable.view, dstBox, slot->output, srcBox, MtlSamplerFilter::Nearest, bars)) {
+      if (!blitTextureView(dstView, dstBox, slot->output, srcBox, MtlSamplerFilter::Nearest, bars)) {
         logFx(WMTFXInvalid);
         return WMTFXInvalid;
       }

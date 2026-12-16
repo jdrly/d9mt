@@ -358,6 +358,7 @@ namespace dxvk::backend {
 #if HAS_ABANDON_RECORDING
     void abandonRecording();
 #endif
+    void commitSceneScale();
     void commitPrefix();
     void submit(bool waitCompleted);
   };
@@ -546,8 +547,21 @@ static void testMetalFX() {
       ctx.m_fxPrefix = 2;
       ctx.m_cmdbuf = WmtCommandBuffer::adopt(3);
       fx::record(ctx.m_keepAlive, input, drawable, slot, ctx.m_currentSerial);
-      ctx.submit(false);
-      assert((committed == std::vector<obj_handle_t>{1, 2, 3}));
+      if (i == 0) {
+        const auto continuation = g_nextCmdbuf;
+        ctx.commitSceneScale();
+        assert((committed == std::vector<obj_handle_t>{1, 2, 3}));
+        assert(!ctx.m_fxPrefix && ctx.m_cmdbuf.handle() == continuation);
+        assert(device.subs.nextSerial() == 1 && device.subs.held.empty());
+        assert(device.subs.retirements.size() == 2 && ctx.m_keepAlive.size() == 3);
+        ctx.commitSceneScale();
+        assert(ctx.m_cmdbuf.handle() == continuation);
+        ctx.submit(false);
+        assert((committed == std::vector<obj_handle_t>{continuation}));
+      } else {
+        ctx.submit(false);
+        assert((committed == std::vector<obj_handle_t>{1, 2, 3}));
+      }
       assert(!ctx.m_fxPrefix && input->serial == i + 1 && drawable->serial == i + 1);
     }
     assert(scalers[0].lock() == scalers[1].lock());

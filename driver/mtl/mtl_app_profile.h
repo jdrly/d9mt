@@ -49,6 +49,7 @@ namespace dxvk {
     // SetDepthStencilSurface, a DONOTWAIT poll, ...) no longer submit a command buffer mid-frame
     // (GetMaxFlushType, #143). swtor: on. D9MT_FLUSH_CAP.
     bool flushCap = false;
+    bool sceneScale = false;
     // The implicit depth-stencil is discarded at EndScene and Present, as D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL
     // makes it at Present, while the game clears all of it first in every frame (DsDiscardGuard,
     // d3d9_ds_discard.h; C7). swtor: on. D9MT_DISCARD_DEPTH_AT_PRESENT.
@@ -92,6 +93,7 @@ namespace dxvk {
     p.keepPassOverClearVisit = id == AppProfileId::Swtor;
     p.psPrefetch          = id != AppProfileId::Swtor;
     p.psIrPrefetch        = true;
+    p.sceneScale          = id == AppProfileId::Swtor;
     p.flushCap            = id == AppProfileId::Swtor;
     p.discardDepthAtPresent = id == AppProfileId::Swtor;
     p.dropUnusedDepthAttachment = id == AppProfileId::Swtor;

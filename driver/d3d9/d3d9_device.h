@@ -873,6 +873,11 @@ namespace dxvk {
 
     std::pair<float, float> ComputeWNearFar() const;
 
+    void ReleaseSceneScale();
+    void ResetSceneScale();
+    void FinishSceneScale(const char* trigger, bool present = false);
+    D3D9Surface* SceneSurface(D3D9Surface* surface) const;
+
     void BindFramebuffer();
 
     void BindViewportAndScissor();
@@ -1609,6 +1614,9 @@ namespace dxvk {
     D3D9Cursor                      m_cursor;
 
     Com<D3D9Surface, false>         m_autoDepthStencil;
+    backend::fx::SceneScale         m_scene;
+    D3D9Surface*                    m_nativeBB = nullptr;
+    Com<D3D9Surface, false>         m_sceneBB, m_sceneDS;
 
     Com<D3D9SwapChainEx, false>     m_implicitSwapchain;
 

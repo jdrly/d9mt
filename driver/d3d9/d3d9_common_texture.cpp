@@ -348,8 +348,8 @@ namespace dxvk {
     imageInfo.format          = m_mapping.ConversionFormatInfo.FormatColor != MtlFormat::Invalid
                               ? m_mapping.ConversionFormatInfo.FormatColor
                               : m_mapping.FormatColor;
-    imageInfo.extent.width    = m_desc.Width;
-    imageInfo.extent.height   = m_desc.Height;
+    imageInfo.extent.width    = m_desc.isSceneScaled() ? m_desc.sceneExtent.width : m_desc.Width;
+    imageInfo.extent.height   = m_desc.isSceneScaled() ? m_desc.sceneExtent.height : m_desc.Height;
     imageInfo.extent.depth    = m_desc.Depth;
     imageInfo.arrayLayers     = m_desc.ArraySize;
     imageInfo.mipLevels       = m_desc.MipLevels;

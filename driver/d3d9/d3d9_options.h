@@ -130,6 +130,7 @@ namespace dxvk {
     /// reproducibleCommandStream takes precedence). Kept next to reproducibleCommandStream, in
     /// its padding.
     bool flushCapStrong;
+    float sceneScale = 0;
 
     /// The app profile's discardDepthAtPresent (swtor: on; D9MT_DISCARD_DEPTH_AT_PRESENT=0|1): the
     /// implicit depth-stencil is discarded at EndScene and Present behind DsDiscardGuard (d3d9_ds_discard.h).

@@ -38,6 +38,9 @@ namespace dxvk {
     bool                IsResolveTarget = false;
 
     MtlTextureUsage     ImageUsage = 0;
+    MtlExtent2D         sceneExtent = {};
+
+    bool isSceneScaled() const { return sceneExtent.width != 0; }
   };
 
   struct D3D9ColorView {

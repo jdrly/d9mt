@@ -388,6 +388,9 @@ namespace dxvk {
       return s_bgFps ? (n ? std::min(n, s_bgFps) : s_bgFps) : 0u;
     } ();
 
+    if (unlikely(m_parent->m_scene.active()) && this == m_parent->m_implicitSwapchain.ptr())
+      m_parent->FinishSceneScale("present", true);
+
     m_parent->DebugOnPresent();
     m_parent->ProfApi(rstore::Api::Present);
 

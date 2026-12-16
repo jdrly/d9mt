@@ -217,6 +217,10 @@ Apple GPUs' transparent compression of textures, render targets included, which 
 bandwidth. A texture with `PixelFormatView` usage doesn't get it, so d9mt chooses it per texture
 with that flag (`D9MT_TEX_PFV`, `driver/mtl/mtl_pfv.h`; [configuration](docs/configuration.md#developer-and-diagnostic-switches)).
 
+**Scene scaling**
+The opt-in `swtor` path that backs full-size scene targets with smaller Metal textures and
+upscales the composite before native UI draws ([configuration](docs/configuration.md#environment-variables)).
+
 **Resolve image**
 The single-sampled texture of a multisampled one (`D3D9CommonTexture::GetResolveImage`) that d9mt
 resolves into when a resolve can't write the game's texture directly: a `StretchRect` sub-rect, a

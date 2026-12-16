@@ -414,6 +414,13 @@ namespace dxvk::backend {
       (void) new decltype(m_keepAlive)(std::move(m_keepAlive));
   }
 
+  void MtlContextImpl::commitSceneScale() {
+    if (m_fxPrefix) {
+      flushFramePasses();
+      commitPrefix();
+    }
+  }
+
   void MtlContextImpl::commitPrefix() {
     prof::Scope profScope(prof::Submit);
     if (unlikely(!commitRecorded())) {
