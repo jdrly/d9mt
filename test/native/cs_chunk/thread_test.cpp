@@ -48,7 +48,7 @@ int main() {
       assert(executed == 3);
     }
 
-    { // Unwaited chunks skip consumer notify_all when queueWake is enabled.
+    {
       const unsigned syncBefore = syncNotifications.load(std::memory_order_relaxed);
       std::promise<void> batchDone;
       constexpr unsigned batchCount = 32;

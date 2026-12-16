@@ -541,6 +541,9 @@ namespace dxvk::backend {
     WMTFXStatus encodeUpscale(fx::Pool<Rc<FxSlot>>& pool, const Rc<MtlTexture>& src,
                               const Rc<MtlTextureView>& dstView, MtlRect fit,
                               bool framebufferOnly, bool direct);
+    bool blitTextureViewImpl(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
+                             const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
+                             MtlSamplerFilter filter, bool clearBars, bool overwriteDst);
     void upscaleTexture(const Rc<MtlTextureView>& src, const Rc<MtlTextureView>& dst, float scale, const char* trigger) override;
     WMTFXStatus presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src, MtlRect fit) override;
     fx::Pool<Rc<FxSlot>> m_fx;

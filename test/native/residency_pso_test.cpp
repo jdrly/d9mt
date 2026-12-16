@@ -252,7 +252,7 @@ static void testSnapshotRetirement(bool batch) {
 }
 
 static void testExactFencingAndReclaim() {
-  { // No +1 serial over-fencing: removal committed before serial 2 fences on serial 1.
+  {
     MtlResidencyTracker tracker(1u, 2u, true);
     const obj_handle_t a = 0xe100u;
     created(a);
@@ -268,7 +268,7 @@ static void testExactFencingAndReclaim() {
     CHECK(refs(a) == 0 && !g_host.count(ptr) && tracker.pendingBytes() == 0u);
   }
 
-  { // Pre-commit prefix safety (ADR-0001): a prefix already submitted under serial 2 saw b.
+  {
     MtlResidencyTracker tracker(1u, 2u, true);
     const obj_handle_t b = 0xe101u;
     created(b);
@@ -286,8 +286,7 @@ static void testExactFencingAndReclaim() {
     CHECK(refs(b) == 0 && !g_host.count(ptr) && tracker.pendingBytes() == 0u);
   }
 
-  { // admitShadowFrame()-style drain with beforeSubmit(0u): reclaims immediately when
-    // completed >= lastSubmitSerial, and retains while a newer serial is still in flight.
+  {
     MtlResidencyTracker tracker(1u, 2u, true);
     const obj_handle_t c = 0xe102u, d = 0xe103u;
     created(c); created(d);
@@ -310,7 +309,7 @@ static void testExactFencingAndReclaim() {
     CHECK(refs(d) == 0 && tracker.pendingBytes() == 0u);
   }
 
-  { // Partial retirement across many serials exercises m_committedHead compaction.
+  {
     MtlResidencyTracker tracker(1u, 2u, true);
     constexpr uint32_t kCount = 8u;
     for (uint32_t i = 0u; i < kCount; i++) {

@@ -1151,7 +1151,7 @@ namespace dxvk::backend {
     if (!success) {
       MtlOffset3D dstBox[2], srcBox[2];
       fx::blitBoxes(fit, se.width, se.height, dstBox, srcBox);
-      blitTextureView(dst, dstBox, src, srcBox, MtlSamplerFilter::Linear, false);
+      blitTextureViewImpl(dst, dstBox, src, srcBox, MtlSamplerFilter::Linear, false, true);
     }
     commitSceneScale();
 
@@ -1994,6 +1994,12 @@ namespace dxvk::backend {
   bool MtlContextImpl::blitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
                                        const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
                                        MtlSamplerFilter filter, bool clearBars) {
+    return blitTextureViewImpl(dstView, dstOffsets, srcView, srcOffsets, filter, clearBars, false);
+  }
+
+  bool MtlContextImpl::blitTextureViewImpl(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
+                                           const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
+                                           MtlSamplerFilter filter, bool clearBars, bool overwriteDst) {
     if (dstView == nullptr || srcView == nullptr
      || dstView->image == nullptr || srcView->image == nullptr)
       return false;
@@ -2045,7 +2051,7 @@ namespace dxvk::backend {
     if (!pso)
       return false;
 
-    const bool fullDst = !clearBars && dx0 == 0 && dy0 == 0
+    const bool fullDst = overwriteDst && !clearBars && dx0 == 0 && dy0 == 0
       && dx1 == int32_t(dstExtent.width) && dy1 == int32_t(dstExtent.height);
     prepareDirectEncode(uint32_t(prof::CntPassCloseBlit));
     if (m_attOpt) {

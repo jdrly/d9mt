@@ -616,9 +616,15 @@ distortion draws still use the scene pair. A subsequent backbuffer draw with
 depth disabled or stage-zero LOD bias at or below −0.5, or a backbuffer stencil
 clear, switches to the native pair. Present finishes a scene with hidden UI.
 
-The CS thread uses the same perceptual scaler pool as Present. Each axis may
-grow by up to 2×, allowing even-pixel rounding on irregular displays. On success
-the prefix, scaler and copy commit before UI encoding resumes under the same
-serial. A failed or unsupported scaler falls back to a linear blit. Reset
-rechecks eligibility and recreates the pair. The experiment assumes SWTOR's
-pass order and GPU-rendered targets. CPU uploads to scaled targets are unsupported.
+The CS thread keeps a separate perceptual scaler pool (`m_fxScene`) from Present
+(`m_fx`) so `D9MT_SCENE_SCALE` and `D9MT_METALFX=1` can run together without
+evicting each other's scalers. Eligible BGRA8 backbuffers add `ShaderWrite` usage
+so the scaler writes directly into the native backbuffer with no intermediate
+heap texture or copy, and the attachment state records a full-surface overwrite
+without triggering a restore. When depth-stencil discard is active, the scene
+depth-stencil is discarded before the upscale ends its pass. Each axis may grow
+by up to 2×, allowing even-pixel rounding on irregular displays. On success the
+prefix and scaler commit before UI encoding resumes under the same serial. A
+failed or unsupported scaler falls back to a linear blit. Reset rechecks
+eligibility and recreates the pair. The experiment assumes SWTOR's pass order
+and GPU-rendered targets. CPU uploads to scaled targets are unsupported.

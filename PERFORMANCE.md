@@ -364,8 +364,8 @@ argument.
 
 ## 4. Diagnostics
 
-`D9MT_PROFILE` (any value) turns on the `STATS`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER` and
-`PROF` lines. Unset, they cost one predictable branch per scope; the lock-wait counts add a few
+`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER` and
+`PROF` lines. Off (`unset`, empty, or `0`), they cost one predictable branch per scope; the lock-wait counts add a few
 predictable branches on the paths that wait (WaitForResource, the CS sync), none per draw. Set `DXVK_LOG_PATH=<dir>` to get
 them in `<game>_d3d9.log`.
 
