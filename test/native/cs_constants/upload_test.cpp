@@ -176,8 +176,9 @@ int main() {
       d->write(2, special);
       d->draw(sparse);
       d->draw(dense);
+      int fallbackIdx = 1;
       for (auto layout : {&ints, &bools, &dynamic, &high}) {
-        d->write(0, Vector4(1.f));
+        d->write(0, Vector4(float(fallbackIdx++)));
         d->draw(*layout);
         d->draw(sparse);
       }
@@ -197,7 +198,7 @@ int main() {
       d->draw(dense);
     }
     assert(sync.payloads.empty());
-    assert((cs.payloads == std::vector<size_t>{4096, 17, 0, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 64*17}));
+    assert((cs.payloads == std::vector<size_t>{4096, 17, 0, 17, 17, 17, 17, 4096, 4096, 4096, 64*17}));
     assert(cs.chunks.size() > 1 && cs.buffer.GetWrapCount() > 0);
     std::thread replay([&] {
       for (auto& chunk : cs.chunks)

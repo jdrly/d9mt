@@ -532,20 +532,25 @@ namespace dxvk::backend {
 
     void drawOverlay(const MtlAcquiredDrawable&, overlay::Display&, uint64_t) override;
     void commitSceneScale();
-    WMTFXStatus encodeUpscale(const Rc<MtlTexture>& src, const Rc<MtlTextureView>& dstView,
-                              MtlRect fit, bool framebufferOnly);
-    void upscaleTexture(const Rc<MtlTextureView>& src, const Rc<MtlTextureView>& dst, float scale, const char* trigger) override;
-    WMTFXStatus presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src, MtlRect fit) override;
     struct FxSlot : MtlResource {
       uint64_t serial = 0;
       WmtAllocator allocator;
       WmtRef<struct FxScalerTag> scaler;
       Rc<MtlTextureView> output;
     };
+    WMTFXStatus encodeUpscale(fx::Pool<Rc<FxSlot>>& pool, const Rc<MtlTexture>& src,
+                              const Rc<MtlTextureView>& dstView, MtlRect fit,
+                              bool framebufferOnly, bool direct);
+    bool blitTextureViewImpl(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
+                             const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
+                             MtlSamplerFilter filter, bool clearBars, bool overwriteDst);
+    void upscaleTexture(const Rc<MtlTextureView>& src, const Rc<MtlTextureView>& dst, float scale, const char* trigger) override;
+    WMTFXStatus presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src, MtlRect fit) override;
     fx::Pool<Rc<FxSlot>> m_fx;
+    fx::Pool<Rc<FxSlot>> m_fxScene;
     obj_handle_t m_fxPrefix = 0;
     uint32_t m_fxLogged = 0;
-    Rc<FxSlot> createFxSlot(const Rc<FxSlot>& first);
+    Rc<FxSlot> createFxSlot(fx::Pool<Rc<FxSlot>>& pool, const Rc<FxSlot>& first, obj_handle_t directOutput);
     void logFx(WMTFXStatus status);
     void clearDepthStencilRect(const Rc<MtlTextureView>& view, MtlOrigin offset,
                                MtlSize extent, MtlAspectMask aspects, MtlClearValue value);
@@ -627,6 +632,7 @@ namespace dxvk::backend {
     void         attRead(const MtlTexture* img, rstore::Reason why,
                          MtlAspectMask aspects = MtlAspectColor | MtlAspectDepth | MtlAspectStencil);
     void         attWrite(const MtlTexture* img, rstore::Reason why);
+    void         attOverwrite(const MtlTexture* img);
     bool         chunkHasNoWork() const;
 
     // D9MT_PROFILE: render-thread totals, published at endFrame (mtl_render_stats.h).

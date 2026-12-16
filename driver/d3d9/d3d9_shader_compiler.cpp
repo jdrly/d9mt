@@ -6,6 +6,7 @@
 #include "d3d9_util.h"
 
 #include "../util/util_math.h"
+#include "../util/util_profile.h"
 #include "../util/util_small_vector.h"
 #include "../util/log/log.h"
 
@@ -1651,7 +1652,7 @@ namespace dxvk {
       params.pe_reflection_buffer   = uint64_t(uintptr_t(reflection.data()));
       params.pe_reflection_capacity = reflection.size();
 
-      static const bool s_timeAir = std::getenv("D9MT_PROFILE") != nullptr;
+      static const bool s_timeAir = dxvk::profileEnabled();
       const auto airT0 = std::chrono::steady_clock::now();
       uint32_t status = D9MTAirCompile(&params);
       if (s_timeAir) {

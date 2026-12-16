@@ -12,6 +12,7 @@ void dxvk::env::setThreadName(const std::string&) { }
 void dxvk::Logger::err(const std::string&) { std::abort(); }
 
 unsigned notifications = 0;
+std::atomic<unsigned> syncNotifications = { 0 };
 std::atomic<bool> joining = false;
 
 int main() {
@@ -45,6 +46,21 @@ int main() {
       resume.set_value();
       cs.synchronize(seq);
       assert(executed == 3);
+    }
+
+    {
+      const unsigned syncBefore = syncNotifications.load(std::memory_order_relaxed);
+      std::promise<void> batchDone;
+      constexpr unsigned batchCount = 32;
+      for (unsigned i = 0; i < batchCount; i++)
+        cs.dispatchChunk(chunk([](MtlContext*) { }));
+      cs.dispatchChunk(chunk([&](MtlContext*) { batchDone.set_value(); }));
+      batchDone.get_future().wait();
+      const auto syncDelta = syncNotifications.load(std::memory_order_relaxed) - syncBefore;
+      if (wake)
+        assert(syncDelta == 0);
+      else
+        assert(syncDelta >= batchCount);
     }
 
     constexpr unsigned rounds = 2000;

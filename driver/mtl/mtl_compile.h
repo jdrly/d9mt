@@ -11,6 +11,7 @@
 
 #include "../util/thread.h"
 #include "../util/util_env.h"
+#include "../util/util_profile.h"
 #include "../util/log/log.h"
 #include "../util/util_exit_trace.h"
 #include "../util/util_string.h"
@@ -242,7 +243,7 @@ namespace dxvk {
    */
   namespace compile_stats {
 
-    inline const bool g_enabled = std::getenv("D9MT_PROFILE") != nullptr;
+    inline const bool g_enabled = dxvk::profileEnabled();
 
     struct Counter {
       std::atomic<uint64_t> n  = { 0u };

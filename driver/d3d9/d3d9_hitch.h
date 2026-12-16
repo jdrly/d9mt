@@ -34,7 +34,7 @@
 
 namespace dxvk::hitch {
 
-  inline const bool g_enabled = std::getenv("D9MT_PROFILE") != nullptr;
+  inline const bool g_enabled = dxvk::profileEnabled();
 
   // Categories nest (bufLock contains its csSync/gpuWait, present contains
   // latencyWait): read a nested one as a breakdown, not as additive.

@@ -251,6 +251,87 @@ static void testSnapshotRetirement(bool batch) {
   CHECK(refs(0xe001u) == 0 && tracker.pendingBytes() == 0u && g_host.empty());
 }
 
+static void testExactFencingAndReclaim() {
+  {
+    MtlResidencyTracker tracker(1u, 2u, true);
+    const obj_handle_t a = 0xe100u;
+    created(a);
+    tracker.allocCreated(a, 64u);
+    auto* ptr = new char[64];
+    g_host.emplace(ptr, a);
+    tracker.beforeSubmit(1u);
+    tracker.allocDestroyed(a, ptr, 1u, 64u);
+    tracker.serialRetired(1u);
+    tracker.beforeSubmit(2u);
+    CHECK(!committed(a));
+    tracker.releaseCommitted(1u);
+    CHECK(refs(a) == 0 && !g_host.count(ptr) && tracker.pendingBytes() == 0u);
+  }
+
+  {
+    MtlResidencyTracker tracker(1u, 2u, true);
+    const obj_handle_t b = 0xe101u;
+    created(b);
+    tracker.allocCreated(b, 64u);
+    auto* ptr = new char[64];
+    g_host.emplace(ptr, b);
+    tracker.beforeSubmit(1u);
+    tracker.beforeSubmit(2u);
+    tracker.allocDestroyed(b, ptr, 1u, 64u);
+    tracker.serialRetired(1u);
+    tracker.beforeSubmit(2u);
+    tracker.releaseCommitted(1u);
+    CHECK(!committed(b) && refs(b) == 1 && g_host.count(ptr) == 1u && tracker.pendingBytes() == 64u);
+    tracker.releaseCommitted(2u);
+    CHECK(refs(b) == 0 && !g_host.count(ptr) && tracker.pendingBytes() == 0u);
+  }
+
+  {
+    MtlResidencyTracker tracker(1u, 2u, true);
+    const obj_handle_t c = 0xe102u, d = 0xe103u;
+    created(c); created(d);
+    tracker.allocCreated(c, 64u);
+    tracker.allocCreated(d, 64u);
+    tracker.beforeSubmit(2u);
+    tracker.allocDestroyed(c, nullptr, 2u, 64u);
+    tracker.serialRetired(2u);
+    CHECK(tracker.beforeSubmit(0u));
+    tracker.releaseCommitted(2u);
+    CHECK(refs(c) == 0 && tracker.pendingBytes() == 0u);
+
+    tracker.beforeSubmit(3u);
+    tracker.allocDestroyed(d, nullptr, 2u, 64u);
+    tracker.serialRetired(2u);
+    CHECK(tracker.beforeSubmit(0u));
+    tracker.releaseCommitted(2u);
+    CHECK(refs(d) == 1 && tracker.pendingBytes() == 64u);
+    tracker.releaseCommitted(3u);
+    CHECK(refs(d) == 0 && tracker.pendingBytes() == 0u);
+  }
+
+  {
+    MtlResidencyTracker tracker(1u, 2u, true);
+    constexpr uint32_t kCount = 8u;
+    for (uint32_t i = 0u; i < kCount; i++) {
+      const obj_handle_t h = 0xe200u + i;
+      created(h);
+      tracker.allocCreated(h, 32u);
+      tracker.beforeSubmit(i + 1u);
+      tracker.allocDestroyed(h, nullptr, 0u, 32u);
+      tracker.serialRetired(0u);
+      tracker.beforeSubmit(i + 2u);
+    }
+    CHECK(tracker.pendingBytes() == kCount * 32u);
+    for (uint32_t i = 0u; i < kCount; i++) {
+      tracker.releaseCommitted(i + 1u);
+      CHECK(refs(0xe200u + i) == 0);
+      if (i + 1u < kCount)
+        CHECK(refs(0xe200u + i + 1u) == 1);
+      CHECK(tracker.pendingBytes() == (kCount - 1u - i) * 32u);
+    }
+  }
+}
+
 static void testAddCommitTeardown() {
   const obj_handle_t psoA = 0xa001u, psoB = 0xa002u, buf = 0xb001u;
   created(psoA); created(psoB); created(buf);
@@ -452,6 +533,7 @@ int main() {
   testNoSet();
   testSnapshotRetirement(true);
   testSnapshotRetirement(false);
+  testExactFencingAndReclaim();
   testBufferOwnership();
   CHECK(g_host.empty());
   testLiveOwnerWaitedFor();

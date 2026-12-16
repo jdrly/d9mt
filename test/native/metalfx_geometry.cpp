@@ -115,6 +115,15 @@ static void testPool() {
   assert(pool.acquire(key, 0, create) == &slots[2]);
   assert(!pool.acquire(key, 0, create));
   assert(pool.acquire(key, 1, create) == &slots[0] && attempts == 3);
+
+  fx::Pool<Slot*> scenePool;
+  Slot sceneSlots[] = {{1}, {2}, {3}};
+  int sceneAttempts = 0;
+  auto createScene = [&](Slot*) { return &sceneSlots[sceneAttempts++]; };
+  fx::Key sceneKey = {2560, 1440, 3840, 2160};
+  assert(scenePool.acquire(sceneKey, 0, createScene) == &sceneSlots[0]);
+  assert(pool.acquire(key, 2, create) == &slots[0] && attempts == 3);
+  assert(scenePool.acquire(sceneKey, 1, createScene) == &sceneSlots[0] && sceneAttempts == 1);
 }
 
 static void testHost() {

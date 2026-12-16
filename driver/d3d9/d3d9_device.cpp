@@ -6435,8 +6435,10 @@ namespace dxvk {
       }
     }
 
-    if constexpr (ShaderType == D3D9ShaderType::VertexShader)
-      InvalidateCsVsConstants();
+    if constexpr (ShaderType == D3D9ShaderType::VertexShader) {
+      if (unlikely(m_csVsConstants != nullptr && m_csVsConstants->Overflowed()))
+        InvalidateCsVsConstants();
+    }
 
     constants.dirty = false;
   }
@@ -7012,6 +7014,7 @@ namespace dxvk {
       auto desc = *surface->GetCommonTexture()->Desc();
       desc.IsBackBuffer = false;
       desc.IsLockable = false;
+      desc.ImageUsage &= ~MtlTextureUsageShaderWrite;
       desc.sceneExtent = m_scene.scaled;
       shadow = new D3D9Surface(this, &desc, IsExtended(), nullptr, nullptr);
       m_losableResourceCounter++;
@@ -7044,9 +7047,14 @@ namespace dxvk {
     if (!m_scene.finish(present))
       return;
 
+    const bool discardSceneDs = m_sceneDS != nullptr
+      && (m_sceneDS->GetCommonTexture()->Desc()->Discard || m_dsGuard.discarding());
     EmitCs([src = m_sceneBB->GetCommonTexture()->GetSampleView(false),
             dst = m_nativeBB->GetRenderTargetView(false),
+            sceneDs = discardSceneDs ? m_sceneDS->GetCommonTexture()->GetImage() : Rc<MtlTexture>(),
             scale = m_d3d9Options.sceneScale, trigger] (MtlContext* ctx) {
+      if (sceneDs != nullptr)
+        ctx->discardImage(sceneDs);
       ctx->upscaleTexture(src, dst, scale, trigger);
     });
     m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);

@@ -1108,7 +1108,7 @@ namespace dxvk::backend {
     auto& tracker = m_device->residency();
     const uint64_t cap = m_device->memoryProfile().shadowCapBytes;
     for (auto& slot : m_fx.slots) {
-      if (!slot)
+      if (!slot || slot->output == nullptr)
         continue;
       auto* output = static_cast<MtlTextureImpl*>(slot->output->image.ptr());
       if (!output->fxBytes) {
@@ -1174,7 +1174,7 @@ namespace dxvk::backend {
     }
     if (trimmed) {
       tracker.serialRetired(completed);
-      if (tracker.beforeSubmit(m_device->submissions().nextSerial()))
+      if (tracker.beforeSubmit(0u))
         tracker.releaseCommitted(completed);
     }
     if (shadowFrameFits())
@@ -2713,8 +2713,17 @@ namespace dxvk::backend {
       return;
     // Partial writes keep the rest of the contents: make memory hold them first.
     attRead(img, why);
+    attOverwrite(img);
+  }
+
+
+  void MtlContextImpl::attOverwrite(const MtlTexture* img) {
+    if (img == nullptr)
+      return;
     auto* t = static_cast<MtlTextureImpl*>(const_cast<MtlTexture*>(img));
-    t->attColor.content = t->attDepth.content = t->attStencil.content = attopt::Content::Defined;
+    attopt::noteOverwrite(t->attColor);
+    attopt::noteOverwrite(t->attDepth);
+    attopt::noteOverwrite(t->attStencil);
   }
 
 

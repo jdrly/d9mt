@@ -67,6 +67,10 @@ namespace dxvk {
       m_dirty.reset();
     }
 
+    bool Overflowed() const {
+      return m_count > MaxDelta;
+    }
+
     bool CanDefer(const D3D9ConstantBufferSizes& sizes, const D3D9ConstantBufferLayout& floats, bool dma) const {
       if (dma || floats.isDynamicallyIndexed() || !sizes.floatBufferSize
        || sizes.intBufferSize || sizes.boolBufferSize || m_count > MaxDelta)

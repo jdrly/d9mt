@@ -504,6 +504,7 @@ namespace dxvk {
     Sampled       = 1u << 4,
     RenderTarget  = 1u << 5,
     DepthStencil  = 1u << 6,
+    ShaderWrite   = 1u << 7,
   };
 
   inline MtlUsage operator | (MtlUsage a, MtlUsage b) {

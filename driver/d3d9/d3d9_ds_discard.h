@@ -80,6 +80,7 @@ namespace dxvk {
     }
 
     bool enabled() const { return m_enabled; }
+    bool discarding() const { return m_enabled && m_cleared >= kFramesBeforeDiscard; }
 
   private:
     bool     m_enabled  = false;

@@ -68,6 +68,10 @@ namespace dxvk::backend::attopt {
     return st.content == Content::Lazy;
   }
 
+  inline void noteOverwrite(AspectState& st) {
+    st.content = Content::Defined;
+  }
+
   // A reader needed this aspect's known clear in one of the last
   // kReadHintFrames frames.
   inline bool readRecently(const AspectState& st, uint32_t frame) {

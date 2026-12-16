@@ -1083,47 +1083,51 @@ namespace dxvk::backend {
     Logger::warn(str::format("MetalFX: ", reasons[status], ", using linear blit"));
   }
 
-  Rc<MtlContextImpl::FxSlot> MtlContextImpl::createFxSlot(const Rc<FxSlot>& first) {
-    const auto& key = m_fx.key;
+  Rc<MtlContextImpl::FxSlot> MtlContextImpl::createFxSlot(
+      fx::Pool<Rc<FxSlot>>& pool, const Rc<FxSlot>& first, obj_handle_t directOutput) {
+    const auto& key = pool.key;
     WMTFXSlot data = {};
     data.info = { WMTPixelFormatBGRA8Unorm, WMTPixelFormatBGRA8Unorm, key[0], key[1], key[2], key[3] };
-    data.heap = m_device->m_fxHeap.handle();
+    data.heap = directOutput ? 0u : m_device->m_fxHeap.handle();
     data.scaler = first ? first->scaler.handle() : 0;
+    data.output = directOutput;
     WMTFXStatus status = MTLDevice_newMTL4SpatialScaler(
       m_device->wmtDevice(), m_device->wmtCompiler(), &data);
     if (status != WMTFXSuccess) {
       logFx(status);
-      return m_fx.fail(status);
+      return pool.fail(status);
     }
-    if (!m_device->m_fxHeap)
+    if (!directOutput && !m_device->m_fxHeap)
       m_device->m_fxHeap = decltype(m_device->m_fxHeap)::adopt(data.heap);
 
     Rc<FxSlot> slot = new FxSlot();
     slot->scaler = decltype(slot->scaler)::adopt(data.scaler);
-    Rc<MtlTextureImpl> tex = new MtlTextureImpl();
-    tex->owned = WmtTexture::adopt(data.output);
-    tex->texture.tex = data.output;
-    tex->gpuResourceId = data.resource_id;
-    tex->format = MtlFormat::BGRA8Unorm;
-    tex->extent = { key[2], key[3], 1 };
-    tex->m_info.format = tex->format;
-    tex->m_info.extent = tex->extent;
-    tex->m_info.usage = data.usage;
-    tex->bytes = data.bytes;
-    tex->residencyDevice = m_device.ptr();
-    m_device->memAdd(tex->info.category, data.bytes);
-    m_device->residency().allocCreated(data.output, data.bytes);
+    if (data.output) {
+      Rc<MtlTextureImpl> tex = new MtlTextureImpl();
+      tex->owned = WmtTexture::adopt(data.output);
+      tex->texture.tex = data.output;
+      tex->gpuResourceId = data.resource_id;
+      tex->format = MtlFormat::BGRA8Unorm;
+      tex->extent = { key[2], key[3], 1 };
+      tex->m_info.format = tex->format;
+      tex->m_info.extent = tex->extent;
+      tex->m_info.usage = data.usage;
+      tex->bytes = data.bytes;
+      tex->residencyDevice = m_device.ptr();
+      m_device->memAdd(tex->info.category, data.bytes);
+      m_device->residency().allocCreated(data.output, data.bytes);
 
-    Rc<MtlTextureViewImpl> view = new MtlTextureViewImpl();
-    view->view.tex = data.output;
-    view->gpuResourceId = data.resource_id;
-    view->key.format = tex->format;
-    view->image = tex;
-    slot->output = view;
+      Rc<MtlTextureViewImpl> view = new MtlTextureViewImpl();
+      view->view.tex = data.output;
+      view->gpuResourceId = data.resource_id;
+      view->key.format = tex->format;
+      view->image = tex;
+      slot->output = view;
+    }
     slot->allocator = WmtAllocator::adopt(MTLDevice_newCommandAllocator(m_device->wmtDevice()));
     if (!slot->allocator) {
       logFx(WMTFXPressure);
-      return m_fx.fail(WMTFXPressure);
+      return pool.fail(WMTFXPressure);
     }
     return slot;
   }
@@ -1136,18 +1140,18 @@ namespace dxvk::backend {
     if (!src || !drawable.texture || !drawable.view ||
         !fx::eligible(src->extent.width, src->extent.height, fit.width, fit.height))
       return WMTFXInvalid;
-    return encodeUpscale(src, drawable.view, fit, drawable.framebufferOnly);
+    return encodeUpscale(m_fx, src, drawable.view, fit, drawable.framebufferOnly, false);
   }
 
   void MtlContextImpl::upscaleTexture(const Rc<MtlTextureView>& src, const Rc<MtlTextureView>& dst,
                                      float scale, const char* trigger) {
     const auto se = src->image->extent, de = dst->image->extent;
     const MtlRect fit = {0, 0, de.width, de.height};
-    const bool success = encodeUpscale(src->image, dst, fit, false) == WMTFXSuccess;
+    const bool success = encodeUpscale(m_fxScene, src->image, dst, fit, false, true) == WMTFXSuccess;
     if (!success) {
       MtlOffset3D dstBox[2], srcBox[2];
       fx::blitBoxes(fit, se.width, se.height, dstBox, srcBox);
-      blitTextureView(dst, dstBox, src, srcBox, MtlSamplerFilter::Linear, false);
+      blitTextureViewImpl(dst, dstBox, src, srcBox, MtlSamplerFilter::Linear, false, true);
     }
     commitSceneScale();
 
@@ -1163,10 +1167,11 @@ namespace dxvk::backend {
     }
   }
 
-  WMTFXStatus MtlContextImpl::encodeUpscale(const Rc<MtlTexture>& src, const Rc<MtlTextureView>& dstView,
-                                           MtlRect fit, bool framebufferOnly) {
+  WMTFXStatus MtlContextImpl::encodeUpscale(fx::Pool<Rc<FxSlot>>& pool, const Rc<MtlTexture>& src,
+                                            const Rc<MtlTextureView>& dstView, MtlRect fit,
+                                            bool framebufferOnly, bool direct) {
     const auto& dst = dstView->image;
-    if (m_fx.unsupported)
+    if (pool.unsupported)
       return WMTFXUnsupported;
     if (!src || !dst || m_fxPrefix)
       return WMTFXInvalid;
@@ -1176,6 +1181,9 @@ namespace dxvk::backend {
         src->info().numLayers != 1 || dst->info().sampleCount != 1 ||
         !fx::sceneEligible(se.width, se.height, fit.width, fit.height))
       return WMTFXInvalid;
+    if (direct && (framebufferOnly || fit.x || fit.y || fit.width != de.width || fit.height != de.height ||
+        src.ptr() == dst.ptr() || !(dst->info().usage & MtlTextureUsageShaderWrite)))
+      return WMTFXInvalid;
 
     const fx::Key key = { se.width, se.height, fit.width, fit.height };
     if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
@@ -1184,26 +1192,29 @@ namespace dxvk::backend {
     }
     auto& submissions = m_device->submissions();
     uint64_t completed = submissions.completedSerialCached();
-    if (m_fx.key == key && m_fx.slots.front() &&
-        std::none_of(m_fx.slots.begin(), m_fx.slots.end(),
+    if (pool.key == key && pool.slots.front() &&
+        std::none_of(pool.slots.begin(), pool.slots.end(),
           [completed](const auto& entry) { return entry && entry->serial <= completed; }))
       completed = submissions.completedSerial();
-    auto slot = m_fx.acquire(key, completed,
-      [this](const Rc<FxSlot>& first) { return createFxSlot(first); });
+    const obj_handle_t directOut = direct ? dst->texture.tex : 0u;
+    auto slot = pool.acquire(key, completed,
+      [this, &pool, directOut](const Rc<FxSlot>& first) { return createFxSlot(pool, first, directOut); });
     if (!slot) {
-      if (m_fx.slots.back())
+      if (pool.slots.back())
         logFx(WMTFXPressure);
-      return m_fx.failure;
+      return pool.failure;
     }
+    if (!direct && slot->output == nullptr)
+      return WMTFXInvalid;
 
     auto tail = WmtCommandBuffer::adopt(MTLDevice_newMTL4CommandBuffer(m_device->wmtDevice()));
-    const auto& output = slot->output->image;
+    const auto& output = direct ? dst : slot->output->image;
     if (tail && slot->serial)
       MTL4CommandAllocator_reset(slot->allocator.handle());
     if (!tail || !MTL4CommandBuffer_encodeSpatialScale(tail.handle(), slot->allocator.handle(),
           slot->scaler.handle(), src->texture.tex, output->texture.tex)) {
-      m_fx.slots = {};
-      m_fx.fail(WMTFXEncodeFailed);
+      pool.slots = {};
+      pool.fail(WMTFXEncodeFailed);
       logFx(WMTFXEncodeFailed);
       return WMTFXEncodeFailed;
     }
@@ -1211,10 +1222,15 @@ namespace dxvk::backend {
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
     if (m_attOpt) {
       attRead(src.ptr(), rstore::Reason::Present);
-      attWrite(output.ptr(), rstore::Reason::Present);
+      if (direct)
+        attOverwrite(dst.ptr());
+      else
+        attWrite(output.ptr(), rstore::Reason::Present);
     }
     noteTransferRead(src.ptr());
     noteTextureBackingUsed(src.ptr());
+    if (direct)
+      noteTextureBackingUsed(dst.ptr());
     flushFramePasses();
     MTL4CommandBuffer_endCommandBuffer(m_cmdbuf.handle());
     m_fxPrefix = m_cmdbuf.detach();
@@ -1227,15 +1243,17 @@ namespace dxvk::backend {
     lifetime::noteUse(src->texture.tex, m_currentSerial, lifetime::Use::Sampled);
     lifetime::noteUse(output->texture.tex, m_currentSerial, lifetime::Use::CopyDst);
 
-    const bool bars = fit.width != de.width || fit.height != de.height;
-    if (!bars && fx::copyAllowed(framebufferOnly, output->format, dst->format)) {
-      copyTexture(dst, {}, {}, output, {}, {}, de);
-    } else {
-      MtlOffset3D dstBox[2], srcBox[2];
-      fx::blitBoxes(fit, fit.width, fit.height, dstBox, srcBox);
-      if (!blitTextureView(dstView, dstBox, slot->output, srcBox, MtlSamplerFilter::Nearest, bars)) {
-        logFx(WMTFXInvalid);
-        return WMTFXInvalid;
+    if (!direct) {
+      const bool bars = fit.width != de.width || fit.height != de.height;
+      if (!bars && fx::copyAllowed(framebufferOnly, output->format, dst->format)) {
+        copyTexture(dst, {}, {}, output, {}, {}, de);
+      } else {
+        MtlOffset3D dstBox[2], srcBox[2];
+        fx::blitBoxes(fit, fit.width, fit.height, dstBox, srcBox);
+        if (!blitTextureView(dstView, dstBox, slot->output, srcBox, MtlSamplerFilter::Nearest, bars)) {
+          logFx(WMTFXInvalid);
+          return WMTFXInvalid;
+        }
       }
     }
     logFx(WMTFXSuccess);
@@ -1976,6 +1994,12 @@ namespace dxvk::backend {
   bool MtlContextImpl::blitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
                                        const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
                                        MtlSamplerFilter filter, bool clearBars) {
+    return blitTextureViewImpl(dstView, dstOffsets, srcView, srcOffsets, filter, clearBars, false);
+  }
+
+  bool MtlContextImpl::blitTextureViewImpl(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
+                                           const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
+                                           MtlSamplerFilter filter, bool clearBars, bool overwriteDst) {
     if (dstView == nullptr || srcView == nullptr
      || dstView->image == nullptr || srcView->image == nullptr)
       return false;
@@ -2027,10 +2051,15 @@ namespace dxvk::backend {
     if (!pso)
       return false;
 
+    const bool fullDst = overwriteDst && !clearBars && dx0 == 0 && dy0 == 0
+      && dx1 == int32_t(dstExtent.width) && dy1 == int32_t(dstExtent.height);
     prepareDirectEncode(uint32_t(prof::CntPassCloseBlit));
     if (m_attOpt) {
       attRead(srcView->image.ptr(), rstore::Reason::Blit);
-      attWrite(dstView->image.ptr(), rstore::Reason::Blit);
+      if (fullDst)
+        attOverwrite(dstView->image.ptr());
+      else
+        attWrite(dstView->image.ptr(), rstore::Reason::Blit);
     }
 
     auto* dstTv = static_cast<MtlTextureViewImpl*>(dstView.ptr());
@@ -2045,7 +2074,9 @@ namespace dxvk::backend {
 
     WMTRenderPassInfo info = {};
     info.colors[0].texture      = dstTv->view.tex;
-    info.colors[0].load_action  = clearBars ? WMTLoadActionClear : WMTLoadActionLoad;
+    info.colors[0].load_action  = clearBars ? WMTLoadActionClear
+                                : (fullDst && m_attOpt) ? WMTLoadActionDontCare
+                                                        : WMTLoadActionLoad;
     if (clearBars)
       info.colors[0].clear_color = { 0.0, 0.0, 0.0, 1.0 };
     info.colors[0].store_action = WMTStoreActionStore;

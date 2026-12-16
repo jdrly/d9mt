@@ -21,7 +21,11 @@ echo '}' >> "$out/chunk.cpp"
 "${CXX:-c++}" "${flags[@]}" test/native/cs_chunk/alignment_test.cpp "$out/chunk.cpp" -o "$out/alignment"
 "$out/alignment"
 
-echo 'extern unsigned notifications;' > "$out/thread.cpp"
-sed 's/m_condOnAdd.notify_one()/(++notifications, m_condOnAdd.notify_one())/' driver/cs/dxvk_cs.cpp >> "$out/thread.cpp"
+echo '#include <atomic>
+extern unsigned notifications;
+extern std::atomic<unsigned> syncNotifications;' > "$out/thread.cpp"
+sed -e 's/m_condOnAdd.notify_one()/(++notifications, m_condOnAdd.notify_one())/' \
+    -e 's/m_condOnSync.notify_all()/(syncNotifications.fetch_add(1u, std::memory_order_relaxed), m_condOnSync.notify_all())/' \
+    driver/cs/dxvk_cs.cpp >> "$out/thread.cpp"
 "${CXX:-c++}" "${flags[@]}" -I driver/util -fno-sanitize=vptr test/native/cs_chunk/thread_test.cpp "$out/thread.cpp" -o "$out/thread"
 "$out/thread"

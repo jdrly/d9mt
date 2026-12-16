@@ -39,14 +39,17 @@ static void testOff() {
 
 static void testEngages() {
   DsDiscardGuard g(true);
-  CHECK(g.watching());
+  CHECK(g.watching() && !g.discarding());
   CHECK(run(g, N - 1, Use::FullClear) == At::Keep);   // not yet: N - 1 frames
+  CHECK(!g.discarding());
   CHECK(run(g, 1, Use::FullClear) == At::Discard);    // the N-th frame's Present discards
+  CHECK(g.discarding());
   CHECK(run(g, 500, Use::FullClear) == At::Discard);
   // a frame that doesn't use it doesn't count against the guard, and the discard goes on
   CHECK(run(g, 3, Use::None) == At::Discard);
   // only while it is the bound depth-stencil
   CHECK(run(g, 1, Use::FullClear, false) == At::Keep);
+  CHECK(g.discarding());
   CHECK(run(g, 1, Use::FullClear) == At::Discard);
 }
 

@@ -3920,8 +3920,10 @@ new_fx_slot(id<MTLDevice> device, id<MTL4Compiler> compiler, struct WMTFXSlot *s
 
   MTLFXSpatialScalerDescriptor *desc = nil;
   MTLHeapDescriptor *heapDesc = nil;
+  id<MTLTexture> directOutput = (id<MTLTexture>)slot->output;
+  slot->output = 0;
   id<MTL4FXSpatialScaler> scaler = [(id<MTL4FXSpatialScaler>)slot->scaler retain];
-  id<MTLHeap> heap = (id<MTLHeap>)slot->heap;
+  id<MTLHeap> heap = directOutput ? nil : (id<MTLHeap>)slot->heap;
   id<MTLTexture> output = nil;
   @try {
     if (!scaler) {
@@ -3951,6 +3953,21 @@ new_fx_slot(id<MTLDevice> device, id<MTL4Compiler> compiler, struct WMTFXSlot *s
         scaler.inputWidth != info->input_width || scaler.inputHeight != info->input_height ||
         scaler.outputWidth != info->output_width || scaler.outputHeight != info->output_height)
       return WMTFXInvalid;
+
+    if (directOutput) {
+      if (directOutput.framebufferOnly || directOutput.storageMode != MTLStorageModePrivate ||
+          directOutput.textureType != MTLTextureType2D || directOutput.sampleCount != 1 ||
+          directOutput.pixelFormat != scaler.outputTextureFormat ||
+          directOutput.width != scaler.outputWidth || directOutput.height != scaler.outputHeight ||
+          (directOutput.usage & scaler.outputTextureUsage) != scaler.outputTextureUsage)
+        return WMTFXInvalid;
+      slot->resource_id = 0;
+      slot->bytes = 0;
+      slot->usage = (uint32_t)scaler.outputTextureUsage;
+      slot->scaler = (obj_handle_t)scaler;
+      scaler = nil;
+      return WMTFXSuccess;
+    }
 
     MTLTextureDescriptor *tex = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:scaler.outputTextureFormat
         width:scaler.outputWidth height:scaler.outputHeight mipmapped:NO];
@@ -4199,8 +4216,13 @@ _MTLDevice_newOverlayPipeline(void *obj) {
     desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
     desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    out->pipeline = (obj_handle_t)[(id<MTL4Compiler>)params->compiler newRenderPipelineStateWithDescriptor:desc
-        compilerTaskOptions:nil error:&err];
+    pthread_rwlock_rdlock(&g_pso_lock);
+    @try {
+      out->pipeline = (obj_handle_t)[(id<MTL4Compiler>)params->compiler newRenderPipelineStateWithDescriptor:desc
+          compilerTaskOptions:nil error:&err];
+    } @finally {
+      pthread_rwlock_unlock(&g_pso_lock);
+    }
     [fs release];
     [vs release];
     [desc release];

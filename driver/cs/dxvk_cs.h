@@ -390,6 +390,7 @@ namespace dxvk {
 
     std::atomic<uint64_t>       m_seqHighPrio = { 0u };
     std::atomic<uint64_t>       m_seqOrdered  = { 0u };
+    std::atomic<uint32_t>       m_syncWaiters = { 0u };
 
     std::atomic<bool>           m_stopped     = { false };
     std::atomic<bool>           m_hasHighPrio = { false };
@@ -417,6 +418,8 @@ namespace dxvk {
       return which == DxvkCsQueue::Ordered
         ? m_seqOrdered : m_seqHighPrio;
     }
+
+    void waitCounter(std::atomic<uint64_t>& counter, uint64_t target);
 
     void threadFunc();
 

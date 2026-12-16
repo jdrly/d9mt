@@ -113,6 +113,8 @@ namespace dxvk::backend {
         result |= WMTTextureUsageRenderTarget | WMTTextureUsageShaderRead;
       if (usage & MtlUsage::DepthStencil)
         result |= WMTTextureUsageRenderTarget;
+      if (usage & MtlUsage::ShaderWrite)
+        result |= WMTTextureUsageShaderWrite;
 
       // PixelFormatView turns off lossless compression on Apple GPUs. d9mt's
       // views keep the image's format or switch it between linear and sRGB,
@@ -161,7 +163,7 @@ namespace dxvk::backend {
   : m_compileWorkers(std::make_unique<MtlCompileWorkers>(compileThreadCount())) {
     m_memProfile = profile;
     m_appProfile = app;
-    if (std::getenv("D9MT_PROFILE") != nullptr) {
+    if (dxvk::profileEnabled()) {
       static const bool logged = [] {
         const auto& cal = cheap_clock::process();
         Logger::info(str::format("D9MT: profiler clock: tsc=", cal.tsc ? 1 : 0,

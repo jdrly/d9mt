@@ -97,6 +97,7 @@ namespace dxvk::backend {
     std::vector<PendingRemoval> m_pending;
     std::vector<PendingRemoval> m_removed;    // out of the set, awaiting commit
     std::vector<PendingRemoval> m_committed;  // removal committed, awaiting release
+    size_t                      m_committedHead = 0u;
     std::vector<obj_handle_t>   m_attachedLayerSets;
     std::vector<obj_handle_t>   m_psos;       // in the set, retained by the tracker
 
