@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "mtl_ab.h"
+#include "mtl_metalfx.h"
 #include "mtl_types.h"
 #include "mtl_resource.h"
 #include "mtl_device.h"
@@ -188,9 +189,9 @@ namespace dxvk {
                         MtlFormat format, MtlResolveMode color, MtlResolveMode stencil);
     virtual bool blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
-                         MtlSamplerFilter filter);
+                         MtlSamplerFilter filter, bool clearBars = false);
     virtual void drawOverlay(const MtlAcquiredDrawable&, overlay::Display&, uint64_t) { }
-    virtual bool presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src);
+    virtual WMTFXStatus presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src, MtlRect fit);
     virtual void generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter filter);
     virtual void transformImage(const Rc<MtlTexture>& image, MtlSubresourceRange range, MtlBarrierScope scope);
 

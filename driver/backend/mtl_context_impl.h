@@ -124,7 +124,7 @@ namespace dxvk::backend {
                              MtlDeviceSize sliceAlign, MtlFormat format) override;
     bool blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
-                         MtlSamplerFilter filter) override;
+                         MtlSamplerFilter filter, bool clearBars) override;
     bool tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) override;
     void resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region,
                         MtlFormat format, MtlResolveMode color, MtlResolveMode stencil) override;
@@ -531,7 +531,7 @@ namespace dxvk::backend {
     bool ensureFanIndices();
 
     void drawOverlay(const MtlAcquiredDrawable&, overlay::Display&, uint64_t) override;
-    bool presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src) override;
+    WMTFXStatus presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src, MtlRect fit) override;
     struct FxSlot : MtlResource {
       uint64_t serial = 0;
       WmtAllocator allocator;
@@ -543,9 +543,6 @@ namespace dxvk::backend {
     uint32_t m_fxLogged = 0;
     Rc<FxSlot> createFxSlot(const Rc<FxSlot>& first);
     void logFx(WMTFXStatus status);
-    bool tryBlitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
-                            const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
-                            MtlSamplerFilter filter);
     void clearDepthStencilRect(const Rc<MtlTextureView>& view, MtlOrigin offset,
                                MtlSize extent, MtlAspectMask aspects, MtlClearValue value);
     // The app profile's inpassClear (#129): a part-surface depth/stencil clear of the open pass's

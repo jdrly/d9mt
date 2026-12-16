@@ -73,8 +73,8 @@ namespace dxvk {
   void MtlContext::copyBufferToTexture(const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin, MtlSize,
                                        const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize, MtlDeviceSize, MtlFormat) { MTL_STUB("copyBufferToTexture"); }
   void MtlContext::resolveTexture(const Rc<MtlTexture>&, const Rc<MtlTexture>&, MtlResolveRegion, MtlFormat, MtlResolveMode, MtlResolveMode) { MTL_STUB("resolveTexture"); }
-  bool MtlContext::blitTextureView(const Rc<MtlTextureView>&, const MtlOffset3D[2], const Rc<MtlTextureView>&, const MtlOffset3D[2], MtlSamplerFilter) { MTL_STUB("blitTextureView"); return false; }
-  bool MtlContext::presentUpscale(const MtlAcquiredDrawable&, const Rc<MtlTexture>&) { return false; }
+  bool MtlContext::blitTextureView(const Rc<MtlTextureView>&, const MtlOffset3D[2], const Rc<MtlTextureView>&, const MtlOffset3D[2], MtlSamplerFilter, bool) { MTL_STUB("blitTextureView"); return false; }
+  WMTFXStatus MtlContext::presentUpscale(const MtlAcquiredDrawable&, const Rc<MtlTexture>&, MtlRect) { return WMTFXUnsupported; }
   void MtlContext::generateMipmaps(const Rc<MtlTextureView>&, MtlSamplerFilter) { MTL_STUB("generateMipmaps"); }
   void MtlContext::transformImage(const Rc<MtlTexture>&, MtlSubresourceRange, MtlBarrierScope) { MTL_STUB("transformImage"); }
 

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <thread>
+#include <tuple>
 #include <chrono>
 #include "../util/util_fatal_log.h"
 
@@ -44,6 +45,32 @@ namespace dxvk {
         return e;
       } ();
       return s_env;
+    }
+
+    void traceFx(const MtlPresentTarget& target, MtlSize src, MtlSize dst, MtlRect fit,
+                 bool full, bool copied, WMTFXStatus status) {
+      auto state = std::make_tuple(target.generation, target.clientW, target.clientH,
+        target.width, target.height, target.scale, src.width, src.height, dst.width, dst.height,
+        fit.width, fit.height, full, copied, status);
+      static thread_local decltype(state) last;
+      static thread_local LogLimiter limit(10, std::chrono::seconds(1));
+      uint32_t dropped;
+      if (state == last || !limit.allow(&dropped))
+        return;
+      last = state;
+      const bool bars = fit.width != dst.width || fit.height != dst.height;
+      const char* reasons[] = { "-", "unsupported", "invalid", "creation", "pressure", "encode" };
+      const char* reason = copied ? "-" : !full ? "partial"
+        : fit.width <= src.width || fit.height <= src.height ? "no-upscale"
+        : fit.width > 2ull * src.width || fit.height > 2ull * src.height ? "over-2x"
+        : !backend::fx::eligible(src.width, src.height, fit.width, fit.height) ? "aspect"
+        : uint32_t(status) < std::size(reasons) ? reasons[status] : "unknown";
+      Logger::info(str::format("D9MT-FX: gen=", target.generation,
+        " B=", src.width, "x", src.height, " C=", target.clientW, "x", target.clientH,
+        " P=", target.width, "x", target.height, " D=", dst.width, "x", dst.height,
+        " V=", fit.x, ",", fit.y, "+", fit.width, "x", fit.height, " scale=", target.scale,
+        " route=", copied ? "copy" : status == WMTFXSuccess ? "fx" : "linear",
+        bars ? "+bars" : "", " reason=", reason));
     }
 
     uint64_t clockNs() {
@@ -1077,6 +1104,8 @@ namespace dxvk {
       cResolveView  = resolveView,
       cResolveImage = resolveImage,
       cFolded       = std::move(folded),
+      cManaged      = m_wctx->presenter->managedHost(),
+      cTarget       = m_wctx->presenter->traceTarget(),
       cFullFrame    = !m_partialCopy && swapImage && present::fullExtent(m_srcRect, swapImage->info().extent),
       cDevice       = m_device,
       cFrameId      = m_wctx->frameId,
@@ -1140,6 +1169,8 @@ namespace dxvk {
         const bool sameSize = src.width == dst.width && src.height == dst.height;
         const bool copy = backend::fx::copyAllowed(cDrawable.framebufferOnly,
           cPresentView->image->format, cDrawable.texture->format);
+        MtlRect fit = { 0, 0, dst.width, dst.height };
+        WMTFXStatus status = WMTFXInvalid;
         if (sameSize && copy) {
           written = src.width && src.height;
           MtlSize extent = { src.width, src.height, 1u };
@@ -1147,15 +1178,18 @@ namespace dxvk {
             cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
             cPresentView->image,   MtlSubresourceLayers{ }, MtlOrigin{ }, extent);
         } else if (cDrawable.view != nullptr) {
-          if (sameSize || !cFullFrame || !ctx->presentUpscale(cDrawable, cPresentImage)) {
-            MtlOffset3D dstBox[2] = { { 0, 0, 0 },
-              { int32_t(dst.width), int32_t(dst.height), 1 } };
-            MtlOffset3D srcBox[2] = { { 0, 0, 0 },
-              { int32_t(src.width), int32_t(src.height), 1 } };
+          if (!sameSize && cFullFrame) {
+            if (cManaged)
+              fit = backend::fx::computeFitRect(src.width, src.height, dst.width, dst.height);
+            status = ctx->presentUpscale(cDrawable, cPresentImage, fit);
+          }
+          written = status == WMTFXSuccess;
+          if (!written) {
+            MtlOffset3D dstBox[2], srcBox[2];
+            backend::fx::blitBoxes(fit, src.width, src.height, dstBox, srcBox);
             written = ctx->blitTextureView(cDrawable.view, dstBox, cPresentView, srcBox,
-              sameSize ? MtlSamplerFilter::Nearest : MtlSamplerFilter::Linear);
-          } else {
-            written = true;
+              sameSize ? MtlSamplerFilter::Nearest : MtlSamplerFilter::Linear,
+              fit.width != dst.width || fit.height != dst.height);
           }
         } else if (copy) {
           MtlSize extent = {
@@ -1169,6 +1203,8 @@ namespace dxvk {
               cPresentView->image,   MtlSubresourceLayers{ }, MtlOrigin{ }, extent);
           }
         }
+        if (unlikely(cTarget && written))
+          traceFx(*cTarget, src, dst, fit, cFullFrame, copy && (sameSize || !cDrawable.view), status);
       }
       if (unlikely(cOverlay != nullptr)) {
         if (written)
