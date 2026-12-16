@@ -555,7 +555,7 @@ On `main`, StretchRect with a filter between two render-target textures of diffe
 
 ### MetalFX present
 
-Only `D9MT_METALFX=1` requests spatial scaling. Full-frame, single-sample SDR BGRA8
+Only `D9MT_METALFX=1` requests spatial scaling at Present. Full-frame, single-sample SDR BGRA8
 inputs scaled up by the same factor on both axes (greater than 1 and at most 2)
 use perceptual processing. A same-size present skips MetalFX.
 
@@ -600,3 +600,25 @@ until retirement (ADR-0001).
 Run `scripts/run-native-tests.sh` for the geometry regression, including the
 presenter's method against a fake asynchronous layer. To check the WoW64 layout
 afterwards, run `i686-w64-mingw32-g++ -std=c++17 -Ibuild/native-tests -fsyntax-only test/native/metalfx_geometry.cpp`.
+
+### Scene scaling
+
+With the `swtor` profile and `D9MT_SCENE_SCALE=0.67`, a 3840×2160 single-sample
+BGRA8 backbuffer stays at that size. The driver gives full-size single-level
+render-target textures 2560×1440 backing and allocates a matching scene
+backbuffer and depth-stencil. D3D9 dimensions stay unchanged. Only the Metal
+viewport, scissor and transfer or clear rectangles use the backing dimensions.
+
+An initial clear of the backbuffer or auto depth-stencil also clears its scene
+counterpart. Binding a scaled target at slot zero starts the scene. The first
+backbuffer draw composites it even with depth disabled. Copies and depth-tested
+distortion draws still use the scene pair. A subsequent backbuffer draw with
+depth disabled or stage-zero LOD bias at or below −0.5, or a backbuffer stencil
+clear, switches to the native pair. Present finishes a scene with hidden UI.
+
+The CS thread uses the same perceptual scaler pool as Present. Each axis may
+grow by up to 2×, allowing even-pixel rounding on irregular displays. On success
+the prefix, scaler and copy commit before UI encoding resumes under the same
+serial. A failed or unsupported scaler falls back to a linear blit. Reset
+rechecks eligibility and recreates the pair. The experiment assumes SWTOR's
+pass order and GPU-rendered targets. CPU uploads to scaled targets are unsupported.

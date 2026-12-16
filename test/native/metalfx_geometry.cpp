@@ -182,7 +182,81 @@ static void testGeometry() {
   p.check(1280, 720, 2, NAN, INFINITY, 1280, 720, 2);
 }
 
+static void testSceneScale() {
+  using dxvk::MtlExtent2D;
+  using fx::SceneScalePhase;
+  assert(!fx::parseSceneScale(nullptr));
+  for (auto v : {"", "0", "0.499", "0.91", "nan", "inf", "0.67x"})
+    assert(!fx::parseSceneScale(v));
+  assert(fx::parseSceneScale("0.67") == 0.67f);
+  auto dims = [](unsigned w, unsigned h, float scale, unsigned x, unsigned y) {
+    auto d = fx::computeSceneScaleDims(w, h, scale);
+    assert(d.width == x && d.height == y);
+  };
+  dims(3840, 2160, .5f, 1920, 1080);
+  dims(3840, 2160, .67f, 2560, 1440);
+  dims(3840, 2160, .75f, 2880, 1620);
+  dims(2560, 1600, .75f, 1920, 1200);
+  dims(2880, 1800, .5f, 1440, 900);
+  dims(3456, 2234, .5f, 1728, 1118);
+  dims(3456, 2234, .75f, 2592, 1676);
+  dims(1280, 720, .5f, 640, 360);
+  dims(1281, 721, .5f, 640, 360);
+  dims(1279, 720, .75f, 0, 0);
+  dims(1280, 719, .75f, 0, 0);
+  for (float v : {0.f, .49f, .91f, NAN})
+    dims(3840, 2160, v, 0, 0);
+  assert(fx::sceneEligible(1728, 1118, 3456, 2234));
+  assert(!fx::eligible(1728, 1118, 3456, 2234));
+  assert(!fx::sceneEligible(1728, 1116, 3456, 2234));
+
+  fx::SceneScale scene;
+  scene.reset({3840, 2160}, 4, .5f);
+  scene.bindScaled();
+  assert(!scene.active() && !scene.inScene());
+  scene.reset({3840, 2160}, 1, .5f);
+  assert(scene.mirrorClear() && !scene.clearStencil());
+  assert(!scene.drawBackbuffer(false, -1) && !scene.finish());
+  assert(scene.phase == SceneScalePhase::Idle);
+  scene.bindScaled();
+  assert(!scene.mirrorClear() && scene.phase == SceneScalePhase::Scene3D);
+  assert(!scene.drawBackbuffer(false, -1));
+  assert(scene.inScene() && scene.phase == SceneScalePhase::PostComposite);
+  assert(!scene.drawBackbuffer(true, 0));
+  assert(scene.clearStencil() && scene.drawBackbuffer(false, 0) && scene.drawBackbuffer(true, -.5f));
+  assert(scene.finish() && scene.phase == SceneScalePhase::NativeUI);
+  scene.bindScaled();
+  assert(!scene.inScene() && !scene.finish());
+  assert(!scene.finish(true) && scene.phase == SceneScalePhase::Idle);
+  for (bool composite : {false, true}) {
+    scene.bindScaled();
+    if (composite)
+      assert(!scene.drawBackbuffer(false, 0));
+    assert(scene.finish(true) && scene.phase == SceneScalePhase::Idle);
+  }
+  scene.bindScaled();
+  scene.reset({2560, 1600}, 1, .75f);
+  assert(scene.mirrorClear() && scene.scaled.width == 1920);
+  scene.reset({800, 600}, 1, .75f);
+  assert(!scene.active() && !scene.inScene());
+
+  MtlExtent2D size{3840, 2160}, scaled{1920, 1080};
+  dxvk::MtlViewport vp{.5f, .5f, 3840, 2160, 0, 1, {0, 0, 3840, 2160}};
+  fx::scaleViewport(vp, size, scaled);
+  assert(vp.originX == .25f && vp.width == 1920 && vp.height == 1080 && vp.scissor.height == 1080);
+  vp = {100.5f, 40.5f, 800, 600, 0, 1, {110, 50, 80, 60}};
+  fx::scaleViewport(vp, size, scaled);
+  assert(vp.originX == 50.25f && vp.originY == 20.25f && vp.width == 400 && vp.height == 300);
+  assert(vp.scissor.x == 55 && vp.scissor.y == 25 && vp.scissor.width == 40 && vp.scissor.height == 30);
+  auto rect = fx::scaleRect({3800, 2140, UINT32_MAX, UINT32_MAX}, size, scaled);
+  assert(rect.x == 1900 && rect.y == 1070 && rect.width == 20 && rect.height == 10);
+  vp.scissor = {UINT32_MAX, 0, 20, 10};
+  fx::scaleViewport(vp, size, scaled);
+  assert(vp.scissorEmpty);
+}
+
 int main() {
+  testSceneScale();
   testFit();
   testPool();
 #ifdef _WIN32

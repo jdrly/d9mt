@@ -210,6 +210,7 @@ int main() {
         && !AppProfile().reorderShadowVisits);
   CHECK(appProfileFor(S).constUploadAlign16 && !appProfileFor(G).constUploadAlign16
         && !AppProfile().constUploadAlign16);
+  CHECK(appProfileFor(S).sceneScale && !appProfileFor(G).sceneScale && !AppProfile().sceneScale);
   CHECK(appProfileFor(S).flushCap && !appProfileFor(G).flushCap && !AppProfile().flushCap);
   CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(G).discardDepthAtPresent
         && !AppProfile().discardDepthAtPresent);

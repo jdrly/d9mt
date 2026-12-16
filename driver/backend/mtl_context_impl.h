@@ -531,6 +531,10 @@ namespace dxvk::backend {
     bool ensureFanIndices();
 
     void drawOverlay(const MtlAcquiredDrawable&, overlay::Display&, uint64_t) override;
+    void commitSceneScale();
+    WMTFXStatus encodeUpscale(const Rc<MtlTexture>& src, const Rc<MtlTextureView>& dstView,
+                              MtlRect fit, bool framebufferOnly);
+    void upscaleTexture(const Rc<MtlTextureView>& src, const Rc<MtlTextureView>& dst, float scale, const char* trigger) override;
     WMTFXStatus presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src, MtlRect fit) override;
     struct FxSlot : MtlResource {
       uint64_t serial = 0;

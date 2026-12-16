@@ -191,6 +191,7 @@ namespace dxvk {
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
                          MtlSamplerFilter filter, bool clearBars = false);
     virtual void drawOverlay(const MtlAcquiredDrawable&, overlay::Display&, uint64_t) { }
+    virtual void upscaleTexture(const Rc<MtlTextureView>& src, const Rc<MtlTextureView>& dst, float scale, const char* trigger);
     virtual WMTFXStatus presentUpscale(const MtlAcquiredDrawable& dst, const Rc<MtlTexture>& src, MtlRect fit);
     virtual void generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter filter);
     virtual void transformImage(const Rc<MtlTexture>& image, MtlSubresourceRange range, MtlBarrierScope scope);

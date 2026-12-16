@@ -449,6 +449,9 @@ namespace dxvk {
         return hr;
     }
 
+    if (unlikely(m_scene.active()))
+      ReleaseSceneScale();
+
     if (!IsExtended()) {
       ResetState(pPresentationParameters);
       m_implicitSwapchain->DestroyBackBuffers();
@@ -594,6 +597,13 @@ namespace dxvk {
     desc.IsLockable         = Pool != D3DPOOL_DEFAULT
                             || (Usage & D3DUSAGE_DYNAMIC)
                             || IsVendorFormat(EnumerateFormat(Format));
+
+    if (unlikely(m_d3d9Options.sceneScale && (Usage & D3DUSAGE_RENDERTARGET) && Levels == 1
+              && !(Usage & D3DUSAGE_AUTOGENMIPMAP))) {
+      D3D9DeviceLock lock = LockDevice();
+      if (m_scene.active() && m_scene.native == MtlExtent2D{Width, Height})
+        desc.sceneExtent = m_scene.scaled;
+    }
 
     HRESULT hr = D3D9CommonTexture::NormalizeTextureProperties(this, D3DRTYPE_TEXTURE, &desc);
     if (FAILED(hr))
@@ -925,6 +935,9 @@ namespace dxvk {
     D3D9CommonTexture* srcTextureInfo = src->GetCommonTexture();
     D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
 
+    if (unlikely(dstTextureInfo->Desc()->isSceneScaled()))
+      return D3DERR_INVALIDCALL;
+
     if (unlikely(srcTextureInfo->Desc()->Pool != D3DPOOL_SYSTEMMEM || dstTextureInfo->Desc()->Pool != D3DPOOL_DEFAULT))
       return D3DERR_INVALIDCALL;
 
@@ -1009,6 +1022,9 @@ namespace dxvk {
 
     D3D9CommonTexture* dstTexInfo = GetCommonTexture(pDestinationTexture);
     D3D9CommonTexture* srcTexInfo = GetCommonTexture(pSourceTexture);
+
+    if (unlikely(dstTexInfo->Desc()->isSceneScaled()))
+      return D3DERR_INVALIDCALL;
 
     if (unlikely(srcTexInfo->Desc()->Pool != D3DPOOL_SYSTEMMEM || dstTexInfo->Desc()->Pool != D3DPOOL_DEFAULT))
       return D3DERR_INVALIDCALL;
@@ -1122,6 +1138,17 @@ namespace dxvk {
     if (dstTexInfo->Desc()->Pool == D3DPOOL_DEFAULT)
       return this->StretchRect(pRenderTarget, nullptr, pDestSurface, nullptr, D3DTEXF_NONE);
 
+    if (unlikely(srcTexInfo->Desc()->isSceneScaled() || (m_scene.inScene() && src == m_nativeBB))) {
+      const auto* desc = srcTexInfo->Desc();
+      Com<IDirect3DSurface9> native;
+      HRESULT hr = CreateRenderTarget(desc->Width, desc->Height, D3DFORMAT(desc->Format),
+        D3DMULTISAMPLE_NONE, 0, FALSE, &native, nullptr);
+      if (FAILED(hr))
+        return hr;
+      hr = StretchRect(src, nullptr, native.ptr(), nullptr, D3DTEXF_LINEAR);
+      return FAILED(hr) ? hr : GetRenderTargetData(native.ptr(), dst);
+    }
+
     MtlExtent3D dstTexExtent = dstTexInfo->GetExtentMip(dst->GetMipLevel());
     MtlExtent3D srcTexExtent = srcTexInfo->GetExtentMip(src->GetMipLevel());
 
@@ -1191,6 +1218,23 @@ namespace dxvk {
     if (unlikely(m_dsGuard.watching())
      && (src == m_autoDepthStencil.ptr() || dst == m_autoDepthStencil.ptr()))
       NoteDsUse(DsDiscardGuard::Use::Other);
+
+    src = SceneSurface(src);
+    dst = SceneSurface(dst);
+    RECT srcRect, dstRect;
+    auto scaleBox = [](D3D9Surface* surface, const RECT*& box, RECT& out) {
+      auto* desc = surface->GetCommonTexture()->Desc();
+      if (!box || !desc->isSceneScaled())
+        return;
+      auto x = [&](LONG edge) { return LONG(backend::fx::scaleEdge(std::max(0L, edge), desc->Width, desc->sceneExtent.width)); };
+      auto y = [&](LONG edge) { return LONG(backend::fx::scaleEdge(std::max(0L, edge), desc->Height, desc->sceneExtent.height)); };
+      out = {x(box->left), y(box->top), x(box->right), y(box->bottom)};
+      box = &out;
+    };
+    if (unlikely(m_d3d9Options.sceneScale)) {
+      scaleBox(src, pSourceRect, srcRect);
+      scaleBox(dst, pDestRect, dstRect);
+    }
 
     bool fastPath = true;
 
@@ -1551,6 +1595,7 @@ namespace dxvk {
     if (unlikely(dst == nullptr))
       return D3DERR_INVALIDCALL;
 
+    dst = SceneSurface(dst);
     D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
 
     if (dstTextureInfo->IsNull())
@@ -1581,6 +1626,15 @@ namespace dxvk {
                 || uint32_t(pRect->right) > mipExtent.width || uint32_t(pRect->bottom) > mipExtent.height))
         return D3DERR_INVALIDCALL;
       ConvertRect(*pRect, offset, extent);
+    }
+
+    if (unlikely(dstTextureInfo->Desc()->isSceneScaled())) {
+      auto r = backend::fx::scaleRect({uint32_t(offset.x), uint32_t(offset.y), extent.width, extent.height},
+        dst->GetSurfaceExtent(), dstTextureInfo->Desc()->sceneExtent);
+      if (!r.width || !r.height)
+        return D3D_OK;
+      offset = {int32_t(r.x), int32_t(r.y), 0};
+      extent = {r.width, r.height, 1};
     }
 
     MtlClearValue clearValue = { };
@@ -1763,6 +1817,11 @@ namespace dxvk {
       return D3DERR_INVALIDCALL;
 
     if (RenderTargetIndex == 0) {
+      if (unlikely(m_scene.active())) {
+        if (texInfo && texInfo->Desc()->isSceneScaled() && m_scene.bindScaled())
+          m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
+        m_dirty.set(D3D9DeviceDirtyFlag::ViewportScissor);
+      }
       D3DVIEWPORT9 viewport;
       viewport.X       = 0;
       viewport.Y       = 0;
@@ -2053,6 +2112,10 @@ namespace dxvk {
       depthAspectMask &= lookupFormatInfo(m_state.depthStencil->GetCommonTexture()->GetFormatMapping().FormatColor)->aspects;
     }
 
+    if (unlikely(m_scene.clearStencil()) && (Flags & D3DCLEAR_STENCIL)
+     && m_state.renderTargets[0].ptr() == m_nativeBB && depthAspectMask && extent.width && extent.height)
+      FinishSceneScale("stencil");
+
     // discardDepthAtPresent: the window's first use of the implicit depth-stencil, a full clear of every
     // aspect it has or a use (d3d9_ds_discard.h). Before BindFramebuffer: a target change there can end
     // the pass a pending discard would leave unstored, so a take-back has to come first.
@@ -2135,24 +2198,46 @@ namespace dxvk {
       uint32_t           alignment,
       MtlOrigin         offset,
       MtlExtent3D         extent) {
+      auto clearSurface = [&](D3D9Surface* surface, MtlAspectMask mask, MtlClearValue value) {
+        auto clear = [&](D3D9Surface* target) {
+          const auto& view = mask == MtlAspectColor ? target->GetRenderTargetView(srgb)
+                                                   : target->GetDepthStencilView(true);
+          if (!view)
+            return;
+          const auto* desc = target->GetCommonTexture()->Desc();
+          if (unlikely(desc->isSceneScaled())) {
+            auto r = backend::fx::scaleRect({uint32_t(offset.x), uint32_t(offset.y), extent.width, extent.height},
+              target->GetSurfaceExtent(), desc->sceneExtent);
+            if (r.width && r.height)
+              ClearImageView(1, {int32_t(r.x), int32_t(r.y), 0}, {r.width, r.height, 1}, view, mask, value);
+          } else {
+            ClearImageView(alignment, offset, extent, view, mask, value);
+          }
+        };
+        clear(SceneSurface(surface));
+        if (unlikely(m_scene.mirrorClear())) {
+          if (surface == m_nativeBB)
+            clear(m_sceneBB.ptr());
+          if (surface == m_autoDepthStencil.ptr())
+            clear(m_sceneDS.ptr());
+        }
+      };
       if (depthAspectMask != 0)
-        ClearImageView(alignment, offset, extent, m_state.depthStencil->GetDepthStencilView(true), depthAspectMask, clearValueDepth);
+        clearSurface(m_state.depthStencil.ptr(), depthAspectMask, clearValueDepth);
 
       if (Flags & D3DCLEAR_TARGET) {
         for (uint32_t rt = 0u; rt < m_state.renderTargets.size(); rt++) {
           if (!HasRenderTargetBound(rt))
             continue;
           const auto& rts = m_state.renderTargets[rt];
-          const auto& rtv = rts->GetRenderTargetView(srgb);
-
-          if (likely(rtv != nullptr)) {
+          if (likely(!rts->IsNull())) {
             D3D9CommonTexture* dstTexture = rts->GetCommonTexture();
 
             // Formats with a component mapping (A8, A8L8, A4R4G4B4) store
             // the colour in other channels (util MapClearColor).
             MtlClearValue rtClear = clearValueColor;
             MapClearColor(dstTexture->GetMapping().Swizzle, rtClear.color.float32);
-            ClearImageView(alignment, offset, extent, rtv, MtlAspectColor, rtClear);
+            clearSurface(rts.ptr(), MtlAspectColor, rtClear);
 
             if (dstTexture->IsAutomaticMip())
               MarkTextureMipsDirty(dstTexture);
@@ -4592,6 +4677,8 @@ namespace dxvk {
         return hr;
     }
 
+    if (unlikely(m_scene.active()))
+      ReleaseSceneScale();
     hr = ResetSwapChain(pPresentationParameters, pFullscreenDisplayMode);
     if (FAILED(hr))
       return hr;
@@ -5108,7 +5195,7 @@ namespace dxvk {
     if (unlikely(m_deviceLostState != D3D9DeviceLostState::Ok))
       Flags &= ~D3DLOCK_DISCARD;
 
-    if (unlikely(!desc.IsLockable))
+    if (unlikely(!desc.IsLockable || desc.isSceneScaled()))
       return D3DERR_INVALIDCALL;
 
     if (unlikely(pBox != nullptr)) {
@@ -6902,6 +6989,71 @@ namespace dxvk {
   }
 
 
+  void D3D9DeviceEx::ReleaseSceneScale() {
+    m_scene = {};
+    m_nativeBB = nullptr;
+    m_sceneBB = nullptr;
+    m_sceneDS = nullptr;
+  }
+
+
+  void D3D9DeviceEx::ResetSceneScale() {
+    auto* bb = m_implicitSwapchain->GetBackBuffer(0);
+    if (!bb)
+      return;
+    auto* tex = bb->GetCommonTexture();
+    if (!tex->GetImage() || tex->GetImage()->format != MtlFormat::BGRA8Unorm)
+      return;
+    m_scene.reset(bb->GetSurfaceExtent(), tex->GetImage()->info().sampleCount, m_d3d9Options.sceneScale);
+    if (!m_scene.active())
+      return;
+
+    auto allocate = [this](D3D9Surface* surface, Com<D3D9Surface, false>& shadow) {
+      auto desc = *surface->GetCommonTexture()->Desc();
+      desc.IsBackBuffer = false;
+      desc.IsLockable = false;
+      desc.sceneExtent = m_scene.scaled;
+      shadow = new D3D9Surface(this, &desc, IsExtended(), nullptr, nullptr);
+      m_losableResourceCounter++;
+      m_initializer->InitTexture(shadow->GetCommonTexture());
+    };
+    try {
+      allocate(bb, m_sceneBB);
+      if (m_autoDepthStencil)
+        allocate(m_autoDepthStencil.ptr(), m_sceneDS);
+      m_nativeBB = bb;
+    } catch (const DxvkError& e) {
+      Logger::warn(str::format("Scene scaling disabled: ", e.message()));
+      ReleaseSceneScale();
+    }
+  }
+
+
+  D3D9Surface* D3D9DeviceEx::SceneSurface(D3D9Surface* surface) const {
+    if (unlikely(m_scene.inScene())) {
+      if (surface == m_nativeBB)
+        return m_sceneBB.ptr();
+      if (surface == m_autoDepthStencil.ptr())
+        return m_sceneDS.ptr();
+    }
+    return surface;
+  }
+
+
+  void D3D9DeviceEx::FinishSceneScale(const char* trigger, bool present) {
+    if (!m_scene.finish(present))
+      return;
+
+    EmitCs([src = m_sceneBB->GetCommonTexture()->GetSampleView(false),
+            dst = m_nativeBB->GetRenderTargetView(false),
+            scale = m_d3d9Options.sceneScale, trigger] (MtlContext* ctx) {
+      ctx->upscaleTexture(src, dst, scale, trigger);
+    });
+    m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
+    m_dirty.set(D3D9DeviceDirtyFlag::ViewportScissor);
+  }
+
+
   void D3D9DeviceEx::BindFramebuffer() {
     m_dirty.clr(D3D9DeviceDirtyFlag::Framebuffer);
 
@@ -6913,7 +7065,7 @@ namespace dxvk {
 
     uint32_t sampleCount = 1u;
     MtlExtent2D renderArea = { 0u, 0u };
-    const D3D9CommonTexture* rt0 = GetCommonTexture(m_state.renderTargets[0].ptr());
+    const D3D9CommonTexture* rt0 = GetCommonTexture(SceneSurface(m_state.renderTargets[0].ptr()));
     if (likely(rt0 != nullptr && !rt0->IsNull())) {
       const MtlImageInfo& rt0Info = rt0->GetImage()->info();
       sampleCount = rt0Info.sampleCount;
@@ -6921,7 +7073,8 @@ namespace dxvk {
     }
 
     if (m_state.depthStencil != nullptr) {
-      const D3D9CommonTexture* ds = m_state.depthStencil->GetCommonTexture();
+      auto* depth = SceneSurface(m_state.depthStencil.ptr());
+      const D3D9CommonTexture* ds = depth->GetCommonTexture();
       const MtlImageInfo& dsInfo = ds->GetImage()->info();
 
       uint32_t boundRTCount = 0;
@@ -6958,7 +7111,7 @@ namespace dxvk {
 
         readOnly &= !m_state.depthStencil->GetCommonTexture()->HasBeenTransitionedToHazardLayout();
 
-        attachments.depthStencil = m_state.depthStencil->GetDepthStencilView(!readOnly);
+        attachments.depthStencil = depth->GetDepthStencilView(!readOnly);
       }
     }
 
@@ -6966,7 +7119,8 @@ namespace dxvk {
       if (!HasRenderTargetBound(i))
         continue;
 
-      const D3D9CommonTexture* rt = m_state.renderTargets[i]->GetCommonTexture();
+      auto* color = SceneSurface(m_state.renderTargets[i].ptr());
+      const D3D9CommonTexture* rt = color->GetCommonTexture();
       const MtlImageInfo& rtInfo = rt->GetImage()->info();
       if (unlikely(rtInfo.extent.width != renderArea.width
           || rtInfo.extent.height != renderArea.height
@@ -6993,7 +7147,7 @@ namespace dxvk {
       if (hasHazard && !writtenTo)
         continue;
 
-      attachments.color[i] = m_state.renderTargets[i]->GetRenderTargetView(srgb);
+      attachments.color[i] = color->GetRenderTargetView(srgb);
     }
 
     MtlAspectMask feedbackLoopAspects = 0u;
@@ -7063,6 +7217,12 @@ namespace dxvk {
     }
     else {
       state.scissor = MtlRect{ uint32_t(vp.X), uint32_t(vp.Y), vp.Width, vp.Height };
+    }
+
+    if (unlikely(m_d3d9Options.sceneScale)) {
+      auto* rt = SceneSurface(m_state.renderTargets[0].ptr());
+      if (rt && rt->GetCommonTexture()->Desc()->isSceneScaled())
+        backend::fx::scaleViewport(state, rt->GetSurfaceExtent(), rt->GetCommonTexture()->Desc()->sceneExtent);
     }
 
     EmitCs([
@@ -7652,6 +7812,13 @@ namespace dxvk {
       if (PrimitiveType != D3DPT_FORCE_DWORD)
         m_statsWindow.frontend.noteDraw(m_state.vertexDecl->GetStreamMask(), UploadVBOs,
           m_dirty.test(D3D9DeviceDirtyFlag::VertexBuffers), m_vbSlotTracking.uploadPerDraw);
+    }
+    if (unlikely(m_scene.inScene()) && PrimitiveType != D3DPT_FORCE_DWORD
+     && m_state.renderTargets[0].ptr() == m_nativeBB) {
+      bool depth = m_state.renderStates[D3DRS_ZENABLE] != FALSE;
+      float bias = bit::cast<float>(m_state.samplerStates[0][D3DSAMP_MIPMAPLODBIAS]);
+      if (m_scene.drawBackbuffer(depth, bias))
+        FinishSceneScale(depth ? "bias" : "z-off");
     }
     // discardDepthAtPresent: a draw with the implicit depth-stencil bound uses it (false in every frame
     // once its first use is known, and always without the field)
@@ -9305,6 +9472,9 @@ namespace dxvk {
       // non-Ex path drops it), so neither the flag's discard nor discardDepthAtPresent applies to it
       m_autoDepthStencil = nullptr;
     }
+
+    if (unlikely(m_d3d9Options.sceneScale))
+      ResetSceneScale();
 
     if (!IsExtended()) {
       SetRenderTarget(0, m_implicitSwapchain->GetBackBuffer(0));
