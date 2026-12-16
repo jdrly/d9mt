@@ -207,14 +207,19 @@ static constexpr uint64_t Chunk = 64u << 10;
 static void earlyRetireWhileRecording() {
   Harness h(Chunk);
   const obj_handle_t a = h.front;
-  h.alloc(60u << 10);
+  const auto first = h.alloc(60u << 10);
+  CHECK(h.ring.inCurrentChunk(first.gpuAddress));
   h.submit();
+  CHECK(!h.ring.inCurrentChunk(first.gpuAddress));
   h.gpuComplete(1u);
   h.complete();
   CHECK(h.ring.liveChunks() == 1u);
 
-  h.alloc(1u << 10);            // CB 2 uses A ...
-  h.alloc(60u << 10);           // ... and rotates it out (B)
+  const auto slice = h.alloc(1u << 10);
+  CHECK(h.ring.inCurrentChunk(slice.gpuAddress));
+  const auto next = h.alloc(60u << 10);
+  CHECK(!h.ring.inCurrentChunk(slice.gpuAddress));
+  CHECK(h.ring.inCurrentChunk(next.gpuAddress));
   CHECK(h.front != a);
   h.complete();                 // endFrame() before CB 2 is submitted
   CHECK(h.ring.liveChunks() == 2u);

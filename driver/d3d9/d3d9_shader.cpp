@@ -137,7 +137,8 @@ namespace dxvk {
 
       m_fn->library = lib->library;
       ApplyCbvSlotMap(m_fn.ptr(), cbvMap);
-      if (m_program->m_device->appProfile().abUsedMask)
+      const AppProfile& app = m_program->m_device->appProfile();
+      if (app.abUsedMask || app.abSkipEqual)
         m_fn->abCbvMask = ab::cbvMask(m_fn->abWords, m_fn->cbvSlotMap.size());
       // The IR just compiled came from this backend's phase A, so it has the
       // depth-bias rewrite exactly when the backend says so.
