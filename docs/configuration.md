@@ -215,16 +215,18 @@ passes have their own load/store rules).
 ## Performance overlay
 
 Set these variables before starting the game. d9mt reads them when it creates the first device.
-For example, `D9MT_OVERLAY=fps,frametime,gpu`, `D9MT_OVERLAY_POS=top-right` and
-`D9MT_OVERLAY_OFFSET=-12,12` place three lines just inside the upper right corner.
+For example, `D9MT_OVERLAY=fps,frametime,gpu` and `D9MT_OVERLAY_POS=top-right` place three lines
+just inside the upper right corner.
 Names ignore case and surrounding whitespace. Repeated lines appear once. Unknown names
 produce one warning and are ignored. With no recognized lines the overlay stays off.
 Invalid position, offset or scale values warn once and use the respective defaults.
 
 Choose `top-left`, `top-center`, `top-right`, `center-left`, `center`, `center-right`,
 `bottom-left`, `bottom-center` or `bottom-right`. The compact forms such as `topcenter`
-and `centered` work too. Positive offsets move right and down. The overlay follows the
-drawable's backing scale and shrinks or moves to fit after a resize.
+and `centered` work too. The default inset is 12 points from each anchored edge and scales
+with the text. Centered axes have no inset. Offsets apply afterward in points, with positive
+values moving right and down. The overlay follows the drawable's backing scale and shrinks or moves
+to fit after a resize.
 
 The text updates about four times a second. Each visible Metal present draws it over the
 final image, including after scaling or MetalFX. Backbuffer dumps happen earlier.
@@ -234,15 +236,16 @@ The overlay works independently of `D9MT_PROFILE`.
   the rate and mean milliseconds since the last update. The 1% low is 1000 divided by
   the mean milliseconds of the slowest 1% of the last 300 intervals, rounding the sample
   count up. Skipped presents, window switches, resets and gaps over a second restart sampling.
-- `gpu` shows the latest complete frame span from earliest GPU start to latest end,
-  including gaps between commits. Feedback is asynchronous. Missing, invalid or disabled
-  feedback (`D9MT_COMMIT_FEEDBACK=0`) shows as N/A. History holds eight frames with up
-  to 64 commits each.
+- `gpu` shows the latest complete frame's GPU time in milliseconds. Overlapping commit
+  intervals count once and gaps between commits are excluded. Feedback is asynchronous.
+  Missing, invalid or disabled feedback (`D9MT_COMMIT_FEEDBACK=0`) shows as N/A, as do
+  frames with more than 64 commits. History holds eight frames.
 - `draws` counts draw arguments recorded between samples, including batched draws.
 - `cpu` measures wall milliseconds on the CS thread from dequeuing the present through
   drawable acquisition and the final copy or scale, before overlay encoding and submission.
 - `switches` shows the app profile and its flush cap, pixel shader prefetch and frame lead.
-- `version` identifies the d9mt build by the first eight hex digits of the bridge's LC_UUID.
+- `version` identifies the d9mt build as `D9MT` followed by the first eight hex digits of the
+  Git commit, falling back to the bridge's LC_UUID prefix when Git metadata is unavailable.
 
 ## Present deadline
 

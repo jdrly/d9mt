@@ -4110,6 +4110,9 @@ _MetalDrawable_overlayScale(void *obj) {
 
 static uint32_t
 overlay_build(void) {
+#ifdef D9MT_OVERLAY_BUILD
+  return D9MT_OVERLAY_BUILD;
+#else
   Dl_info info;
   if (!dladdr((void *)&overlay_build, &info))
     return 0;
@@ -4123,6 +4126,7 @@ overlay_build(void) {
     cmd = (const struct load_command *)((const char *)cmd + cmd->cmdsize);
   }
   return 0;
+#endif
 }
 
 static id<MTLTexture>
