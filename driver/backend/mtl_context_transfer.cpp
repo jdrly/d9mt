@@ -1128,21 +1128,22 @@ namespace dxvk::backend {
     return slot;
   }
 
-  bool MtlContextImpl::presentUpscale(const MtlAcquiredDrawable& drawable, const Rc<MtlTexture>& src) {
+  WMTFXStatus MtlContextImpl::presentUpscale(const MtlAcquiredDrawable& drawable,
+                                              const Rc<MtlTexture>& src, MtlRect fit) {
     static const bool enabled = fx::enabled(std::getenv("D9MT_METALFX"));
     const auto& dst = drawable.texture;
-    if (!enabled || m_fx.unsupported || !src || !dst || !drawable.view || m_fxPrefix)
-      return false;
+    if (!enabled || m_fx.unsupported)
+      return WMTFXUnsupported;
+    if (!src || !dst || !drawable.view || m_fxPrefix)
+      return WMTFXInvalid;
     const MtlSize se = src->extent, de = dst->extent;
     if (src->format != MtlFormat::BGRA8Unorm || dst->format != src->format ||
         src->info().type != MtlImageType::e2D || src->info().sampleCount != 1 ||
         src->info().numLayers != 1 || dst->info().sampleCount != 1 ||
-        !fx::eligible(se.width, se.height, de.width, de.height))
-      return false;
+        !fx::eligible(se.width, se.height, fit.width, fit.height))
+      return WMTFXInvalid;
 
-    const fx::Key key = { se.width, se.height, de.width, de.height };
-    if (m_fx.blocked && m_fx.key == key)
-      return false;
+    const fx::Key key = { se.width, se.height, fit.width, fit.height };
     if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
       prof::bump(prof::CntPassCloseXfer);
       closePass();
@@ -1158,7 +1159,7 @@ namespace dxvk::backend {
     if (!slot) {
       if (m_fx.slots.back())
         logFx(WMTFXPressure);
-      return false;
+      return m_fx.failure;
     }
 
     auto tail = WmtCommandBuffer::adopt(MTLDevice_newMTL4CommandBuffer(m_device->wmtDevice()));
@@ -1167,9 +1168,10 @@ namespace dxvk::backend {
       MTL4CommandAllocator_reset(slot->allocator.handle());
     if (!tail || !MTL4CommandBuffer_encodeSpatialScale(tail.handle(), slot->allocator.handle(),
           slot->scaler.handle(), src->texture.tex, output->texture.tex)) {
-      m_fx.blocked = true;
+      m_fx.slots = {};
+      m_fx.fail(WMTFXEncodeFailed);
       logFx(WMTFXEncodeFailed);
-      return false;
+      return WMTFXEncodeFailed;
     }
 
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
@@ -1191,18 +1193,19 @@ namespace dxvk::backend {
     lifetime::noteUse(src->texture.tex, m_currentSerial, lifetime::Use::Sampled);
     lifetime::noteUse(output->texture.tex, m_currentSerial, lifetime::Use::CopyDst);
 
-    if (fx::copyAllowed(drawable.framebufferOnly, output->format, dst->format)) {
+    const bool bars = fit.width != de.width || fit.height != de.height;
+    if (!bars && fx::copyAllowed(drawable.framebufferOnly, output->format, dst->format)) {
       copyTexture(dst, {}, {}, output, {}, {}, de);
     } else {
-      MtlOffset3D box[2] = { {0, 0, 0}, {int32_t(de.width), int32_t(de.height), 1} };
-      if (!tryBlitTextureView(drawable.view, box, slot->output, box, MtlSamplerFilter::Nearest)) {
-        m_fx.blocked = true;
+      MtlOffset3D dstBox[2], srcBox[2];
+      fx::blitBoxes(fit, fit.width, fit.height, dstBox, srcBox);
+      if (!blitTextureView(drawable.view, dstBox, slot->output, srcBox, MtlSamplerFilter::Nearest, bars)) {
         logFx(WMTFXInvalid);
-        return false;
+        return WMTFXInvalid;
       }
     }
     logFx(WMTFXSuccess);
-    return true;
+    return WMTFXSuccess;
   }
 
   namespace {
@@ -1938,13 +1941,7 @@ namespace dxvk::backend {
 
   bool MtlContextImpl::blitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
                                        const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
-                                       MtlSamplerFilter filter) {
-    return tryBlitTextureView(dstView, dstOffsets, srcView, srcOffsets, filter);
-  }
-
-  bool MtlContextImpl::tryBlitTextureView(const Rc<MtlTextureView>& dstView, const MtlOffset3D dstOffsets[2],
-                                       const Rc<MtlTextureView>& srcView, const MtlOffset3D srcOffsets[2],
-                                       MtlSamplerFilter filter) {
+                                       MtlSamplerFilter filter, bool clearBars) {
     if (dstView == nullptr || srcView == nullptr
      || dstView->image == nullptr || srcView->image == nullptr)
       return false;
@@ -2014,7 +2011,9 @@ namespace dxvk::backend {
 
     WMTRenderPassInfo info = {};
     info.colors[0].texture      = dstTv->view.tex;
-    info.colors[0].load_action  = WMTLoadActionLoad;
+    info.colors[0].load_action  = clearBars ? WMTLoadActionClear : WMTLoadActionLoad;
+    if (clearBars)
+      info.colors[0].clear_color = { 0.0, 0.0, 0.0, 1.0 };
     info.colors[0].store_action = WMTStoreActionStore;
     info.render_target_width    = dstExtent.width;
     info.render_target_height   = dstExtent.height;

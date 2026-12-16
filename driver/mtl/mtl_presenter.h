@@ -57,6 +57,9 @@ namespace dxvk {
 
   public:
 
+    bool managedHost() const { return m_managedHost; }
+    const auto& traceTarget() const { return m_traceTarget; }
+
     screen::PresentTrace* trace() const { return m_trace.get(); }
 
     virtual ~MtlPresenter() { }
@@ -123,6 +126,8 @@ namespace dxvk {
 
   protected:
 
+    bool m_managedHost = false;
+    std::shared_ptr<const MtlPresentTarget> m_traceTarget;
     std::unique_ptr<screen::PresentTrace> m_trace;
   };
 

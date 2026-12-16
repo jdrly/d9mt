@@ -583,7 +583,7 @@ static void testMetalFX() {
     fx::record(held, slot, slot, slot, i);
   }
   assert(!pool.acquire(key, 1, create));
-  assert(!pool.acquire(key, 4, create) && attempts == 3);
+  assert(pool.acquire(key, 4, create) == first && attempts == 3);
   key[2] += 16;
   key[3] += 9;
   const uint64_t bytes = 40ull << 20;

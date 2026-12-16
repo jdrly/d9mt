@@ -1868,10 +1868,31 @@ WINEMETAL_API bool MTL4CommandBuffer_encodeSpatialScale(obj_handle_t cmdbuf, obj
 
 WINEMETAL_API bool MTLDevice_supportsFXTemporalScaler(obj_handle_t device);
 
+#define WMT_FX_HOST_MAGIC 0x4858464Du
+#define WMT_FX_HOST_VERSION 1u
+
+struct WMTMetalFXHostSnapshot {
+  uint32_t magic, version, active, generation;
+  uint32_t client_w, client_h, host_w, host_h;
+  uint32_t fit_x, fit_y, fit_w, fit_h;
+  double backing_scale;
+};
+STATIC_ASSERT(sizeof(WMTMetalFXHostSnapshot) == 56);
+
+static inline bool WMTFXValidHost(const struct WMTMetalFXHostSnapshot *h, uint32_t generation) {
+  return h && h->magic == WMT_FX_HOST_MAGIC && h->version == WMT_FX_HOST_VERSION
+      && h->active == 1 && h->generation && h->generation >= generation
+      && h->client_w && h->client_h && h->fit_w && h->fit_h
+      && h->fit_w <= h->host_w && h->fit_x <= h->host_w - h->fit_w
+      && h->fit_h <= h->host_h && h->fit_y <= h->host_h - h->fit_h
+      && h->backing_scale > 0 && __builtin_isfinite(h->backing_scale);
+}
+
 struct WMTLayerBacking {
   double backing_scale;
   double bounds_width;
   double bounds_height;
+  struct WMTMetalFXHostSnapshot host;
 };
 
 struct WMTLayerProps {
@@ -1887,7 +1908,7 @@ struct WMTLayerProps {
   uint32_t query_backing;
   struct WMTLayerBacking backing;
 };
-STATIC_ASSERT(sizeof(WMTLayerProps) == 72);
+STATIC_ASSERT(sizeof(WMTLayerProps) == 128);
 
 WINEMETAL_API void MetalLayer_setProps(obj_handle_t layer, const struct WMTLayerProps *props);
 

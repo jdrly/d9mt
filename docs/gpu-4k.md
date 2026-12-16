@@ -556,12 +556,26 @@ On `main`, StretchRect with a filter between two render-target textures of diffe
 ### MetalFX present
 
 Only `D9MT_METALFX=1` requests spatial scaling. Full-frame, single-sample SDR BGRA8
-inputs smaller than the drawable in both dimensions and with the same aspect ratio
+inputs scaled up by the same factor on both axes (greater than 1 and at most 2)
 use perceptual processing. A same-size present skips MetalFX.
 
 With the switch off, the drawable follows the Wine client rectangle. With it on,
 the main thread publishes the window backing scale and layer bounds together.
-The presenter rounds the bounds times that scale to pixels. It uses this size
+When Wine supplies a managed fullscreen host, the layer's `d9mtMetalFXHost`
+property carries the 56-byte v1 `WMTMetalFXHostSnapshot` as NSData. The main
+queue validates it and publishes it with the backing geometry. While active,
+the host pixel size and scale survive client resizes and vsync changes.
+
+For full presents, the CS thread fits the resolved backbuffer B into the
+acquired drawable D, rounding down and leaving any odd spare pixel on the
+right or bottom. This rectangle V also defines the linear fallback, even
+for a 3× upscale or an aspect ratio changed by rounding. For inset V the
+last pass clears D opaque black and draws the scaler output 1:1 with nearest
+sampling, or B with linear sampling. The overlay still draws last across D.
+`D9MT_METALFX_TRACE=1` logs changes to these sizes, the client C, target P,
+host generation, scale, route and fallback reason.
+
+Without a managed host the presenter rounds the bounds times that scale to pixels. It uses this size
 on Retina when it exceeds the client size at the same aspect ratio, up to 2×
 per axis and within the device texture limit. A client already in physical
 pixels stays at its own size. The swapchain uses the acquired texture extent,
@@ -572,8 +586,8 @@ input and output dimensions. Each slot has a command allocator. A slot is reusab
 only after its serial completes. A single 128 MiB private Metal heap per device
 bounds all outputs, including old sizes still held by submissions or residency.
 It is allocated on demand and stays until device teardown. The cap excludes MetalFX's
-internal allocations. A busy pool or failed allocation or encode selects linear blits
-until the dimensions change. Missing API support disables further attempts.
+internal allocations. Busy slots become reusable at retirement. Allocation and
+encode failures fall back to linear and delay new allocations for eight attempts. Missing API support disables further attempts.
 
 The scaler records into a separate command buffer so an exception can discard that
 buffer before submission. The original buffer, including deferred renders and resolves,
@@ -583,18 +597,6 @@ renders a 1:1 nearest blit for a framebuffer-only drawable. The transfer and can
 share the scaler's command buffer. The submission holds the source, slot and drawable
 until retirement (ADR-0001).
 
-Run the geometry regression with the presenter's method and a fake asynchronous
-layer from the repository root. Compile the same test with an i686 Windows
-compiler (compile only) to check the WoW64 layout.
-
-```sh
-mkdir -p build/geometry
-sed -n '/^    const bool *m_metalFX/,/^    double *m_geomSeenH/p
-  /^    void syncLayerGeometry/,/^    }$/ { s/) override {/) {/; p; }' \
-  driver/backend/mtl_presenter_impl.cpp > build/geometry/sync.inc
-c++ -std=c++17 -Ibuild/geometry -fsanitize=address,undefined -fno-sanitize-recover=all \
-  test/native/metalfx_geometry.cpp -o build/geometry/check
-env -u D9MT_METALFX build/geometry/check
-D9MT_METALFX=0 build/geometry/check
-D9MT_METALFX=1 build/geometry/check
-```
+Run `scripts/run-native-tests.sh` for the geometry regression, including the
+presenter's method against a fake asynchronous layer. To check the WoW64 layout
+afterwards, run `i686-w64-mingw32-g++ -std=c++17 -Ibuild/native-tests -fsyntax-only test/native/metalfx_geometry.cpp`.

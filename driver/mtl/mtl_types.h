@@ -267,6 +267,11 @@ namespace dxvk {
     int32_t x = 0, y = 0;
   };
 
+  struct MtlPresentTarget {
+    uint32_t generation, clientW, clientH, width, height;
+    double scale;
+  };
+
   struct MtlRect {
     uint32_t x = 0, y = 0, width = 0, height = 0;
   };

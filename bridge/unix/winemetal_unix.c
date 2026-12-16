@@ -4370,6 +4370,7 @@ _MetalLayer_setProps(void *obj) {
 @interface D9mtLayerBacking : NSObject {
 @public
   _Atomic bool pending;
+  uint32_t generation;
 }
 @property(atomic) struct WMTLayerBacking snapshot;
 @end
@@ -4403,9 +4404,22 @@ _MetalLayer_getProps(void *obj) {
       dispatch_async(dispatch_get_main_queue(), ^{
         NSView *view = [layer.delegate isKindOfClass:NSView.class] ? (NSView *)layer.delegate : nil;
         CGSize bounds = layer.bounds.size;
-        backing.snapshot = (struct WMTLayerBacking){
-          view.window.backingScaleFactor, bounds.width, bounds.height
+        struct WMTLayerBacking next = {
+          view.window.backingScaleFactor, bounds.width, bounds.height, {0}
         };
+        @try {
+          NSData *data = [layer valueForKey:@"d9mtMetalFXHost"];
+          if ([data isKindOfClass:NSData.class] && data.length == sizeof(next.host)) {
+            struct WMTMetalFXHostSnapshot host;
+            [data getBytes:&host length:sizeof(host)];
+            if (WMTFXValidHost(&host, backing->generation)) {
+              backing->generation = host.generation;
+              next.host = host;
+            }
+          }
+        } @catch (NSException *exception) {
+        }
+        backing.snapshot = next;
         atomic_store(&backing->pending, false);
       });
     }

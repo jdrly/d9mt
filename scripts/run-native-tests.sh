@@ -228,6 +228,10 @@ skip() { # <name> <owner>
   echo "$1: skipped, run by $2"
 }
 
+sed -n '/^    const bool *m_metalFX/,/^    double *m_geomSeenH/p
+  /^    void syncLayerGeometry/,/^    }$/ { s/) override {/) {/; p; }' \
+  driver/backend/mtl_presenter_impl.cpp > "$OUT/sync.inc" || exit 1
+host metalfx_geometry -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT" test/native/metalfx_geometry.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp
 host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp
 host block_fill_test -I driver test/native/block_fill_test.cpp

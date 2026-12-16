@@ -103,7 +103,7 @@ namespace dxvk::backend {
       }
       // A parked drawable has the old size/format.
       dropParkedDrawable();
-      applyProps("recreate");
+      applyProps("recreate", m_managedHost);
     }
 
     void setSyncInterval(uint32_t syncInterval) override {
@@ -134,14 +134,30 @@ namespace dxvk::backend {
         const double pw = std::round(backing.bounds_width * factor);
         const double ph = std::round(backing.bounds_height * factor);
         const auto limit = m_device->deviceInfo().maxTextureSize2D;
-        if (factor == 1.0 || (factor > 1.0 && pw == w && ph == h)) {
+        const auto& host = backing.host;
+        m_managedHost = host.active && host.host_w <= limit && host.host_h <= limit;
+        if (m_managedHost) {
+          w = host.host_w;
+          h = host.host_h;
+          scale = host.backing_scale;
+        } else if (factor == 1.0 || (factor > 1.0 && pw == w && ph == h)) {
           scale = factor;
         } else if (factor > 1.0 && pw > 0 && ph > 0 && pw <= limit && ph <= limit
-                && pw <= 2 * w && ph <= 2 * h
                 && fx::eligible(clientWidth, clientHeight, uint32_t(pw), uint32_t(ph))) {
           w = pw;
           h = ph;
           scale = factor;
+        }
+
+        if (m_fxTrace) {
+          const auto generation = m_managedHost ? host.generation : 0u;
+          const auto targetScale = scale ? scale : cur.contents_scale;
+          const auto& last = m_traceTarget;
+          if (!last || last->generation != generation || last->clientW != clientWidth
+           || last->clientH != clientHeight || last->width != w || last->height != h
+           || last->scale != targetScale)
+            m_traceTarget = std::make_shared<MtlPresentTarget>(MtlPresentTarget{
+              generation, clientWidth, clientHeight, uint32_t(w), uint32_t(h), targetScale });
         }
       }
 
@@ -397,6 +413,7 @@ namespace dxvk::backend {
 
     // App thread only (syncLayerGeometry / applyProps).
     const bool                m_metalFX = fx::enabled(std::getenv("D9MT_METALFX"));
+    const bool                m_fxTrace = m_metalFX && fx::enabled(std::getenv("D9MT_METALFX_TRACE"));
     double                    m_geomReqW  = 0.0;
     double                    m_geomReqH  = 0.0;
     double                    m_geomReqScale = 0.0;
