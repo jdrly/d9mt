@@ -83,12 +83,18 @@ echo "[bridge] unix winemetal.so"
 for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/dxso_stubs.c" \
            "$BR/unix/air_cache.c" "$BR/unix/air_cache_lineage.c"; do
   obj="$OBJ/$(basename "$src").o"
-  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
-    echo "[cc] ${src#$BR/}"
-    csrc="$src"
-    [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
-    ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$csrc" -o "$obj"
+  flags=("${CFLAGS_UNIX[@]}")
+  if [ "$src" = "$BR/unix/winemetal_unix.c" ]; then
+    if [ -e "$V2/.git" ] && revision=$(git rev-parse --verify HEAD 2>/dev/null); then
+      flags+=("-DD9MT_OVERLAY_BUILD=0x${revision:0:8}u")
+    fi
+  elif [ -f "$obj" ] && [ ! "$src" -nt "$obj" ]; then
+    continue
   fi
+  echo "[cc] ${src#$BR/}"
+  csrc="$src"
+  [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${flags[@]}" -c "$csrc" -o "$obj"
 done
 
 # exports: upstream's two tables + the d9mtair direct symbols (host testing)

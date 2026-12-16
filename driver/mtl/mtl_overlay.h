@@ -119,8 +119,10 @@ namespace dxvk::overlay {
     float pixel = std::min({2 * cfg.scale * backing, w / width, h / height});
     width = std::min(w, width * pixel);
     height = std::min(h, height * pixel);
-    auto origin = [backing](float room, unsigned anchor, int offset) {
-      return std::clamp(std::round(room * anchor / 2 + offset * backing), 0.f, room);
+    float inset = 6 * pixel;
+    auto origin = [backing, inset](float room, unsigned anchor, int offset) {
+      float start = anchor == 0 ? inset : anchor == 1 ? room / 2 : room - inset;
+      return std::clamp(std::round(start + offset * backing), 0.f, room);
     };
     return {origin(w - width, cfg.anchor % 3, cfg.x), origin(h - height, cfg.anchor / 3, cfg.y),
             width, height, pixel};
@@ -219,7 +221,7 @@ namespace dxvk::overlay {
       if (config.lines & Switches)
         line("%s", switches);
       if (config.lines & Version)
-        line("D9MT BUILD %08X", build);
+        line("D9MT %08X", build);
       quads[0] = {6.f * cols + 5, 9.f * rows + 4, 0, 0};
       elapsed = frames = 0;
       refresh = now + 250000000;

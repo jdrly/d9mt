@@ -220,8 +220,18 @@ static void testOverlay() {
     CHECK(c.anchor == i % 9 && c.x == 10 && c.y == -5 && c.scale == 1.5f);
     auto r = layout(c, 10, 4, 990, 640, 2);
     CHECK(r.pixel == 6 && r.width == 390 && r.height == 240);
-    CHECK(r.x == std::min(600, int(i % 3) * 300 + 20));
-    CHECK(r.y == std::max(0, int(i / 3 % 3) * 200 - 10));
+    unsigned x = i % 3, y = i / 3 % 3;
+    constexpr int scaledX[] = {36, 300, 564}, scaledY[] = {36, 200, 364};
+    CHECK(r.x == scaledX[x] + 20 && r.y == scaledY[y] - 10);
+    auto defaults = parse("fps", names[i], nullptr, nullptr, warn);
+    auto base = layout(defaults, 10, 4, 730, 480, 1);
+    constexpr int baseX[] = {12, 300, 588}, baseY[] = {12, 200, 388};
+    CHECK(base.x == baseX[x] && base.y == baseY[y]);
+    for (int offset : {-4096, 4096}) {
+      c.x = c.y = offset;
+      auto edge = layout(c, 10, 4, 990, 640, 2);
+      CHECK(edge.x == (offset < 0 ? 0 : 600) && edge.y == (offset < 0 ? 0 : 400));
+    }
     auto tiny = layout(c, 47, 7, 2, 1, 1);
     CHECK(tiny.x >= 0 && tiny.y >= 0 && tiny.width > 0 && tiny.height > 0);
     CHECK(tiny.x + tiny.width <= 2 && tiny.y + tiny.height <= 1);
@@ -258,8 +268,8 @@ static void testOverlay() {
     }
     return result;
   };
-  d.update(now, 0, 1, 0, 0x1234abcd);
-  CHECK(d.rows == 7 && row(2) == "GPU N/A" && row(6) == "D9MT BUILD 1234ABCD");
+  d.update(now, 0, 1, 0, 0x0123abcd);
+  CHECK(d.rows == 7 && row(2) == "GPU N/A" && row(6) == "D9MT 0123ABCD");
   for (unsigned i = 1; i <= 24; ++i)
     d.update(now += 10000000, i, 2, 5, 0);
   CHECK(row(0) == "FPS N/A");
@@ -273,6 +283,19 @@ static void testOverlay() {
 }
 
 static void testOverlayFeedback() {
+  auto active = [](std::initializer_list<OverlayCommit> commits) {
+    OverlayTiming timing = {};
+    auto& frame = timing.frames[1];
+    for (auto c : commits)
+      overlay_complete(&frame, overlay_reserve(&frame, 1), c.start, c.end);
+    return overlay_span(&timing, 2);
+  };
+  CHECK(active({{1, 2}}) == 1000);
+  CHECK(active({{1, 2}, {5, 7}}) == 3000);
+  CHECK(active({{8, 9}, {3, 5}, {1, 4}, {2, 3}}) == 5000);
+  for (OverlayCommit invalid : {OverlayCommit{0, 1}, {2, 2}, {2, 1}, {NAN, 1}, {1, INFINITY}})
+    CHECK(!active({{1, 2}, invalid}));
+
   OverlayTiming ring = {};
   auto& frame = ring.frames[1];
   auto a = overlay_reserve(&frame, 1);
@@ -290,7 +313,8 @@ static void testOverlayFeedback() {
   overlay_complete(&next, overlay_reserve(&next, 18), 0, 3);
   CHECK(!overlay_span(&ring, 19));
   for (unsigned i = 0; i < 64; ++i)
-    overlay_complete(&next, overlay_reserve(&next, 26), 5, 5.01);
+    overlay_complete(&next, overlay_reserve(&next, 26), 65 - i, 65.01 - i);
+  CHECK(std::abs(overlay_span(&ring, 27) - 640) < 1e-8);
   CHECK(!overlay_reserve(&next, 26) && !overlay_span(&ring, 27));
 }
 
