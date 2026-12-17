@@ -16,7 +16,7 @@ static int g_fail = 0;
 
 using Resolve = AppProfile (*)(const std::string&, const std::string&, AppProfileOverride&);
 
-constexpr AppProfileId G = AppProfileId::Generic, S = AppProfileId::Swtor;
+constexpr AppProfileId G = AppProfileId::Generic, S = AppProfileId::Swtor, W = AppProfileId::Swg;
 constexpr AppProfileOverride Unset = AppProfileOverride::Unset, Used = AppProfileOverride::Used,
                              Unknown = AppProfileOverride::Unknown, Legacy = AppProfileOverride::Legacy;
 
@@ -40,18 +40,38 @@ static const Case kCases[] = {
   { "C:\\Games\\swtor_x.exe",             "", G, Unset },
   { "C:\\Games\\swtor",                   "", G, Unset },
   { "C:\\Games\\swtor.exe\\",             "", G, Unset },
+  { "C:\\Games\\SwgClient_r.exe",         "", W, Unset },
+  { "C:\\Games\\SWGCLIENT_R.EXE",         "", W, Unset },
+  { "C:\\Games\\swgclient_r.exe",         "", W, Unset },
+  { "Z:/Users/player/Games/SwgClient_r.exe", "", W, Unset },
+  { "SwgClient_r.exe",                    "", W, Unset },
+  { "C:\\SwgClient_r\\code_clear.exe",    "", G, Unset },  // the folder's name doesn't count
+  { "C:\\Games\\SwgClient.exe",           "", G, Unset },
+  { "C:\\Games\\notSwgClient_r.exe",      "", G, Unset },
+  { "C:\\Games\\SwgClient_r.exe.bak",     "", G, Unset },
+  { "C:\\Games\\SwgClient_r.exe\\",       "", G, Unset },
   { "",                                   "", G, Unset },  // the path couldn't be read
   // The override wins when it names an app profile, in any case.
   { "C:\\Games\\code_clear.exe",     "swtor", S, Used },
   { "C:\\Games\\code_clear.exe",     "SWTOR", S, Used },
+  { "C:\\Games\\code_clear.exe",       "swg", W, Used },
+  { "C:\\Games\\code_clear.exe",       "SWG", W, Used },
+  { "C:\\Games\\code_clear.exe",       "Swg", W, Used },
   { "C:\\Games\\swtor.exe",        "generic", G, Used },
   { "C:\\Games\\swtor.exe",        "Generic", G, Used },
+  { "C:\\Games\\swtor.exe",            "swg", W, Used },
+  { "C:\\Games\\SwgClient_r.exe",  "generic", G, Used },
+  { "C:\\Games\\SwgClient_r.exe",    "swtor", S, Used },
   { "",                              "swtor", S, Used },
+  { "",                                "swg", W, Used },
   // Any other value is ignored: the exe decides.
   { "C:\\Games\\swtor.exe",          "bogus", S, Unknown },
+  { "C:\\Games\\SwgClient_r.exe",    "bogus", W, Unknown },
   { "C:\\Games\\code_clear.exe",     "bogus", G, Unknown },
   { "C:\\Games\\swtor.exe",         " swtor", S, Unknown },
+  { "C:\\Games\\SwgClient_r.exe",     " swg", W, Unknown },
   { "C:\\Games\\code_clear.exe",   "swtor.exe", G, Unknown },
+  { "C:\\Games\\code_clear.exe", "swgclient_r.exe", G, Unknown },
   { "C:\\Games\\code_clear.exe",         "1", G, Unknown },
 };
 
@@ -109,7 +129,7 @@ static AppProfile unknownIsGeneric(const std::string& path, const std::string& v
 }
 
 int main() {
-  for (auto id : { G, S }) {
+  for (auto id : { G, S, W }) {
     auto profile = appProfileFor(id);
     for (bool* field : { &profile.presentDeadline, &profile.drawVbRange, &profile.csConstants,
                          &profile.csRetryAppend, &profile.csQueueWake, &profile.abUsedMask, &profile.abSkipEqual,
@@ -149,7 +169,7 @@ int main() {
   CHECK(!passes("unknown=generic", unknownIsGeneric));
 
   // The names round-trip.
-  for (AppProfileId id : { G, S }) {
+  for (AppProfileId id : { G, S, W }) {
     AppProfileId back = id == G ? S : G;
     CHECK(parseAppProfile(appProfileName(id), back) && back == id);
   }
@@ -159,24 +179,33 @@ int main() {
   AppProfile p = resolveAppProfile("C:\\Users\\player\\Games\\swtor.exe", "", how);
   CHECK(appProfileLogLine(p, "C:\\Users\\player\\Games\\swtor.exe", how)
         == "d9mt: app profile swtor (exe swtor.exe)");
+  p = resolveAppProfile("C:\\Users\\player\\Games\\SwgClient_r.exe", "", how);
+  CHECK(appProfileLogLine(p, "C:\\Users\\player\\Games\\SwgClient_r.exe", how)
+        == "d9mt: app profile swg (exe SwgClient_r.exe)");
   p = resolveAppProfile("C:\\Games\\code_clear.exe", "", how);
   CHECK(appProfileLogLine(p, "C:\\Games\\code_clear.exe", how)
         == "d9mt: app profile generic (exe code_clear.exe)");
   p = resolveAppProfile("C:\\Games\\code_clear.exe", "swtor", how);
   CHECK(appProfileLogLine(p, "C:\\Games\\code_clear.exe", how)
         == "d9mt: app profile swtor (D9MT_APP_PROFILE, exe code_clear.exe)");
+  p = resolveAppProfile("C:\\Games\\code_clear.exe", "swg", how);
+  CHECK(appProfileLogLine(p, "C:\\Games\\code_clear.exe", how)
+        == "d9mt: app profile swg (D9MT_APP_PROFILE, exe code_clear.exe)");
   p = resolveAppProfile("C:\\Games\\code_clear.exe", "bogus", how);
   CHECK(appProfileLogLine(p, "C:\\Games\\code_clear.exe", how)
         == "d9mt: app profile generic (exe code_clear.exe)");
   p = resolveAppProfile("", "", how);
   CHECK(appProfileLogLine(p, "", how) == "d9mt: app profile generic (exe unknown)");
 
-  // Fields: swtor's values, generic's defaults, and the resolved app profile carries them.
-  CHECK(appProfileFor(S).staticBuffersDirect && !appProfileFor(G).staticBuffersDirect);
+  // Fields: swtor's values, generic's defaults (swg currently keeps generic's defaults), and the
+  // resolved app profile carries them.
+  CHECK(appProfileFor(S).staticBuffersDirect && !appProfileFor(W).staticBuffersDirect
+        && !appProfileFor(G).staticBuffersDirect);
   CHECK(!AppProfile().staticBuffersDirect);
-  CHECK(appProfileFor(S).inpassClear && !appProfileFor(G).inpassClear && !AppProfile().inpassClear);
-  CHECK(appProfileFor(S).keepPassOverClearVisit && !appProfileFor(G).keepPassOverClearVisit
-        && !AppProfile().keepPassOverClearVisit);
+  CHECK(appProfileFor(S).inpassClear && !appProfileFor(W).inpassClear
+        && !appProfileFor(G).inpassClear && !AppProfile().inpassClear);
+  CHECK(appProfileFor(S).keepPassOverClearVisit && !appProfileFor(W).keepPassOverClearVisit
+        && !appProfileFor(G).keepPassOverClearVisit && !AppProfile().keepPassOverClearVisit);
   for (const Case& c : kCases) {
     AppProfileOverride h = Unset;
     const AppProfile r = resolveAppProfile(c.exePath, c.value, h);
@@ -185,44 +214,57 @@ int main() {
     CHECK(r.keepPassOverClearVisit == (r.id == S));
     CHECK(r.psPrefetch == (r.id != S));
     CHECK(r.psIrPrefetch);
+    CHECK(r.sceneScale == (r.id == S));
     CHECK(r.flushCap == (r.id == S));
     CHECK(r.discardDepthAtPresent == (r.id == S));
     CHECK(r.dropUnusedDepthAttachment == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
     CHECK(!r.reorderShadowVisits);
+    CHECK(!r.clearVisitCarry);
     CHECK(!r.lowSpin);
+    CHECK(!r.presentFoldResolve);
   }
   {
     auto swtor = appProfileFor(S);
     auto generic = appProfileFor(G);
+    auto swg = appProfileFor(W);
     CHECK(applyPresentFoldResolve(generic, "1") == Unset && !generic.presentFoldResolve);
+    CHECK(applyPresentFoldResolve(swg, "1") == Unset && !swg.presentFoldResolve);
+    CHECK(applyPresentFoldResolve(swg, "yes") == Unset && !swg.presentFoldResolve);
     CHECK(applyPresentFoldResolve(swtor, "") == Unset && !swtor.presentFoldResolve);
     CHECK(applyPresentFoldResolve(swtor, "yes") == Unknown && !swtor.presentFoldResolve);
     CHECK(applyPresentFoldResolve(swtor, "1") == Used && swtor.presentFoldResolve);
     CHECK(applyPresentFoldResolve(swtor, "0") == Used && !swtor.presentFoldResolve);
     CHECK(applyLowSpin(generic, "1") == Unset && !generic.lowSpin);
+    CHECK(applyLowSpin(swg, "1") == Unset && !swg.lowSpin);
+    CHECK(applyLowSpin(swg, "yes") == Unset && !swg.lowSpin);
     CHECK(applyLowSpin(swtor, "") == Unset && !swtor.lowSpin);
     CHECK(applyLowSpin(swtor, "yes") == Unknown && !swtor.lowSpin);
     CHECK(applyLowSpin(swtor, "1") == Used && swtor.lowSpin);
     CHECK(applyLowSpin(swtor, "0") == Used && !swtor.lowSpin);
   }
-  CHECK(!appProfileFor(S).reorderShadowVisits && !appProfileFor(G).reorderShadowVisits
-        && !AppProfile().reorderShadowVisits);
-  CHECK(appProfileFor(S).constUploadAlign16 && !appProfileFor(G).constUploadAlign16
-        && !AppProfile().constUploadAlign16);
-  CHECK(appProfileFor(S).sceneScale && !appProfileFor(G).sceneScale && !AppProfile().sceneScale);
-  CHECK(appProfileFor(S).flushCap && !appProfileFor(G).flushCap && !AppProfile().flushCap);
-  CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(G).discardDepthAtPresent
-        && !AppProfile().discardDepthAtPresent);
-  CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(G).dropUnusedDepthAttachment
-        && !AppProfile().dropUnusedDepthAttachment);
-  // C5's two fields are the first whose generic value is on; psIrPrefetch keeps it in swtor.
-  CHECK(!appProfileFor(S).psPrefetch && appProfileFor(G).psPrefetch && AppProfile().psPrefetch);
-  CHECK(appProfileFor(S).psIrPrefetch && appProfileFor(G).psIrPrefetch && AppProfile().psIrPrefetch);
+  CHECK(!appProfileFor(S).reorderShadowVisits && !appProfileFor(W).reorderShadowVisits
+        && !appProfileFor(G).reorderShadowVisits && !AppProfile().reorderShadowVisits);
+  CHECK(appProfileFor(S).constUploadAlign16 && !appProfileFor(W).constUploadAlign16
+        && !appProfileFor(G).constUploadAlign16 && !AppProfile().constUploadAlign16);
+  CHECK(appProfileFor(S).sceneScale && !appProfileFor(W).sceneScale
+        && !appProfileFor(G).sceneScale && !AppProfile().sceneScale);
+  CHECK(appProfileFor(S).flushCap && !appProfileFor(W).flushCap
+        && !appProfileFor(G).flushCap && !AppProfile().flushCap);
+  CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(W).discardDepthAtPresent
+        && !appProfileFor(G).discardDepthAtPresent && !AppProfile().discardDepthAtPresent);
+  CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(W).dropUnusedDepthAttachment
+        && !appProfileFor(G).dropUnusedDepthAttachment && !AppProfile().dropUnusedDepthAttachment);
+  // C5's two fields are the first whose generic value is on; psIrPrefetch keeps it in swtor, and
+  // swg keeps both on.
+  CHECK(!appProfileFor(S).psPrefetch && appProfileFor(W).psPrefetch
+        && appProfileFor(G).psPrefetch && AppProfile().psPrefetch);
+  CHECK(appProfileFor(S).psIrPrefetch && appProfileFor(W).psIrPrefetch
+        && appProfileFor(G).psIrPrefetch && AppProfile().psIrPrefetch);
 
-  // A field's override: 1 and 0 set it either way on either app profile; empty and anything
+  // A field's override: 1 and 0 set it either way on every app profile; empty and anything
   // else leave it.
-  for (AppProfileId id : { G, S }) {
+  for (AppProfileId id : { G, S, W }) {
     const bool def = appProfileFor(id).staticBuffersDirect;
     struct { const char* v; bool want; AppProfileOverride how; } sw[] = {
       { "1", true, Used }, { "0", false, Used }, { "", def, Unset },
@@ -342,6 +384,10 @@ int main() {
   }
 
   // The fields' log line.
+  CHECK(appProfileFieldsLine(appProfileFor(W), Unset)
+        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
+           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off, dropUnusedDepthAttachment off,"
+           " constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
   AppProfile f = appProfileFor(S);
   CHECK(appProfileFieldsLine(f, Unset)
         == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"

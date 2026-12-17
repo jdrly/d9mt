@@ -112,3 +112,11 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   off pending Apple9/Apple10 hardware evidence): drawing shadow visits are reordered ahead of the
   open scene pass with lazy shadow-map backing renaming at first draw; its override
   `D9MT_REORDER_SHADOW_VISITS` (backing pool cap `D9MT_SHADOW_POOL_SIZE`).
+
+### Update as of 2026-12-17
+
+[ADR-0010](0010-swg-app-profile.md) (`proposed`) adds the `swg` app profile plumbing
+(`AppProfileId::Swg`, matched by `swgclient_r.exe` or `D9MT_APP_PROFILE=swg`, hash suite variant
+`appswg`) with every field kept at its `generic` default. SWGL therefore still runs the generic
+behaviour until ADR-0010 is accepted with SWGL evidence under ADR-0007. Every other game stays on
+`generic`.

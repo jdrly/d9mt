@@ -173,8 +173,10 @@ namespace dxvk::overlay {
     unsigned frames = 0;
 
     Display(Config cfg, const AppProfile& p) : config(cfg) {
+      const char* name = p.id == AppProfileId::Swtor ? "SWTOR"
+        : p.id == AppProfileId::Swg ? "SWG" : "GENERIC";
       std::snprintf(switches, sizeof(switches), "%s FLUSH %d PREFETCH %d LEAD %u",
-        p.id == AppProfileId::Swtor ? "SWTOR" : "GENERIC", p.flushCap, p.psPrefetch, p.limitFrameLead);
+        name, p.flushCap, p.psPrefetch, p.limitFrameLead);
     }
 
     void reset() {
