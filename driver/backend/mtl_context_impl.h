@@ -242,6 +242,8 @@ namespace dxvk::backend {
       uint64_t encodedDraws = 0;
       bool     dsUsed = false;   // a draw tested or wrote depth or stencil, wrote depth from the
                                  // pixel shader, or counted an occlusion query (dropUnusedDepthAttachment)
+      bool     dsSampled = false;       // a draw in this pass sampled the depth-stencil image
+      bool     dsClearedInPass = false; // an in-pass partial clear wrote a ShaderRead depth-stencil
       // m_attOpt only: the encoder is created when the pass ends (or its
       // commands must be encoded before), once its load/store actions are known.
       std::array<AttSlot, 6> att = { };
@@ -599,7 +601,10 @@ namespace dxvk::backend {
     void         realizeVisit();
     void         noteReorderFallback(ShadowFallbackReason reason);
     bool         drawWritesAnyColor(const PendingPass& p) const;
+    bool         drawSamplesMatching(const PendingPass* scene, const MtlTexture* extraForbidden) const;
     bool         drawSamplesTarget(const PendingPass& scene, const MtlTexture* extraForbidden) const;
+    bool         drawSamplesImage(const MtlTexture* img) const;
+    __attribute__((noinline, cold)) void closeIfDrawingSamplesDs();
     bool         shadowFrameFits();
     bool         admitShadowFrame(uint64_t completed);
     bool         renameShadowTexture(MtlTextureImpl* img);
