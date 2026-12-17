@@ -112,3 +112,13 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   off pending Apple9/Apple10 hardware evidence): drawing shadow visits are reordered ahead of the
   open scene pass with lazy shadow-map backing renaming at first draw; its override
   `D9MT_REORDER_SHADOW_VISITS` (backing pool cap `D9MT_SHADOW_POOL_SIZE`).
+
+### Update as of 2026-12-17
+
+[ADR-0010](0010-swg-app-profile.md) (`proposed`) adds a dedicated `swg` app profile
+(`AppProfileId::Swg`, matched by `swgclient_r.exe` or `D9MT_APP_PROFILE=swg`, hash suite variant
+`appswg`) answering the open question for SWGL. It enables `staticBuffersDirect`, `inpassClear`,
+`keepPassOverClearVisit`, `flushCap`, `dropUnusedDepthAttachment` and `constUploadAlign16`, while
+keeping SWTOR-specific and unproven fields (`sceneScale`, `discardDepthAtPresent`, `psPrefetch`,
+`psIrPrefetch`, `reorderShadowVisits`, `presentFoldResolve`, `lowSpin` and experimental switches)
+at their `generic` defaults. Every other game stays on `generic`.

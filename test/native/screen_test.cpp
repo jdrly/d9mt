@@ -277,6 +277,8 @@ static void testOverlay() {
   CHECK(row(0) == "FPS 100.0" && row(1) == "10.00 MS  1% LOW 100.0");
   CHECK(row(2) == "GPU 5.00 MS" && row(3) == "DRAWS 43" && row(4) == "CPU PRESENT 2.00 MS");
   CHECK(has(row(5), "SWTOR FLUSH 1"));
+  CHECK(std::string(Display(cfg, appProfileFor(AppProfileId::Swg)).switches) == "SWG FLUSH 1 PREFETCH 1 LEAD 0");
+  CHECK(std::string(Display(cfg, appProfileFor(AppProfileId::Generic)).switches) == "GENERIC FLUSH 0 PREFETCH 1 LEAD 0");
   d.reset();
   d.update(++now, 100, 1, 9, 0);
   CHECK(!d.intervals.count && row(0) == "FPS N/A" && row(2) == "GPU N/A" && row(3) == "DRAWS N/A");
