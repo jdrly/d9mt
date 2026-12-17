@@ -59,7 +59,10 @@ If two sources conflict, report the conflict instead of silently choosing one.
 ## Game-specific changes
 
 d9mt is tuned for SWTOR, and SWGL and every other game keep the generic path
-([ADR-0008](docs/adr/0008-tuned-for-swtor-behind-an-app-profile.md)). A change for SWTOR alone
+([ADR-0008](docs/adr/0008-tuned-for-swtor-behind-an-app-profile.md)). `SwgClient_r.exe` selects
+the `swg` app profile (`appswg` hash-suite variant, proposed in
+[ADR-0010](docs/adr/0010-swg-app-profile.md)), which currently keeps the generic field defaults
+until SWGL changes are verified under ADR-0007. A change for SWTOR alone
 adds a field to the app profile (`driver/mtl/mtl_app_profile.h`) with the generic value as its
 default, and reads it where the behaviour differs. Such a change leaves the hash suite
 frame-equal to base, runs the `appswtor` variant to show what it changes under the `swtor`

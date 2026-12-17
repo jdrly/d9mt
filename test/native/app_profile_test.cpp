@@ -197,28 +197,28 @@ int main() {
   p = resolveAppProfile("", "", how);
   CHECK(appProfileLogLine(p, "", how) == "d9mt: app profile generic (exe unknown)");
 
-  // Fields: swtor's and swg's values, generic's defaults, and the resolved app profile carries them.
-  CHECK(appProfileFor(S).staticBuffersDirect && appProfileFor(W).staticBuffersDirect
+  // Fields: swtor's values, generic's defaults (swg currently keeps generic's defaults), and the
+  // resolved app profile carries them.
+  CHECK(appProfileFor(S).staticBuffersDirect && !appProfileFor(W).staticBuffersDirect
         && !appProfileFor(G).staticBuffersDirect);
   CHECK(!AppProfile().staticBuffersDirect);
-  CHECK(appProfileFor(S).inpassClear && appProfileFor(W).inpassClear
+  CHECK(appProfileFor(S).inpassClear && !appProfileFor(W).inpassClear
         && !appProfileFor(G).inpassClear && !AppProfile().inpassClear);
-  CHECK(appProfileFor(S).keepPassOverClearVisit && appProfileFor(W).keepPassOverClearVisit
+  CHECK(appProfileFor(S).keepPassOverClearVisit && !appProfileFor(W).keepPassOverClearVisit
         && !appProfileFor(G).keepPassOverClearVisit && !AppProfile().keepPassOverClearVisit);
   for (const Case& c : kCases) {
     AppProfileOverride h = Unset;
     const AppProfile r = resolveAppProfile(c.exePath, c.value, h);
-    const bool tuned = r.id == S || r.id == W;
-    CHECK(r.staticBuffersDirect == tuned);
-    CHECK(r.inpassClear == tuned);
-    CHECK(r.keepPassOverClearVisit == tuned);
+    CHECK(r.staticBuffersDirect == (r.id == S));
+    CHECK(r.inpassClear == (r.id == S));
+    CHECK(r.keepPassOverClearVisit == (r.id == S));
     CHECK(r.psPrefetch == (r.id != S));
     CHECK(r.psIrPrefetch);
     CHECK(r.sceneScale == (r.id == S));
-    CHECK(r.flushCap == tuned);
+    CHECK(r.flushCap == (r.id == S));
     CHECK(r.discardDepthAtPresent == (r.id == S));
-    CHECK(r.dropUnusedDepthAttachment == tuned);
-    CHECK(r.constUploadAlign16 == tuned);
+    CHECK(r.dropUnusedDepthAttachment == (r.id == S));
+    CHECK(r.constUploadAlign16 == (r.id == S));
     CHECK(!r.reorderShadowVisits);
     CHECK(!r.clearVisitCarry);
     CHECK(!r.lowSpin);
@@ -245,15 +245,15 @@ int main() {
   }
   CHECK(!appProfileFor(S).reorderShadowVisits && !appProfileFor(W).reorderShadowVisits
         && !appProfileFor(G).reorderShadowVisits && !AppProfile().reorderShadowVisits);
-  CHECK(appProfileFor(S).constUploadAlign16 && appProfileFor(W).constUploadAlign16
+  CHECK(appProfileFor(S).constUploadAlign16 && !appProfileFor(W).constUploadAlign16
         && !appProfileFor(G).constUploadAlign16 && !AppProfile().constUploadAlign16);
   CHECK(appProfileFor(S).sceneScale && !appProfileFor(W).sceneScale
         && !appProfileFor(G).sceneScale && !AppProfile().sceneScale);
-  CHECK(appProfileFor(S).flushCap && appProfileFor(W).flushCap
+  CHECK(appProfileFor(S).flushCap && !appProfileFor(W).flushCap
         && !appProfileFor(G).flushCap && !AppProfile().flushCap);
   CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(W).discardDepthAtPresent
         && !appProfileFor(G).discardDepthAtPresent && !AppProfile().discardDepthAtPresent);
-  CHECK(appProfileFor(S).dropUnusedDepthAttachment && appProfileFor(W).dropUnusedDepthAttachment
+  CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(W).dropUnusedDepthAttachment
         && !appProfileFor(G).dropUnusedDepthAttachment && !AppProfile().dropUnusedDepthAttachment);
   // C5's two fields are the first whose generic value is on; psIrPrefetch keeps it in swtor, and
   // swg keeps both on.
@@ -385,9 +385,9 @@ int main() {
 
   // The fields' log line.
   CHECK(appProfileFieldsLine(appProfileFor(W), Unset)
-        == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"
-           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent off, dropUnusedDepthAttachment on,"
-           " constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
+        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
+           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off, dropUnusedDepthAttachment off,"
+           " constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
   AppProfile f = appProfileFor(S);
   CHECK(appProfileFieldsLine(f, Unset)
         == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"

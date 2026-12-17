@@ -28,14 +28,14 @@ namespace dxvk {
     // Static buffers (DEFAULT pool, WRITEONLY without DYNAMIC) mapped directly on every memory
     // profile, demoted to staging after the same in-place locks as below 64 GB of RAM: the
     // `unlimited` memory profile otherwise puts them on the staging path
-    // (applyStaticBuffersDirect, mtl_memory_profile.h). swtor/swg: on. D9MT_STATIC_BUFFERS_DIRECT.
+    // (applyStaticBuffersDirect, mtl_memory_profile.h). swtor: on; swg/generic: off. D9MT_STATIC_BUFFERS_DIRECT.
     bool staticBuffersDirect = false;
     // A part-surface depth/stencil clear of the open pass's own depth-stencil attachment is drawn
-    // inside that pass instead of ending it (#129). swtor/swg: on. D9MT_INPASS_CLEAR.
+    // inside that pass instead of ending it (#129). swtor: on; swg/generic: off. D9MT_INPASS_CLEAR.
     bool inpassClear = false;
     // A pass whose targets are switched for other targets that only get cleared, then switched
     // back, stays open across that visit instead of being stored and loaded again (C2).
-    // swtor/swg: on. D9MT_KEEP_PASS_OVER_CLEAR_VISIT.
+    // swtor: on; swg/generic: off. D9MT_KEEP_PASS_OVER_CLEAR_VISIT.
     bool keepPassOverClearVisit = false;
     // A pixel shader's stand-alone function (its AIR lookup or compile and its MTLLibrary) is
     // queued when the shader is created, as a vertex shader's always is. Off, it is made when a
@@ -49,7 +49,7 @@ namespace dxvk {
     bool psIrPrefetch = true;
     // The flush cap: heuristic flushes stop at strong hints, so weak ones (a full CS chunk,
     // SetDepthStencilSurface, a DONOTWAIT poll, ...) no longer submit a command buffer mid-frame
-    // (GetMaxFlushType, #143). swtor/swg: on. D9MT_FLUSH_CAP.
+    // (GetMaxFlushType, #143). swtor: on; swg/generic: off. D9MT_FLUSH_CAP.
     bool flushCap = false;
     bool sceneScale = false;
     // The implicit depth-stencil is discarded at EndScene and Present, as D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL
@@ -58,12 +58,13 @@ namespace dxvk {
     bool discardDepthAtPresent = false;
     // A render pass none of whose draws tests or writes depth or stencil (and that clears neither,
     // counts no occlusion query and has no pixel shader writing depth) leaves its depth-stencil out:
-    // no load, no store, memory keeps what the last pass stored (C8). swtor/swg: on.
+    // no load, no store, memory keeps what the last pass stored (C8). swtor: on; swg/generic: off.
     // D9MT_DROP_UNUSED_DEPTH_ATTACHMENT.
     bool dropUnusedDepthAttachment = false;
     // Shader constants (the static and dynamically indexed constant buffers) and the spec data are
     // packed in their rings at 16 bytes, the alignment of the float4 the shaders read, instead of
-    // 256 (D3D9ConstantBuffer::DetermineAlignment; C10). swtor/swg: on. D9MT_CONST_UPLOAD_ALIGN16.
+    // 256 (D3D9ConstantBuffer::DetermineAlignment; C10). swtor: on; swg/generic: off.
+    // D9MT_CONST_UPLOAD_ALIGN16.
     bool constUploadAlign16 = false;
     // Drawing shadow visits to a sampled depth-stencil texture are reordered ahead of the open
     // scene pass with lazy shadow-map backing renaming at first draw (C11). Default-off until
@@ -86,22 +87,22 @@ namespace dxvk {
     uint32_t limitFrameLead = 0;
   };
 
-  // The fields' values of an app profile.
+  // The fields' values of an app profile. Swg currently keeps Generic's defaults until
+  // SWGL-specific optimizations are verified under ADR-0007 (ADR-0010).
   inline AppProfile appProfileFor(AppProfileId id) {
     const bool swtor = id == AppProfileId::Swtor;
-    const bool tuned = swtor || id == AppProfileId::Swg;
     AppProfile p;
     p.id = id;
-    p.staticBuffersDirect = tuned;
-    p.inpassClear         = tuned;
-    p.keepPassOverClearVisit = tuned;
+    p.staticBuffersDirect = swtor;
+    p.inpassClear         = swtor;
+    p.keepPassOverClearVisit = swtor;
     p.psPrefetch          = !swtor;
     p.psIrPrefetch        = true;
     p.sceneScale          = swtor;
-    p.flushCap            = tuned;
+    p.flushCap            = swtor;
     p.discardDepthAtPresent = swtor;
-    p.dropUnusedDepthAttachment = tuned;
-    p.constUploadAlign16  = tuned;
+    p.dropUnusedDepthAttachment = swtor;
+    p.constUploadAlign16  = swtor;
     p.reorderShadowVisits = false;
     return p;
   }

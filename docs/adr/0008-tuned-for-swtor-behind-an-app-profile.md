@@ -115,10 +115,8 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
 
 ### Update as of 2026-12-17
 
-[ADR-0010](0010-swg-app-profile.md) (`proposed`) adds a dedicated `swg` app profile
+[ADR-0010](0010-swg-app-profile.md) (`proposed`) adds the `swg` app profile plumbing
 (`AppProfileId::Swg`, matched by `swgclient_r.exe` or `D9MT_APP_PROFILE=swg`, hash suite variant
-`appswg`) answering the open question for SWGL. It enables `staticBuffersDirect`, `inpassClear`,
-`keepPassOverClearVisit`, `flushCap`, `dropUnusedDepthAttachment` and `constUploadAlign16`, while
-keeping SWTOR-specific and unproven fields (`sceneScale`, `discardDepthAtPresent`, `psPrefetch`,
-`psIrPrefetch`, `reorderShadowVisits`, `presentFoldResolve`, `lowSpin` and experimental switches)
-at their `generic` defaults. Every other game stays on `generic`.
+`appswg`) with every field kept at its `generic` default. SWGL therefore still runs the generic
+behaviour until ADR-0010 is accepted with SWGL evidence under ADR-0007. Every other game stays on
+`generic`.
