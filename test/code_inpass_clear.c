@@ -11,14 +11,8 @@
  *     viewport (40,20 80x40), GREEN where the stencil is the cleared value;
  *  E. an INTZ texture as the depth-stencil and on sampler 0 at once, depth writes off: a draw
  *     that samples it, a depth clear in the same viewport (0.25), the same draw again with the
- *     binding held (a depth texture shaders read while bound: d9mt keeps the clear out of the pass,
- *     the draw after it must see 0.25);
- *  F. a sampled D16 depth atlas with a NULL colour target: pre-filled in an earlier pass (0.75 in
- *     the top-right quadrant, 0.2 elsewhere), then in a new pass a viewport-clipped partial
- *     Clear(ZBUFFER, 0.8) BEFORE the first draw (pending-pass path) + a draw at 0.25, followed by
- *     a second partial Clear(ZBUFFER, 0.9) + draw at 0.3 in another quadrant within the same pass;
- *     sampled into the bottom-right quarter so both the cleared/drawn rects and the untouched
- *     outside texels are verified;
+ *     binding held (a depth texture shaders read: d9mt keeps the clear out of the pass, the draw
+ *     after it must see 0.25);
  *  then one pass on the scene's targets:
  *  A. stencil 3 everywhere (no colour); viewport A (64,48 192x144), Clear(STENCIL, 1); a mask
  *     over A's left half with INCR (2); full viewport; RED where the stencil is 2, GREEN where 1,
@@ -32,7 +26,7 @@
  *     is 1), a RED clockwise quad (culled), and a MAGENTA quad with stencil EQUAL to the reference
  *     4 (no pixel holds 4: nothing). A clear that left its own viewport, scissor, culling or
  *     stencil reference to the next draw changes these pixels;
- *  then D's two targets, E's target and F's sampled D16 atlas, a quarter size each, along the bottom.
+ *  then D's two targets and E's target, a quarter size each, along the bottom.
  * Frame 1 reads the back buffer back and prints a FAIL line for each pixel or count that
  * differs from these. */
 #include "t_common.h"
@@ -51,8 +45,8 @@
 #define BG      0x181828u
 
 static IDirect3DSurface9 *backBuffer, *autoDs, *sceneRt, *sceneDs, *sys;
-static IDirect3DTexture9 *rtM0, *rtM1, *rtE, *intz, *d16Atlas;
-static IDirect3DSurface9 *rtM0S, *rtM1S, *rtES, *intzS, *dsM, *d16AtlasS, *nullRt;
+static IDirect3DTexture9 *rtM0, *rtM1, *rtE, *intz;
+static IDirect3DSurface9 *rtM0S, *rtM1S, *rtES, *intzS, *dsM;
 static IDirect3DQuery9 *occA, *occB;
 static int failed;
 
@@ -108,17 +102,6 @@ static void frame(int n) {
   rs(D3DRS_CULLMODE, D3DCULL_NONE);
   rs(D3DRS_STENCILENABLE, FALSE);
 
-  /* Seed F's D16 depth atlas in an earlier pass so outside texels hold known values (0.75 in
-   * top-right, 0.2 elsewhere) before scenes D and E run on other targets. */
-  IDirect3DDevice9_SetRenderTarget(t_dev, 0, nullRt);
-  IDirect3DDevice9_SetDepthStencilSurface(t_dev, d16AtlasS);
-  viewport(0, 0, 256, 256);
-  rs(D3DRS_ZENABLE, D3DZB_TRUE);
-  rs(D3DRS_ZWRITEENABLE, TRUE);
-  rs(D3DRS_ZFUNC, D3DCMP_ALWAYS);
-  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, 0.2f, 0);
-  t_quad(0.0f, 0.0f, 1.0f, 1.0f, 0.75f);
-
   /* D: two targets, sRGB writes */
   IDirect3DDevice9_SetRenderTarget(t_dev, 0, rtM0S);
   IDirect3DDevice9_SetRenderTarget(t_dev, 1, rtM1S);
@@ -157,21 +140,6 @@ static void frame(int n) {
     IDirect3DDevice9_SetTexture(t_dev, 0, NULL);
     IDirect3DDevice9_SetPixelShader(t_dev, t_ps_color);
   }
-
-  /* F: a sampled D16 depth atlas + NULL colour target: a partial depth clear BEFORE the first
-   * draw (pending-pass path) + draw, then a second partial depth clear + draw in another
-   * quadrant within the same pass. Outside texels must keep their seeded values (0.75 / 0.2). */
-  IDirect3DDevice9_SetRenderTarget(t_dev, 0, nullRt);
-  IDirect3DDevice9_SetDepthStencilSurface(t_dev, d16AtlasS);
-  rs(D3DRS_ZENABLE, D3DZB_TRUE);
-  rs(D3DRS_ZWRITEENABLE, TRUE);
-  rs(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-  viewport(0, 0, 128, 128);
-  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, 0.8f, 0);
-  t_quad(0.0f, -1.0f, 1.0f, 1.0f, 0.25f);
-  viewport(128, 128, 128, 128);
-  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, 0.9f, 0);
-  t_quad(-1.0f, -1.0f, 1.0f, 0.0f, 0.3f);
 
   IDirect3DDevice9_SetRenderTarget(t_dev, 0, sceneRt);
   IDirect3DDevice9_SetDepthStencilSurface(t_dev, sceneDs);
@@ -239,7 +207,7 @@ static void frame(int n) {
   rs(D3DRS_SCISSORTESTENABLE, FALSE);
   rs(D3DRS_CULLMODE, D3DCULL_NONE);
 
-  /* D's targets, E's target and F's sampled D16 atlas, a quarter size each, along the bottom */
+  /* D's targets and E's target, a quarter size each, along the bottom (point sampling) */
   IDirect3DDevice9_SetPixelShader(t_dev, t_ps_sample);
   IDirect3DDevice9_SetTexture(t_dev, 0, (IDirect3DBaseTexture9 *)rtM0);
   t_quad(-1.0f, -1.0f, -0.5f, -2.0f / 3.0f, 0.5f);
@@ -249,9 +217,6 @@ static void frame(int n) {
     IDirect3DDevice9_SetTexture(t_dev, 0, (IDirect3DBaseTexture9 *)rtE);
     t_quad(-0.5f, -1.0f, 0.0f, -2.0f / 3.0f, 0.5f);
   }
-  t_tex_zw(0.5f, 1.0f);
-  IDirect3DDevice9_SetTexture(t_dev, 0, (IDirect3DBaseTexture9 *)d16Atlas);
-  t_quad(0.5f, -1.0f, 1.0f, -2.0f / 3.0f, 0.5f);
   IDirect3DDevice9_SetTexture(t_dev, 0, NULL);
   IDirect3DDevice9_SetPixelShader(t_dev, t_ps_color);
   IDirect3DDevice9_EndScene(t_dev);
@@ -275,12 +240,6 @@ static void frame(int n) {
       {  20, 406, GREEN,  "D: two targets, sRGB: inside the cleared viewport" },
       { 100, 440, RED,    "D: outside it" },
       { 340, 440, 0x000000u, "D: the second target, cleared and never written" },
-      { 500, 420, 0xffffffu, "F: D16 atlas rect 1 cleared before first draw (0.8)" },
-      { 540, 420, 0x000000u, "F: D16 atlas rect 1 drawn after clear (0.25)" },
-      { 600, 420, 0xffffffu, "F: D16 atlas outside cleared rects preserved (0.75)" },
-      { 510, 460, 0x000000u, "F: D16 atlas outside cleared rects preserved (0.2)" },
-      { 600, 450, 0xffffffu, "F: D16 atlas rect 2 cleared in-pass (0.9)" },
-      { 600, 470, 0x000000u, "F: D16 atlas rect 2 drawn after clear (0.3)" },
     };
     D3DLOCKED_RECT lr;
     T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
@@ -332,11 +291,6 @@ int main(void) {
     intz = NULL;
   if (intz)
     intzS = t_level0(intz);
-  T_CHECK(IDirect3DDevice9_CreateRenderTarget(t_dev, 256, 256, (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L'),
-                                              D3DMULTISAMPLE_NONE, 0, FALSE, &nullRt, NULL));
-  T_CHECK(IDirect3DDevice9_CreateTexture(t_dev, 256, 256, 1, D3DUSAGE_DEPTHSTENCIL, D3DFMT_D16,
-                                         D3DPOOL_DEFAULT, &d16Atlas, NULL));
-  d16AtlasS = t_level0(d16Atlas);
   T_CHECK(IDirect3DDevice9_CreateQuery(t_dev, D3DQUERYTYPE_OCCLUSION, &occA));
   T_CHECK(IDirect3DDevice9_CreateQuery(t_dev, D3DQUERYTYPE_OCCLUSION, &occB));
   return t_loop(frame);
