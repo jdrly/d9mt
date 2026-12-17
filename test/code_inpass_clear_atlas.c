@@ -12,15 +12,15 @@
  *  F2 (top-right): same D16 atlas + NULL colour target sequence, entered while a disjoint pass
  *                  is active (exercises the pending-visit realize path under keepPassOverClearVisit
  *                  / appswtor, and the pending-pass path otherwise).
- *  G  (bot-left):  sampled 256x256 INTZ depth texture cleared to 1.0, opened by a draw, then
- *                  partially cleared to 0.0 around its centre (in-pass clear), followed in the
- *                  same pass by a VTF draw (t_vs_vtf) reading the centre texel: prepareDraw's
+ *  G  (bot-left):  sampled 256x256 INTZ depth texture pre-seeded to 1.0 in memory, opened by a
+ *                  draw, then partially cleared to 0.0 around its centre (in-pass clear), followed
+ *                  in the same pass by a VTF draw (t_vs_vtf) reading the centre texel: prepareDraw's
  *                  closeIfDrawingSamplesDs must end the pass first so VTF reads 0.0 (GREEN on
  *                  the left half, not shifted right).
- *  H  (bot-right): sampled 256x256 INTZ depth texture cleared to 0.0, read in the open pass by a
- *                  VTF draw (RED on the left half, setting dsSampled), followed by a partial
- *                  Clear(ZBUFFER, 1.0) around its centre (must take the separate-pass path) and
- *                  a second VTF draw (BLUE shifted right by +1.0).
+ *  H  (bot-right): sampled 256x256 INTZ depth texture pre-seeded to 0.0 in memory, read in the
+ *                  open pass by a VTF draw (RED on the left half, setting dsSampled), followed by
+ *                  a partial Clear(ZBUFFER, 1.0) around its centre (must take the separate-pass
+ *                  path) and a second VTF draw (BLUE shifted right by +1.0).
  * Frame 1 reads the backbuffer back and prints a FAIL line for any mismatch. */
 #include "t_common.h"
 
@@ -58,6 +58,17 @@ static void seed_atlas(IDirect3DSurface9 *ds) {
   t_quad(0.0f, 0.0f, 1.0f, 1.0f, 0.75f);
 }
 
+static void seed_depth(IDirect3DSurface9 *ds, float z) {
+  IDirect3DDevice9_SetRenderTarget(t_dev, 0, nullRt);
+  IDirect3DDevice9_SetDepthStencilSurface(t_dev, ds);
+  viewport(0, 0, 256, 256);
+  rs(D3DRS_ZENABLE, D3DZB_TRUE);
+  rs(D3DRS_ZWRITEENABLE, TRUE);
+  rs(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, z, 0);
+  t_quad(-1.0f, -1.0f, 1.0f, 1.0f, z);
+}
+
 static void run_atlas_clears(IDirect3DSurface9 *ds) {
   IDirect3DDevice9_SetRenderTarget(t_dev, 0, nullRt);
   IDirect3DDevice9_SetDepthStencilSurface(t_dev, ds);
@@ -83,9 +94,12 @@ static void frame(int n) {
   rs(D3DRS_STENCILENABLE, FALSE);
   rs(D3DRS_COLORWRITEENABLE, 0xf);
 
-  /* Pre-fill both D16 atlases in prior passes so outside quadrants hold known depths (0.75 / 0.2). */
+  /* Pre-fill both D16 atlases (0.75 top-right, 0.2 elsewhere) and both INTZ textures (G: 1.0,
+   * H: 0.0) in prior passes so memory holds known depth values before F1/F2/G/H run. */
   seed_atlas(d16S1);
   seed_atlas(d16S2);
+  if (intzG) seed_depth(intzGS, 1.0f);
+  if (intzH) seed_depth(intzHS, 0.0f);
 
   /* F1: close the seed pass via StretchRect so no pass is active (plain pending-pass path even
    * under keepPassOverClearVisit), then run two partial clears + draws on d16Tex1. */
@@ -103,15 +117,15 @@ static void frame(int n) {
   t_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.5f);
   run_atlas_clears(d16S2);
 
-  /* G: INTZ cleared to 1.0, active pass, in-pass partial clear to 0.0 at centre, then VTF draw
-   * sampling INTZ in the same pass (must trigger closeIfDrawingSamplesDs). */
+  /* G: INTZ pre-seeded to 1.0 in memory, active pass, in-pass partial clear to 0.0 at centre,
+   * then VTF draw sampling INTZ in the same pass (must trigger closeIfDrawingSamplesDs). */
   if (intzG) {
     IDirect3DDevice9_SetRenderTarget(t_dev, 0, rtGS);
     IDirect3DDevice9_SetDepthStencilSurface(t_dev, intzGS);
     viewport(0, 0, 256, 256);
     rs(D3DRS_ZENABLE, D3DZB_FALSE);
     rs(D3DRS_ZWRITEENABLE, FALSE);
-    IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xff000000u, 1.0f, 0);
+    IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET, 0xff000000u, 1.0f, 0);
     rs(D3DRS_COLORWRITEENABLE, 0);
     t_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.5f);
     viewport(64, 64, 128, 128);
@@ -126,15 +140,15 @@ static void frame(int n) {
     IDirect3DDevice9_SetVertexShader(t_dev, t_vs_pos);
   }
 
-  /* H: INTZ cleared to 0.0, sampled via VTF in open pass (sets dsSampled), then partial clear
-   * to 1.0 at centre (must refuse in-pass clear), then second VTF draw reads 1.0. */
+  /* H: INTZ pre-seeded to 0.0 in memory, sampled via VTF in open pass (sets dsSampled), then
+   * partial clear to 1.0 at centre (must refuse in-pass clear), then second VTF draw reads 1.0. */
   if (intzH) {
     IDirect3DDevice9_SetRenderTarget(t_dev, 0, rtHS);
     IDirect3DDevice9_SetDepthStencilSurface(t_dev, intzHS);
     viewport(0, 0, 256, 256);
     rs(D3DRS_ZENABLE, D3DZB_FALSE);
     rs(D3DRS_ZWRITEENABLE, FALSE);
-    IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xff000000u, 0.0f, 0);
+    IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET, 0xff000000u, 0.0f, 0);
     IDirect3DDevice9_SetTexture(t_dev, D3DVERTEXTEXTURESAMPLER0, (IDirect3DBaseTexture9 *)intzH);
     IDirect3DDevice9_SetVertexShader(t_dev, t_vs_vtf);
     colour(RED);
