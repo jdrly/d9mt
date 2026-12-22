@@ -101,7 +101,7 @@ static void testFit() {
 }
 
 static void testPool() {
-  struct Slot { uint64_t serial; } slots[] = {{1}, {2}, {3}};
+  struct Slot { uint64_t serial; } slots[] = {{1}, {2}, {3}, {4}};
   fx::Pool<Slot*> pool;
   fx::Key key = {1920, 1280, 3240, 2160};
   int attempts = 0;
@@ -113,8 +113,9 @@ static void testPool() {
   assert(attempts == 1);
   assert(pool.acquire(key, 0, create) == &slots[1]);
   assert(pool.acquire(key, 0, create) == &slots[2]);
+  assert(pool.acquire(key, 0, create) == &slots[3]);
   assert(!pool.acquire(key, 0, create));
-  assert(pool.acquire(key, 1, create) == &slots[0] && attempts == 3);
+  assert(pool.acquire(key, 1, create) == &slots[0] && attempts == 4);
 
   fx::Pool<Slot*> scenePool;
   Slot sceneSlots[] = {{1}, {2}, {3}};
@@ -122,7 +123,7 @@ static void testPool() {
   auto createScene = [&](Slot*) { return &sceneSlots[sceneAttempts++]; };
   fx::Key sceneKey = {2560, 1440, 3840, 2160};
   assert(scenePool.acquire(sceneKey, 0, createScene) == &sceneSlots[0]);
-  assert(pool.acquire(key, 2, create) == &slots[0] && attempts == 3);
+  assert(pool.acquire(key, 2, create) == &slots[0] && attempts == 4);
   assert(scenePool.acquire(sceneKey, 1, createScene) == &sceneSlots[0] && sceneAttempts == 1);
 }
 
@@ -210,7 +211,7 @@ static void testSceneScale() {
   dims(3456, 2234, .5f, 1728, 1118);
   dims(3456, 2234, .75f, 2592, 1676);
   dims(1280, 720, .5f, 640, 360);
-  dims(1281, 721, .5f, 640, 360);
+  dims(1281, 721, .5f, 642, 362);
   dims(1279, 720, .75f, 0, 0);
   dims(1280, 719, .75f, 0, 0);
   for (float v : {0.f, .49f, .91f, NAN})
@@ -218,12 +219,43 @@ static void testSceneScale() {
   assert(fx::sceneEligible(1728, 1118, 3456, 2234));
   assert(!fx::eligible(1728, 1118, 3456, 2234));
   assert(!fx::sceneEligible(1728, 1116, 3456, 2234));
+  dims(1512, 949, .5f, 756, 476);
+  dims(1512, 945, .5f, 768, 480);
+  dims(1728, 1117, .5f, 864, 560);
+  for (float scale : {.5f, .67f, .75f, .9f}) {
+    auto check = [scale](uint32_t w, uint32_t h) {
+      auto d = fx::computeSceneScaleDims(w, h, scale);
+      assert(d.width >= 640 && d.height >= 360 && !(d.width & 1) && !(d.height & 1));
+      assert(fx::sceneEligible(d.width, d.height, w, h));
+      auto old = [scale](uint32_t n) { return 2u * uint32_t(double(n) * scale / 2 + 0.5); };
+      const uint32_t g = std::gcd(w, h), rw = w / g, rh = h / g;
+      MtlExtent2D before = {std::clamp(old(w), 640u, w - 2), std::clamp(old(h), 360u, h - 2)};
+      if (rw <= 64 && rh <= 64) {
+        const auto factor = std::max(2 * std::max((319 + rw) / rw, (179 + rh) / rh), old(g));
+        before = {rw * factor, rh * factor};
+      }
+      assert(d == before || !fx::sceneEligible(before.width, before.height, w, h));
+      assert(d == before || scale == .5f);
+    };
+    for (auto size : {MtlExtent2D{1512, 949}, {1512, 945}, {1728, 1117}, {1800, 1169}, {1800, 1125},
+                      {2056, 1329}, {2056, 1285}, {1920, 1080}, {2560, 1440}, {3024, 1898},
+                      {3024, 1964}, {3840, 2160}, {5120, 2880}})
+      check(size.width, size.height);
+    for (uint32_t w = 1280; w <= 5120; w += 7)
+      for (uint32_t h = 720; h <= 2880; h += 5)
+        check(w, h);
+  }
 
   fx::SceneScale scene;
   scene.reset({3840, 2160}, 4, .5f);
   scene.bindScaled();
-  assert(!scene.active() && !scene.inScene());
+  assert(!scene.active() && !scene.inScene() && scene.msaaBlocked);
+  scene.reset({800, 600}, 4, .5f);
+  assert(!scene.active() && !scene.msaaBlocked);
+  scene.reset({3840, 2160}, 4, 0);
+  assert(!scene.active() && !scene.msaaBlocked);
   scene.reset({3840, 2160}, 1, .5f);
+  assert(!scene.msaaBlocked);
   assert(scene.mirrorClear() && !scene.clearStencil());
   assert(!scene.drawBackbuffer(false, -1) && !scene.finish());
   assert(scene.phase == SceneScalePhase::Idle);

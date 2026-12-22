@@ -981,7 +981,7 @@ namespace dxvk::backend {
       const char* v = std::getenv("D9MT_XFER_HOIST");
       return v != nullptr && v[0] == '1';
     }();
-    if (!on || (m_clearVisitCarry && m_visitPending))
+    if (!on || (m_clearVisitCarry && m_visitPending && m_completePending))
       return false;
     const uint32_t vbib = uint32_t(MtlUsage::VertexBuffer) | uint32_t(MtlUsage::IndexBuffer);
     if (!(uint32_t(d->info.usage) & vbib)
@@ -1173,17 +1173,25 @@ namespace dxvk::backend {
     const auto& dst = dstView->image;
     if (pool.unsupported)
       return WMTFXUnsupported;
-    if (!src || !dst || m_fxPrefix)
+    if (!src || !dst || m_fxPrefix) {
+      logFx(WMTFXInvalid);
       return WMTFXInvalid;
+    }
     const MtlSize se = src->extent, de = dst->extent;
     if (src->format != MtlFormat::BGRA8Unorm || dst->format != src->format ||
         src->info().type != MtlImageType::e2D || src->info().sampleCount != 1 ||
         src->info().numLayers != 1 || dst->info().sampleCount != 1 ||
-        !fx::sceneEligible(se.width, se.height, fit.width, fit.height))
+        !fx::sceneEligible(se.width, se.height, fit.width, fit.height) ||
+        (direct && (framebufferOnly || fit.x || fit.y || fit.width != de.width || fit.height != de.height ||
+          src.ptr() == dst.ptr() || !(dst->info().usage & MtlTextureUsageShaderWrite)))) {
+      if (!std::exchange(m_fxRejected[direct], true))
+        Logger::warn(str::format("MetalFX: rejected the ", direct ? "scene" : "present", " upscale from ",
+          se.width, "x", se.height, " to ", fit.width, "x", fit.height,
+          " (formats ", uint32_t(src->format), "/", uint32_t(dst->format),
+          ", samples ", src->info().sampleCount, "/", dst->info().sampleCount,
+          ", output usage ", dst->info().usage, "), using linear blit"));
       return WMTFXInvalid;
-    if (direct && (framebufferOnly || fit.x || fit.y || fit.width != de.width || fit.height != de.height ||
-        src.ptr() == dst.ptr() || !(dst->info().usage & MtlTextureUsageShaderWrite)))
-      return WMTFXInvalid;
+    }
 
     const fx::Key key = { se.width, se.height, fit.width, fit.height };
     if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
@@ -1485,8 +1493,7 @@ namespace dxvk::backend {
     info.colors[0].load_action     = WMTLoadActionLoad;
     if (unlikely(prof::g_profEnabled) && region.present)
       m_rs[rstats::PresentFallback]++;
-    info.colors[0].store_action    = region.present && m_device->appProfile().presentFoldResolve
-      ? WMTStoreActionStoreAndMultisampleResolve : WMTStoreActionMultisampleResolve;
+    info.colors[0].store_action    = WMTStoreActionMultisampleResolve;
     info.colors[0].level           = region.srcSubresource.mipLevel;
     info.colors[0].slice           = region.srcSubresource.baseLayer;
     info.colors[0].resolve_texture = d->texture.tex;

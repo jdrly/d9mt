@@ -25,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,7 +42,7 @@
 static int g_fail = 0;
 
 struct Counts {
-  uint32_t timed = 0;
+  uint32_t timed = 0, fxRejects = 0;
   uint32_t queueCommits = 0u, residencyCommits = 0u, onSubmit = 0u, retireBatch = 0u, retireAfter = 0u;
   uint32_t waits = 0u, processed = 0u, serialRetired = 0u, canaryChecks = 0u, canaryArms = 0u;
   uint32_t abandons = 0u, logs = 0u, cmdbufReleases = 0u, newCmdbufs = 0u, ringSubmits = 0u, allocReleases = 0u;
@@ -68,12 +69,18 @@ extern "C" void MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handl
 }
 
 namespace dxvk {
-  namespace str { template<typename... T> std::string format(const T&...) { return std::string(); } }
+  namespace str {
+    template<typename... T> std::string format(const T&... args) { std::ostringstream s; (s << ... << args); return s.str(); }
+  }
   // driver/util/util_fatal_log.h (#155): the commit path marks its step for the fatal-exception log
   namespace fatal { inline void breadcrumb(const char*) { } }
   struct Logger {
     static void err(const std::string&) { }
     static void warn(const std::string& m) {
+      if (m.find("MetalFX: rejected") != std::string::npos) {
+        g.fxRejects++;
+        return;
+      }
       g.logs++;
       if (m.find("detach: skipped submit") == std::string::npos) {
         g_fail++;
@@ -87,14 +94,15 @@ namespace dxvk::backend {
 
   namespace prof {
     enum Zone { Submit, PrepareDraw };
-    enum Counter { CntPassCloseSubmit, CntPassCloseRt, CntPassCloseClear, CntPassCloseXfer };
+    enum Counter { CntPassCloseBlit, CntPassCloseSubmit, CntPassCloseRt, CntPassCloseClear, CntPassCloseXfer };
     struct Scope { explicit Scope(Zone) { } };
     static inline void bump(Counter) { }
     static int abCause(bool, bool, uint32_t, uint32_t, uint32_t) { return 0; }
     static void countAbFlush(uint32_t, int) { }
     static bool g_profEnabled = false;
   }
-  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, AbAvoidVs, AbAvoidPs, Count }; }
+  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, PresentFallback, AbAvoidVs, AbAvoidPs, Count }; }
+  namespace rstore { enum class Reason { Resolve }; }
   namespace lifetime {
     static inline void checkSubmitSerial(uint64_t, uint64_t) { }
     static inline void beginTeardown() { }
@@ -215,7 +223,20 @@ namespace dxvk::backend {
     Rc(T* p) : std::shared_ptr<T>(p) {}
     T* ptr() const { return this->get(); }
   };
-  struct MtlTexture { uint64_t bytes; uint32_t attVisitEpoch; };
+  struct FakeImageInfo {
+    MtlImageType type = MtlImageType::e2D;
+    uint32_t sampleCount = 1, numLayers = 1, usage = MtlTextureUsageShaderWrite;
+  };
+  struct MtlTexture {
+    uint64_t bytes = 0;
+    uint32_t attVisitEpoch = 0;
+    MtlFormat format = MtlFormat::BGRA8Unorm;
+    MtlSize extent = {};
+    FakeImageInfo desc = {};
+    struct { obj_handle_t tex = 0; } texture = {};
+    const FakeImageInfo& info() const { return desc; }
+    void setTrackingSerial(uint64_t) {}
+  };
   using MtlTextureImpl = MtlTexture;
   struct MtlTextureView {
     Rc<MtlTexture> image;
@@ -345,6 +366,25 @@ namespace dxvk::backend {
     bool drawWritesAnyColor(const PendingPass&) { return false; }
     bool drawSamplesTarget(const PendingPass&, const MtlTexture*) { return false; }
     void ensureVisBuffer() { firstWork = m_currentSerial; }
+    struct FxSlot {};
+    std::array<bool, 2> m_fxRejected = {};
+    void logFx(WMTFXStatus) { g.fxRejects++; }
+    bool hoistAllowed(bool on) {
+#include "hoist.inc"
+      return true;
+    }
+    void attRead(MtlTexture*, rstore::Reason) {}
+    void attWrite(MtlTexture*, rstore::Reason) {}
+    void noteTransferRead(MtlTexture*) {}
+    WMTRenderPassInfo encoded = {};
+    obj_handle_t newRenderEncoder(obj_handle_t, WMTRenderPassInfo* info) { encoded = *info; return 1; }
+    template<typename F> void encodeDirect(F&& encode) { encode(m_cmdbuf.handle()); }
+    void resolvePass(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region) {
+      auto* d = dst.ptr();
+      auto* s = src.ptr();
+      const auto srcExtent = s->extent;
+#include "resolve_pass.inc"
+    }
 #include "carry.inc"
 #else
     void closePass() { }
@@ -494,6 +534,106 @@ static void testClearCarry() {
   }
   prof::g_profEnabled = false;
 }
+
+static void testCarryGuards() {
+  enum Guard { None, OpenFeedback, VisitFeedback, Query };
+  for (bool clearCarry : { false, true }) {
+    for (Guard guard : { None, OpenFeedback, VisitFeedback, Query }) {
+      auto prepare = [&](Setup& s) {
+        auto& c = s.ctx;
+        c.m_pass.active = true;
+        c.m_pass.targets = targets(c.m_earlyCommitMinBytes);
+        c.m_currentSerial = s.dev.subs.next = 2;
+        c.m_frameLastSerial = 1;
+        s.dev.subs.hold = true;
+        c.m_clearVisitCarry = clearCarry;
+        c.m_passFeedbackLoop = guard == OpenFeedback;
+        if (guard == Query)
+          c.m_activeOcclusion.push_back(1);
+      };
+      const bool allowed = clearCarry && guard == None;
+
+      { Setup s(true, false);
+        auto& c = s.ctx;
+        prepare(s);
+        c.bindRenderTargets(targets(), guard == VisitFeedback);
+        assert(c.m_visitPending && c.m_pass.active);
+        assert(!c.hoistAllowed(false) && c.hoistAllowed(true));
+        c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), guard == OpenFeedback);
+        assert(!c.m_visitPending && c.m_pass.active && !g.onSubmit);
+        if (clearCarry) {
+          c.flushCommandList("rt", nullptr, true);
+          assert(c.m_completePending == (guard == None || guard == VisitFeedback));
+        }
+      }
+      { Setup s(true, false);
+        auto& c = s.ctx;
+        prepare(s);
+        c.bindRenderTargets(targets(), guard == VisitFeedback);
+        assert(c.m_visitPending);
+        c.flushCommandList(nullptr, nullptr, true);
+        assert(c.m_completePending == allowed && c.m_visitPending == allowed && g.onSubmit == !allowed);
+      }
+      { Setup s(true, false);
+        auto& c = s.ctx;
+        prepare(s);
+        c.flushCommandList(nullptr, nullptr, true);
+        assert(c.m_completePending && c.m_pass.active && !g.onSubmit);
+        c.bindRenderTargets(targets(), guard == VisitFeedback);
+        assert(c.m_visitPending == allowed && c.m_completePending == allowed && g.onSubmit == !allowed);
+        assert(c.hoistAllowed(true) == !allowed);
+      }
+    }
+  }
+}
+
+static void testPresentFallback() {
+  for (bool present : { false, true }) {
+    for (bool fold : { false, true }) {
+      Setup s(true, false);
+      s.dev.profile.presentFoldResolve = fold;
+      Rc<MtlTexture> dst = new MtlTexture(), src = new MtlTexture();
+      src->texture.tex = 1;
+      dst->texture.tex = 2;
+      dxvk::MtlResolveRegion region;
+      region.present = present;
+      s.ctx.resolvePass(dst, src, region);
+      const auto& color = s.ctx.encoded.colors[0];
+      assert(color.texture == 1 && color.resolve_texture == 2);
+      assert(color.load_action == WMTLoadActionLoad && color.store_action == WMTStoreActionMultisampleResolve);
+    }
+  }
+}
+
+static void testUpscaleRejection() {
+  using namespace dxvk;
+  for (bool direct : { false, true }) {
+    for (unsigned bad = 0; bad < 5; bad++) {
+      if (bad == 4 && !direct)
+        continue;
+      Setup s(true, false);
+      Rc<MtlTexture> src = new MtlTexture();
+      Rc<MtlTextureView> dst = new MtlTextureView();
+      dst->image = new MtlTexture();
+      src->extent = { 1920, 1080, 1 };
+      dst->image->extent = { 3840, 2160, 1 };
+      if (bad == 1) src->extent.width = 1918;
+      if (bad == 2) dst->image->format = MtlFormat::RGBA8Unorm;
+      if (bad == 3) src->desc.sampleCount = 4;
+      if (bad == 4) dst->image->desc.usage = 0;
+      fx::Pool<Rc<MtlContextImpl::FxSlot>> pool;
+      for (unsigned frame = 0; frame < 3; frame++) {
+        auto status = s.ctx.encodeUpscale(pool, src, dst, { 0, 0, 3840, 2160 }, false, direct);
+        assert(status == (bad ? WMTFXInvalid : WMTFXSuccess));
+      }
+      assert(g.fxRejects == (bad != 0));
+      if (bad) {
+        s.ctx.encodeUpscale(pool, src, dst, { 0, 0, 100, 100 }, false, !direct);
+        assert(g.fxRejects == 2);
+      }
+    }
+  }
+}
 #endif
 
 struct Slot : FakeResource {
@@ -591,13 +731,13 @@ static void testMetalFX() {
   auto first = pool.acquire(key, 0, create);
   fx::record(held, first, first, first, 1);
   assert(pool.acquire(key, 1, create) == first && attempts == 1);
-  for (unsigned i = 2; i <= 4; ++i) {
+  for (unsigned i = 2; i <= 5; ++i) {
     auto slot = pool.acquire(key, 1, create);
     assert(slot);
     fx::record(held, slot, slot, slot, i);
   }
   assert(!pool.acquire(key, 1, create));
-  assert(pool.acquire(key, 4, create) == first && attempts == 3);
+  assert(pool.acquire(key, 5, create) == first && attempts == 4);
   key[2] += 16;
   key[3] += 9;
   const uint64_t bytes = 40ull << 20;
@@ -605,17 +745,19 @@ static void testMetalFX() {
   first.reset();
   assert(!old.expired());
   assert(WMTFXFits(0, WMT_FX_HEAP_BYTES));
+  const uint64_t output4k = 3840ull * 2160 * 4;
+  assert(WMTFXFits(3 * output4k, output4k) && !WMTFXFits(4 * output4k, output4k));
   assert(!WMTFXFits(UINT64_MAX, 1));
   assert(!WMTFXFits(0, UINT64_MAX));
-  assert(!pool.acquire(key, 4, [&](const Ref& ref) {
+  assert(!pool.acquire(key, 5, [&](const Ref& ref) {
     return WMTFXFits(3 * bytes, bytes) ? create(ref) : pool.fail(WMTFXPressure);
   }));
   held.clear();
   assert(old.expired());
-  assert(!pool.acquire(key, 4, create) && attempts == 3);
+  assert(!pool.acquire(key, 5, create) && attempts == 4);
   key[2] += 16;
   key[3] += 9;
-  assert(pool.acquire(key, 4, create));
+  assert(pool.acquire(key, 5, create));
 }
 
 int main(int argc, char** argv) {
@@ -625,6 +767,9 @@ int main(int argc, char** argv) {
 #if HAS_CLEAR_CARRY
   testAbUploads();
   testClearCarry();
+  testCarryGuards();
+  testPresentFallback();
+  testUpscaleRejection();
 #endif
   for (bool withInit : { false, true }) {
     const char* tag = withInit ? " (with hoisted uploads)" : "";
