@@ -685,7 +685,7 @@ namespace dxvk::backend {
   }
 
   void MtlContextImpl::flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable) {
-    const bool isRtFlush = unlikely(m_reorderShadowVisits)
+    const bool isRtFlush = unlikely(m_reorderShadowVisits || m_clearVisitCarry)
       && reason != nullptr && reason[0] == 'r' && reason[1] == 't' && reason[2] == '\0';
     if (deferrable && carryOpenPass(isRtFlush)) {
       if (status) {
@@ -886,9 +886,8 @@ namespace dxvk::backend {
     if (m_pass.active) {
       const bool reorderActive = m_reorderShadowVisits && !m_reorderFallback;
       if (m_keepPassOverVisit && !rtSkipOn && !noSameViewSkip
-       && (!m_completePending || m_clearVisitCarry || reorderActive)
-       && (!m_clearVisitCarry || reorderActive
-        || (!openFeedbackLoop && !uint32_t(feedbackLoop) && m_activeOcclusion.empty()))) {
+       && (!m_completePending || reorderActive
+        || (m_clearVisitCarry && !openFeedbackLoop && !uint32_t(feedbackLoop) && m_activeOcclusion.empty()))) {
         bool disjoint = true;
         auto img = [] (const Rc<MtlTextureView>& v) { return v != nullptr ? v->image.ptr() : nullptr; };
         const Rc<MtlTextureView>* mine[5] = { &m_pass.targets.color[0], &m_pass.targets.color[1],
@@ -2340,8 +2339,6 @@ namespace dxvk::backend {
       return false;
 
     const bool reorderActive = m_reorderShadowVisits && !m_reorderFallback;
-    if (m_clearVisitCarry && !reorderActive && (m_passFeedbackLoop || !m_activeOcclusion.empty()))
-      return false;
     if (m_visitDrawing) {
       if (!reorderActive || m_pass.encoder || m_savedScene.pass.encoder)
         return false;
@@ -2349,6 +2346,9 @@ namespace dxvk::backend {
       if (!m_pass.active || m_pass.encoder)
         return false;
       if (m_visitPending && !m_clearVisitCarry && !reorderActive)
+        return false;
+      if (m_clearVisitCarry && !reorderActive && (m_visitPending || isRtFlush)
+       && (m_passFeedbackLoop || (m_visitPending && m_visitFeedback) || !m_activeOcclusion.empty()))
         return false;
     }
 

@@ -49,7 +49,9 @@ namespace dxvk::backend::fx {
     if (w < 1280 || h < 720 || !(scale >= 0.5f && scale <= 0.9f))
       return {};
     auto even = [scale](uint32_t n) {
-      return 2u * uint32_t(double(n) * scale / 2 + 0.5);
+      const uint32_t rounded = 2u * uint32_t(double(n) * scale / 2 + 0.5);
+      const uint32_t minEven = 2u * ((n + 3u) / 4u);
+      return std::max(rounded, minEven);
     };
     const uint32_t g = std::gcd(w, h), rw = w / g, rh = h / g;
     if (rw <= 64 && rh <= 64) {
@@ -69,10 +71,14 @@ namespace dxvk::backend::fx {
   struct SceneScale {
     MtlExtent2D native, scaled;
     SceneScalePhase phase = SceneScalePhase::Idle;
+    bool msaaBlocked = false;
 
     void reset(MtlExtent2D size, uint32_t samples, float scale) {
       native = size;
-      scaled = samples <= 1 ? computeSceneScaleDims(size.width, size.height, scale) : MtlExtent2D{};
+      scaled = computeSceneScaleDims(size.width, size.height, scale);
+      msaaBlocked = samples > 1 && scaled.width;
+      if (msaaBlocked)
+        scaled = {};
       phase = SceneScalePhase::Idle;
     }
 
@@ -146,7 +152,7 @@ namespace dxvk::backend::fx {
   template<typename Ref>
   struct Pool {
     Key key = {};
-    std::array<Ref, 3> slots = {};
+    std::array<Ref, 4> slots = {};
     bool unsupported = false;
     WMTFXStatus failure = WMTFXSuccess;
     unsigned retry = 0;

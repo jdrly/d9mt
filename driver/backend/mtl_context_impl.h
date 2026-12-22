@@ -552,6 +552,7 @@ namespace dxvk::backend {
     fx::Pool<Rc<FxSlot>> m_fxScene;
     obj_handle_t m_fxPrefix = 0;
     uint32_t m_fxLogged = 0;
+    std::array<bool, 2> m_fxRejected = {};
     Rc<FxSlot> createFxSlot(fx::Pool<Rc<FxSlot>>& pool, const Rc<FxSlot>& first, obj_handle_t directOutput);
     void logFx(WMTFXStatus status);
     void clearDepthStencilRect(const Rc<MtlTextureView>& view, MtlOrigin offset,
