@@ -581,11 +581,13 @@ per axis and within the device texture limit. A client already in physical
 pixels stays at its own size. The swapchain uses the acquired texture extent,
 including while a resize or display change is still pending.
 
-The CS thread shares one scaler across up to three private outputs for the current
+The CS thread shares one scaler across up to four private outputs for the current
 input and output dimensions. Each slot has a command allocator. A slot is reusable
 only after its serial completes. A single 128 MiB private Metal heap per device
 bounds all outputs, including old sizes still held by submissions or residency.
-It is allocated on demand and stays until device teardown. The cap excludes MetalFX's
+Four 3840×2160 outputs take 126.6 MiB before alignment. When another output
+doesn't fit, busy frames use the linear blit. The heap is allocated on demand
+and stays until device teardown. The cap excludes MetalFX's
 internal allocations. Busy slots become reusable at retirement. Allocation and
 encode failures fall back to linear and delay new allocations for eight attempts. Missing API support disables further attempts.
 
@@ -623,7 +625,10 @@ so the scaler writes directly into the native backbuffer with no intermediate
 heap texture or copy, and the attachment state records a full-surface overwrite
 without triggering a restore. When depth-stencil discard is active, the scene
 depth-stencil is discarded before the upscale ends its pass. Each axis may grow
-by up to 2×, allowing even-pixel rounding on irregular displays. On success the
+by up to 2×. The scaled size rounds to even pixels and never below half the native
+size, so 1512×949 at `0.50` uses 756×476. A multisampled backbuffer disables scene
+scaling and logs one warning. An upscale MetalFX can't take logs its sizes, formats,
+samples and usage once. On success the
 prefix and scaler commit before UI encoding resumes under the same serial. A
 failed or unsupported scaler falls back to a linear blit. Reset rechecks
 eligibility and recreates the pair. The experiment assumes SWTOR's pass order
