@@ -1615,6 +1615,7 @@ namespace dxvk {
 
     Com<D3D9Surface, false>         m_autoDepthStencil;
     backend::fx::SceneScale         m_scene;
+    bool                            m_sceneMsaaLogged = false;
     D3D9Surface*                    m_nativeBB = nullptr;
     Com<D3D9Surface, false>         m_sceneBB, m_sceneDS;
 

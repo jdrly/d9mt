@@ -80,7 +80,15 @@ def main():
         carry += method(transfer, 'beginQuery', 'ensureVisBuffer();')
         carry += method(transfer, 'signalGpuEvent')
         carry += method(transfer, 'invalidateBuffer', 'ensureCommandBuffer();')
+        upscale = method(transfer, 'encodeUpscale')
+        carry += upscale[:upscale.index('    const fx::Key key =')] + '    return WMTFXSuccess;\n  }\n'
         (out / 'carry.inc').write_text(carry)
+        hoist = method(transfer, 'tryHoistBufferCopy')
+        start = hoist.index('    if (!on')
+        (out / 'hoist.inc').write_text(hoist[start:hoist.index('return false;', start) + len('return false;')] + '\n')
+        resolve = method(transfer, 'resolveTexture')
+        resolve = resolve[resolve.rindex('    prepareDirectEncode('):resolve.rindex('  }')]
+        (out / 'resolve_pass.inc').write_text(resolve)
     ret = 'bool' if found[0].startswith('  bool') else 'void'
     (out / 'commit_path_sig.h').write_text(
         f'#define HAS_CLEAR_CARRY {int("m_clearVisitCarry" in src)}\n'

@@ -7007,6 +7007,8 @@ namespace dxvk {
     if (!tex->GetImage() || tex->GetImage()->format != MtlFormat::BGRA8Unorm)
       return;
     m_scene.reset(bb->GetSurfaceExtent(), tex->GetImage()->info().sampleCount, m_d3d9Options.sceneScale);
+    if (m_scene.msaaBlocked && !std::exchange(m_sceneMsaaLogged, true))
+      Logger::warn("D9MT_SCENE_SCALE needs a single-sample backbuffer: MSAA disables scene scaling");
     if (!m_scene.active())
       return;
 
