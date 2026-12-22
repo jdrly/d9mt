@@ -176,6 +176,11 @@ in one partition per OS build, GPU, effective AIR identity and AIR target
 (`os-<build>-<gpu>-c<identity>-t<T>`); the other partitions are removed
 ([configuration](docs/configuration.md#environment-variables)).
 
+**Metal shader cache**
+Metal's own cache of compiled shaders, one folder per game
+(`<user cache>/d9mt/<exe>/com.apple.metal`). Metal writes it; d9mt only picks the folder and trims
+its usage index ([configuration](docs/configuration.md#metal-shader-cache)).
+
 **Pipeline state cache**
 The record of the pipelines a game used (shader identities plus the derived key), rebuilt in the
 background in later sessions as soon as the game has created their shaders; it lives entirely in

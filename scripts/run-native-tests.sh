@@ -255,6 +255,8 @@ host fill_mode_test -I driver/backend test/native/fill_mode_test.cpp
 host frame_cap_test -I driver/d3d9 test/native/frame_cap_test.cpp
 host hitch_test -I driver/d3d9 test/native/hitch_test.cpp
 host memory_profile_test -I driver/mtl test/native/memory_profile_test.cpp
+host metal_cache_test -I bridge/unix -I driver/backend test/native/metal_cache_test.cpp
+host metal_cache_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover=all -I bridge/unix -I driver/backend test/native/metal_cache_test.cpp
 host pace_test -I driver/d3d9 test/native/pace_test.cpp
 host pfv_images_test -I driver/mtl test/native/pfv_images_test.cpp
 host pso_gen_test -I driver/backend test/native/pso_gen_test.cpp

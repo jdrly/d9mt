@@ -49,6 +49,7 @@
 #include "overlay_timing.h"
 #include "exit_trace.h"
 #include "pso_health.h"
+#include "metal_cache.h"
 #include "air_cache_lineage.h"
 
 #if DXMT_APITRACE_METAL
@@ -8509,7 +8510,6 @@ D9MT_POOLED(_WMTGetPrimaryDisplayId)
 D9MT_POOLED(_WMTGetSecondaryDisplayId)
 D9MT_POOLED(_WMTQueryDisplaySetting)
 D9MT_POOLED(_WMTQueryDisplaySettingForLayer)
-D9MT_POOLED(_WMTSetMetalShaderCachePath)
 D9MT_POOLED(_WMTUpdateDisplaySetting)
 D9MT_POOLED(thunk32_AirconvUnsupportedCompile)
 D9MT_POOLED(thunk32_AirconvUnsupportedGetArgumentsInfo)
@@ -8551,6 +8551,37 @@ D9MT_POOLED(thunk_SM50GetCompiledBitcode)
 D9MT_POOLED(thunk_SM50GetErrorMessage)
 D9MT_POOLED(thunk_SM50Initialize)
 #undef D9MT_POOLED
+
+#ifndef DXMT_NO_PRIVATE_API
+extern NSString *MTLGetShaderCachePath();
+#endif
+
+static NTSTATUS
+_WMTSetMetalShaderCachePath_pooled(void *obj) {
+  struct unixcall_setmetalcachepath *params = obj;
+  params->ret_success = 0;
+#ifndef DXMT_NO_PRIVATE_API
+  @autoreleasepool {
+    if (metal_cache_is_foreign(MTLGetShaderCachePath().UTF8String) || ![NSString stringWithUTF8String:params->path.ptr])
+      return STATUS_SUCCESS;
+    _WMTSetMetalShaderCachePath(obj);
+    if (params->ret_success) {
+      static struct metal_cache cache;
+      static dispatch_once_t once;
+      dispatch_once(&once, ^{
+        if (!metal_cache_open(MTLGetShaderCachePath().fileSystemRepresentation, &cache))
+          return;
+        if (cache.trimmed)
+          fprintf(stderr, "d9mt: trimmed Metal archiveUsage.db (%lld bytes)\n", cache.trimmed);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+          metal_cache_finish(&cache);
+        });
+      });
+    }
+  }
+#endif
+  return STATUS_SUCCESS;
+}
 
 const void *__wine_unix_call_funcs[] = {
     &_NSObject_retain,

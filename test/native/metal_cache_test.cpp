@@ -1,0 +1,186 @@
+#include "metal_cache.h"
+#include "mtl_cache_path.h"
+
+#include <cstdio>
+#include <string>
+#include <sys/wait.h>
+
+using dxvk::backend::metalShaderCachePath;
+
+static int g_fail = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+static constexpr off_t Threshold = 768 * 1024;
+
+struct Scratch {
+  std::string root;
+
+  Scratch() {
+    char path[] = "/tmp/d9mt-metal-cache-XXXXXX";
+    if (!mkdtemp(path))
+      std::abort();
+    root = path;
+    dir("cache");
+  }
+
+  ~Scratch() { metal_cache_remove_at(AT_FDCWD, root.c_str(), 0u); }
+
+  std::string at(const std::string& name) const { return root + "/" + name; }
+  void dir(const std::string& name) const { CHECK(!mkdir(at(name).c_str(), 0755)); }
+  void link(const std::string& target, const std::string& name) const {
+    CHECK(!symlink(at(target).c_str(), at(name).c_str()));
+  }
+  void file(const std::string& name, off_t size) const {
+    const int fd = open(at(name).c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    CHECK(fd >= 0 && !ftruncate(fd, size));
+    close(fd);
+  }
+  void usage(off_t size) const {
+    dir("cache/archiveUsage.db");
+    file("cache/archiveUsage.db/data.mdb", size);
+    file("cache/archiveUsage.db/lock.mdb", 8192);
+  }
+  bool has(const std::string& name) const {
+    struct stat st;
+    return !lstat(at(name).c_str(), &st);
+  }
+};
+
+static int lowestFreeFd() {
+  const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  close(fd);
+  return fd;
+}
+
+static void testPath() {
+  CHECK(metalShaderCachePath("swtor.exe") == "d9mt/swtor.exe/com.apple.metal");
+  CHECK(metalShaderCachePath("C:\\Games\\My Game.exe") == "d9mt/My Game.exe/com.apple.metal");
+  CHECK(metalShaderCachePath("../../other/game.exe") == "d9mt/game.exe/com.apple.metal");
+  for (const char* bad : { "", ".", "..", "games/", "games\\..", "a\nb.exe", "a\x7f.exe" })
+    CHECK(metalShaderCachePath(bad) == "d9mt/default/com.apple.metal");
+  CHECK(metalShaderCachePath(std::string("a\0b", 3u)) == "d9mt/default/com.apple.metal");
+}
+
+static void testForeign() {
+  CHECK(metal_cache_is_foreign("/var/folders/x/C/mullion/game.exe/com.apple.metal"));
+  CHECK(metal_cache_is_foreign("/var/folders/x/C/dxmt/game.exe/com.apple.metal"));
+  CHECK(!metal_cache_is_foreign("/var/folders/x/C/com.codeweavers.CrossOver.wineloader/com.apple.metal"));
+  CHECK(!metal_cache_is_foreign("/var/folders/x/C/d9mt/game.exe/com.apple.metal"));
+  CHECK(!metal_cache_is_foreign(nullptr));
+}
+
+static void testThreshold() {
+  for (const off_t size : { Threshold - 1, Threshold }) {
+    Scratch s;
+    s.usage(size);
+    metal_cache cache;
+    CHECK(metal_cache_open(s.at("cache").c_str(), &cache));
+    CHECK(s.has("cache/archiveUsage.db/data.mdb") == (size < Threshold));
+    CHECK(s.has("cache/archiveUsage.db") == (size < Threshold));
+    CHECK(cache.trimmed == (size < Threshold ? 0 : size));
+    metal_cache_finish(&cache);
+    close(cache.lock);
+  }
+}
+
+static void testLiveProcessKeepsCache() {
+  Scratch s;
+  metal_cache live;
+  CHECK(metal_cache_open(s.at("cache").c_str(), &live));
+  metal_cache_finish(&live);
+  s.usage(Threshold);
+  s.dir("cache/gpuarchiver-000001");
+
+  const auto startAnother = [&s] {
+    const pid_t pid = fork();
+    if (!pid) {
+      alarm(30);
+      metal_cache cache;
+      const bool opened = metal_cache_open(s.at("cache").c_str(), &cache);
+      if (opened)
+        metal_cache_finish(&cache);
+      _exit(opened ? 0 : 1);
+    }
+    int status = -1;
+    CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && status == 0);
+  };
+  const int other = open(s.at("cache/d9mt.lock").c_str(), O_RDWR | O_CLOEXEC);
+  CHECK(!flock(other, LOCK_SH | LOCK_NB));
+  close(other);
+  startAnother();
+  CHECK(s.has("cache/archiveUsage.db/data.mdb"));
+  CHECK(s.has("cache/gpuarchiver-000001"));
+
+  close(live.lock);
+  startAnother();
+  CHECK(!s.has("cache/archiveUsage.db"));
+  CHECK(!s.has("cache/gpuarchiver-000001"));
+}
+
+static void testOnlyStaleEntriesGo() {
+  Scratch s;
+  s.dir("outside");
+  s.file("outside/keep", 1);
+  s.dir("cache/gpuarchiver-000001");
+  s.dir("cache/gpuarchiver-000001/nested");
+  s.file("cache/gpuarchiver-000001/nested/a", 1);
+  s.link("outside", "cache/gpuarchiver-000001/link");
+  s.link("outside", "cache/gpuarchiver-000002");
+  s.file("cache/functions.data", 1);
+  s.file("cache/libraries.data", 1);
+  s.file("cache/my-gpuarchiver-1", 1);
+
+  const int before = lowestFreeFd();
+  metal_cache cache;
+  CHECK(metal_cache_open(s.at("cache").c_str(), &cache));
+  CHECK(cache.stale_count == 2u);
+  s.dir("cache/gpuarchiver-000003");
+  metal_cache_finish(&cache);
+  close(cache.lock);
+  CHECK(lowestFreeFd() == before);
+
+  CHECK(!s.has("cache/gpuarchiver-000001"));
+  CHECK(!s.has("cache/gpuarchiver-000002"));
+  CHECK(s.has("cache/gpuarchiver-000003"));
+  CHECK(s.has("cache/functions.data"));
+  CHECK(s.has("cache/libraries.data"));
+  CHECK(s.has("cache/my-gpuarchiver-1"));
+  CHECK(s.has("outside/keep"));
+}
+
+static void testLinks() {
+  Scratch s;
+  s.dir("outside");
+  s.file("outside/data.mdb", Threshold);
+  s.link("outside", "cache/archiveUsage.db");
+  metal_cache cache;
+  CHECK(metal_cache_open(s.at("cache").c_str(), &cache));
+  metal_cache_finish(&cache);
+  close(cache.lock);
+  CHECK(!s.has("cache/archiveUsage.db"));
+  CHECK(s.has("outside/data.mdb"));
+
+  const int before = lowestFreeFd();
+  s.link("cache", "linked");
+  CHECK(!metal_cache_open(s.at("linked").c_str(), &cache));
+  CHECK(!metal_cache_open(s.at("missing").c_str(), &cache));
+  s.dir("locklink");
+  s.link("outside/data.mdb", "locklink/d9mt.lock");
+  CHECK(!metal_cache_open(s.at("locklink").c_str(), &cache));
+  s.dir("lockfifo");
+  CHECK(!mkfifo(s.at("lockfifo/d9mt.lock").c_str(), 0644));
+  CHECK(!metal_cache_open(s.at("lockfifo").c_str(), &cache));
+  CHECK(lowestFreeFd() == before);
+}
+
+int main() {
+  testPath();
+  testForeign();
+  testThreshold();
+  testLiveProcessKeepsCache();
+  testOnlyStaleEntriesGo();
+  testLinks();
+  if (!g_fail)
+    std::printf("metal_cache_test: ok\n");
+  return g_fail != 0;
+}
