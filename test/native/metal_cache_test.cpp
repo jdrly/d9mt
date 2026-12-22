@@ -46,10 +46,11 @@ struct Scratch {
   }
 };
 
-static int lowestFreeFd() {
-  const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-  close(fd);
-  return fd;
+static int openFds() {
+  int count = 0;
+  for (int fd = 0; fd < 256; fd++)
+    count += fcntl(fd, F_GETFD) != -1;
+  return count;
 }
 
 static void testPath() {
@@ -61,18 +62,11 @@ static void testPath() {
   CHECK(metalShaderCachePath(std::string("a\0b", 3u)) == "d9mt/default/com.apple.metal");
 }
 
-static void testForeign() {
-  CHECK(metal_cache_is_foreign("/var/folders/x/C/mullion/game.exe/com.apple.metal"));
-  CHECK(metal_cache_is_foreign("/var/folders/x/C/dxmt/game.exe/com.apple.metal"));
-  CHECK(!metal_cache_is_foreign("/var/folders/x/C/com.codeweavers.CrossOver.wineloader/com.apple.metal"));
-  CHECK(!metal_cache_is_foreign("/var/folders/x/C/d9mt/game.exe/com.apple.metal"));
-  CHECK(!metal_cache_is_foreign(nullptr));
-}
-
 static void testThreshold() {
   for (const off_t size : { Threshold - 1, Threshold }) {
     Scratch s;
     s.usage(size);
+    const int before = openFds();
     metal_cache cache;
     CHECK(metal_cache_open(s.at("cache").c_str(), &cache));
     CHECK(s.has("cache/archiveUsage.db/data.mdb") == (size < Threshold));
@@ -80,6 +74,7 @@ static void testThreshold() {
     CHECK(cache.trimmed == (size < Threshold ? 0 : size));
     metal_cache_finish(&cache);
     close(cache.lock);
+    CHECK(openFds() == before);
   }
 }
 
@@ -130,14 +125,14 @@ static void testOnlyStaleEntriesGo() {
   s.file("cache/libraries.data", 1);
   s.file("cache/my-gpuarchiver-1", 1);
 
-  const int before = lowestFreeFd();
+  const int before = openFds();
   metal_cache cache;
   CHECK(metal_cache_open(s.at("cache").c_str(), &cache));
   CHECK(cache.stale_count == 2u);
   s.dir("cache/gpuarchiver-000003");
   metal_cache_finish(&cache);
   close(cache.lock);
-  CHECK(lowestFreeFd() == before);
+  CHECK(openFds() == before);
 
   CHECK(!s.has("cache/gpuarchiver-000001"));
   CHECK(!s.has("cache/gpuarchiver-000002"));
@@ -157,10 +152,11 @@ static void testLinks() {
   CHECK(metal_cache_open(s.at("cache").c_str(), &cache));
   metal_cache_finish(&cache);
   close(cache.lock);
-  CHECK(!s.has("cache/archiveUsage.db"));
+  CHECK(cache.trimmed == 0);
+  CHECK(s.has("cache/archiveUsage.db"));
   CHECK(s.has("outside/data.mdb"));
 
-  const int before = lowestFreeFd();
+  const int before = openFds();
   s.link("cache", "linked");
   CHECK(!metal_cache_open(s.at("linked").c_str(), &cache));
   CHECK(!metal_cache_open(s.at("missing").c_str(), &cache));
@@ -170,12 +166,11 @@ static void testLinks() {
   s.dir("lockfifo");
   CHECK(!mkfifo(s.at("lockfifo/d9mt.lock").c_str(), 0644));
   CHECK(!metal_cache_open(s.at("lockfifo").c_str(), &cache));
-  CHECK(lowestFreeFd() == before);
+  CHECK(openFds() == before);
 }
 
 int main() {
   testPath();
-  testForeign();
   testThreshold();
   testLiveProcessKeepsCache();
   testOnlyStaleEntriesGo();

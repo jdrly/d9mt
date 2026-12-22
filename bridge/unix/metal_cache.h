@@ -20,11 +20,6 @@ struct metal_cache {
 };
 
 static inline bool
-metal_cache_is_foreign(const char *path) {
-  return path && (strstr(path, "/mullion/") || strstr(path, "/dxmt/"));
-}
-
-static inline bool
 metal_cache_remove_at(int parentfd, const char *name, unsigned depth) {
   struct stat st;
   if (fstatat(parentfd, name, &st, AT_SYMLINK_NOFOLLOW))
@@ -80,9 +75,14 @@ metal_cache_collect_stale(struct metal_cache *cache) {
 
 static inline void
 metal_cache_trim_usage(struct metal_cache *cache) {
+  const int db = openat(cache->dir, "archiveUsage.db", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (db < 0)
+    return;
   struct stat st;
-  if (!fstatat(cache->dir, "archiveUsage.db/data.mdb", &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
-      st.st_size >= D9MT_METAL_USAGE_TRIM_BYTES && metal_cache_remove_at(cache->dir, "archiveUsage.db", 0u))
+  const bool full = !fstatat(db, "data.mdb", &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+                    st.st_size >= D9MT_METAL_USAGE_TRIM_BYTES;
+  close(db);
+  if (full && metal_cache_remove_at(cache->dir, "archiveUsage.db", 0u))
     cache->trimmed = st.st_size;
 }
 

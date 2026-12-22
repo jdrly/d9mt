@@ -117,7 +117,8 @@ passes have their own load/store rules).
 Metal keeps its own cache of compiled shaders per application. Under
 CrossOver that is one folder for every app, so d9mt gives each game its own,
 `<user cache dir>/d9mt/<exe>/com.apple.metal`, before it creates the first
-Metal device. A path that Mullion or DXMT has already set in the process stays.
+Metal device. Metal keeps the first path set or read in a process, so one that
+Mullion or DXMT set earlier stays.
 The first start with a new path begins with an empty cache; d9mt's AIR cache,
 PSO archives and pipeline state cache don't move.
 

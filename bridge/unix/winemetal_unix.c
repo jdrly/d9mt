@@ -8562,7 +8562,7 @@ _WMTSetMetalShaderCachePath_pooled(void *obj) {
   params->ret_success = 0;
 #ifndef DXMT_NO_PRIVATE_API
   @autoreleasepool {
-    if (metal_cache_is_foreign(MTLGetShaderCachePath().UTF8String) || ![NSString stringWithUTF8String:params->path.ptr])
+    if (!params->path.ptr || ![NSString stringWithUTF8String:params->path.ptr])
       return STATUS_SUCCESS;
     _WMTSetMetalShaderCachePath(obj);
     if (params->ret_success) {
