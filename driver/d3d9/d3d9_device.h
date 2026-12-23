@@ -4,6 +4,7 @@
 #include "../cs/dxvk_cs.h"
 
 #include "d3d9_ds_discard.h"
+#include "d3d9_flush_pacing.h"
 #include "d3d9_draw_range.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
@@ -1085,6 +1086,9 @@ namespace dxvk {
      * turns that off); the next flush that isn't deferrable completes it. */
     void ConsiderFlush(GpuFlushType FlushType, stats::FlushOrigin Origin, bool AllowDefer = false);
 
+    void BeginPresent() { m_flushPacer.beginPresent(); }
+    bool FlushHintHeld() const { return m_flushPacer.held(); }
+
     /* Before a blocking wait on GPU progress (the staging throttle): the last flush was
      * deferrable and the CS thread either hasn't run it yet or carried it (the backend kept a
      * pass open under its submission), so submit for real first (docs/g1-early-commit.md §4.5). */
@@ -1693,6 +1697,7 @@ namespace dxvk {
     uint64_t                        m_flushSeqNum = 0ull;
     std::atomic<bool>               m_flushDeferPending = { false };
     GpuFlushTracker                 m_flushTracker;
+    FlushPacer                      m_flushPacer;      // the app profile's frameFlushPacing
 
     std::atomic<int64_t>            m_availableMemory = { 0 };
 

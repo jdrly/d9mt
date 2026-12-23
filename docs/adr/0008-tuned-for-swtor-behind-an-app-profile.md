@@ -99,6 +99,9 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
 - `flushCap` (#143): weak flush hints no longer submit a command buffer mid-frame. Its override
   `D9MT_FLUSH_CAP` predates the app profile and keeps reading a non-empty value other than `1` as
   off. The device's `D3D9Options` reads the field;
+- `frameFlushPacing`: at most one `SetRenderTarget(0)` hint submits per Present, and `EndScene`'s
+  doesn't (`FlushPacer`, `driver/d3d9/d3d9_flush_pacing.h`; `docs/g1-early-commit.md` §7). No
+  override: `D9MT_APP_PROFILE` compares it;
 - `discardDepthAtPresent` (C7): the implicit depth-stencil is discarded at EndScene and Present while
   every frame starts with a full clear of it (`DsDiscardGuard`, `driver/d3d9/d3d9_ds_discard.h`); its override
   `D9MT_DISCARD_DEPTH_AT_PRESENT`;

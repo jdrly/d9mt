@@ -3,7 +3,9 @@
 #include "d3d9_stats.h"
 #include "../mtl/mtl_ab.h"
 #include "../backend/mtl_texture_kind.h"
+#include "d3d9_flush_pacing.h"
 #include "d3d9_present_resolve.h"
+#include "../../driver/util/util_flush.cpp"
 #include "../backend/mtl_profiler_scope.h"
 #include <unistd.h>
 
@@ -255,6 +257,123 @@ static void testFrontend() {
   CHECK(rs.v[rstats::AbEqual] == 2 && rs.v[rstats::AbEqualBytes] == 48);
 }
 
+// The device's flush decisions (ConsiderFlush, ExecuteFlush) over frames of recorded chunks, with
+// the driver's own tracker and pacer.
+struct FlushFrames {
+  using Origin = stats::FlushOrigin;
+  GpuFlushTracker tracker;
+  FlushPacer pacer;
+  uint64_t chunk = 0u, submission = 0u;
+  stats::FlushCounts counts;
+
+  FlushFrames(bool flushCap, bool paced)
+  : tracker(flushCap ? GpuFlushType::ImplicitStrongHint : GpuFlushType::ImplicitWeakHint), pacer(paced) { }
+
+  void flush(Origin origin) {
+    counts.noteFlushed(origin);
+    pacer.noteFlush(origin);
+    tracker.notifyFlush(++chunk, ++submission);
+  }
+  void consider(GpuFlushType type, Origin origin) {
+    if (!pacer.hold(type, origin) && tracker.considerFlush(type, chunk, uint32_t(submission), 0u))
+      flush(origin);
+    else
+      counts.noteRefused(origin, false);
+  }
+  void frame(bool presentFlushes = true) {
+    for (int target = 0; target < 5; target++) {
+      for (int i = 0; i < 5; i++) {
+        chunk++;
+        consider(GpuFlushType::ImplicitWeakHint, Origin::ChunkFull);
+      }
+      consider(GpuFlushType::ImplicitStrongHint, Origin::RenderTarget);
+    }
+    chunk += 4;
+    consider(GpuFlushType::ImplicitStrongHint, Origin::EndScene);
+    pacer.beginPresent();
+    if (presentFlushes)
+      flush(Origin::Present);
+  }
+  uint64_t take(Origin origin) { return std::exchange(counts.flushed[uint32_t(origin)], 0u); }
+};
+
+static void testFlushPacing() {
+  using Origin = stats::FlushOrigin;
+  for (bool cap : { true, false }) {
+    FlushFrames paced(cap, true);
+    paced.frame();   // before the first Present nothing is held
+    CHECK(paced.take(Origin::RenderTarget) == 5u && paced.take(Origin::EndScene) == 1u);
+    paced.take(Origin::Present);
+    for (int i = 0; i < 3; i++) {
+      paced.frame();
+      CHECK(paced.take(Origin::RenderTarget) == 1u);
+      CHECK(paced.take(Origin::EndScene) == 0u);
+      CHECK(paced.take(Origin::Present) == 1u);
+    }
+
+    // The generic pacing, which is also the failing control for the counts above.
+    FlushFrames generic(cap, false);
+    for (int i = 0; i < 4; i++) {
+      generic.frame();
+      CHECK(generic.take(Origin::RenderTarget) == 5u);
+      CHECK(generic.take(Origin::EndScene) == 1u);
+      CHECK(generic.take(Origin::Present) == 1u);
+    }
+  }
+
+  // Presents without a flush (a minimized window): one frame later every hint submits again, until
+  // a Present flushes.
+  FlushFrames hidden(true, true);
+  hidden.frame();
+  hidden.frame(false);
+  hidden.take(Origin::RenderTarget);
+  hidden.take(Origin::EndScene);
+  for (int i = 0; i < 2; i++) {
+    hidden.frame(false);
+    CHECK(hidden.take(Origin::RenderTarget) == 5u && hidden.take(Origin::EndScene) == 1u);
+  }
+  hidden.frame();
+  hidden.take(Origin::RenderTarget);
+  hidden.frame();
+  CHECK(hidden.take(Origin::RenderTarget) == 1u);
+
+  // A refused hint leaves the frame's one submit to the next; the other flushes are never held.
+  FlushFrames f(true, true);
+  f.flush(Origin::Present);
+  f.chunk++;
+  f.consider(GpuFlushType::ImplicitStrongHint, Origin::RenderTarget);
+  CHECK(f.take(Origin::RenderTarget) == 0u);
+  f.chunk += 3;
+  f.consider(GpuFlushType::ImplicitStrongHint, Origin::RenderTarget);
+  CHECK(f.take(Origin::RenderTarget) == 1u);
+  for (Origin origin : { Origin::Throttle, Origin::Wait, Origin::Query, Origin::Other }) {
+    f.chunk += 20;
+    f.consider(GpuFlushType::ImplicitSynchronization, origin);
+    f.chunk += 20;
+    f.consider(GpuFlushType::ImplicitStrongHint, origin);
+    CHECK(f.take(origin) == 2u);
+  }
+  CHECK(!f.pacer.hold(GpuFlushType::ImplicitWeakHint, Origin::RenderTarget));
+  CHECK(!f.pacer.hold(GpuFlushType::ImplicitWeakHint, Origin::EndScene));
+
+  // Polls submit after a held hint, and only then.
+  for (bool swtor : { true, false }) {
+    FlushFrames p(true, swtor);
+    p.flush(Origin::Present);
+    CHECK(!p.pacer.held());
+    p.consider(GpuFlushType::ImplicitStrongHint, Origin::EndScene);
+    CHECK(p.pacer.held() == swtor);
+    p.flush(Origin::Wait);
+    CHECK(!p.pacer.held());
+    p.flush(Origin::RenderTarget);
+    CHECK(!p.pacer.held());
+    p.consider(GpuFlushType::ImplicitStrongHint, Origin::RenderTarget);
+    CHECK(p.pacer.held() == swtor);
+    p.flush(Origin::Present);
+    CHECK(!p.pacer.held());
+  }
+}
+
 static void checkLines(const stats::Window::Lines& lines) {
   std::printf("%s\n%s\n", lines.stats.c_str(), lines.elig.c_str());
   CHECK(lines.stats.size() + hitch::stampSuffix("23:59:59.999").size() < 960);
@@ -272,6 +391,7 @@ int main(int, char** argv) {
     return 1;
   }
   testPresentResolve();
+  testFlushPacing();
   constexpr uint64_t ms = 1000000u;
   stats::Window w;
   uint64_t t = 5000u * ms;

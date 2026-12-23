@@ -186,6 +186,7 @@ int main() {
     CHECK(r.psPrefetch == (r.id != S));
     CHECK(r.psIrPrefetch);
     CHECK(r.flushCap == (r.id == S));
+    CHECK(r.frameFlushPacing == (r.id == S));
     CHECK(r.discardDepthAtPresent == (r.id == S));
     CHECK(r.dropUnusedDepthAttachment == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
@@ -212,6 +213,8 @@ int main() {
         && !AppProfile().constUploadAlign16);
   CHECK(appProfileFor(S).sceneScale && !appProfileFor(G).sceneScale && !AppProfile().sceneScale);
   CHECK(appProfileFor(S).flushCap && !appProfileFor(G).flushCap && !AppProfile().flushCap);
+  CHECK(appProfileFor(S).frameFlushPacing && !appProfileFor(G).frameFlushPacing
+        && !AppProfile().frameFlushPacing);
   CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(G).discardDepthAtPresent
         && !AppProfile().discardDepthAtPresent);
   CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(G).dropUnusedDepthAttachment

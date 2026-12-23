@@ -130,6 +130,9 @@ namespace dxvk {
     /// reproducibleCommandStream takes precedence). Kept next to reproducibleCommandStream, in
     /// its padding.
     bool flushCapStrong;
+
+    /// The app profile's frameFlushPacing (swtor: on): FlushPacer (d3d9_flush_pacing.h).
+    bool frameFlushPacing;
     float sceneScale = 0;
 
     /// The app profile's discardDepthAtPresent (swtor: on; D9MT_DISCARD_DEPTH_AT_PRESENT=0|1): the

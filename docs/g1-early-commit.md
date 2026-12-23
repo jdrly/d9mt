@@ -346,7 +346,8 @@ buffers, and ~500 GetData S_FALSE polls (20 µs spin).
   `D3DLOCK_DONOTWAIT` poll on a busy resource, and `End` of a stalling occlusion query.
   `EndScene`, `SetRenderTarget(0, …)` and `End` of an event query are strong hints;
   the staging throttle is `ImplicitSynchronization` or `ExplicitFlush`; Present, waits and
-  GetData(FLUSH) flush as before. None of those change with the cap.
+  GetData(FLUSH) flush as before. None of those change with the cap (the first two do with
+  frame flush pacing, below).
 
 ### What is measured (before the switch)
 - At vsync in the maintainer's 0.1.5 session (M5 Max, 4K), all 3.79 mid-pass submits a frame
@@ -374,6 +375,22 @@ buffers, and ~500 GetData S_FALSE polls (20 µs spin).
 - **Risk with the switch on:** a weak hint that used to start the GPU no longer does. A game
   that polls `D3DLOCK_DONOTWAIT` without calling anything that flushes waits for its next
   strong hint or Present, as it does upstream on tilers. `code_g1_hang` (§5) guards the polls.
+
+### Frame flush pacing
+- The app profile's `frameFlushPacing` (`swtor` on, `generic` off, no variable; `FlushPacer`,
+  `driver/d3d9/d3d9_flush_pacing.h`) also limits the strong hints. Between two Presents,
+  `EndScene` doesn't submit, since Present's flush follows it, and at most one
+  `SetRenderTarget(0, …)` does. The counter resets where Present flushes, on the GDI path too.
+- Nothing is held before the first Present, after a `Reset`, or after a Present that returned
+  without a flush (a minimized window), and never with `d3d9.reproducibleCommandStream`. Weak
+  hints keep the cap above. Queries, waits, the staging throttle and every explicit flush submit
+  as before.
+- **Polls:** after a held hint, a `D3DLOCK_DONOTWAIT` lock or a `GetData` that finds its resource
+  or query in work not submitted yet submits it, as §4.5 does for a carry. Without that, a game
+  that polls between `EndScene` and Present would wait for a Present that never comes. A held
+  hint doesn't dispatch the CS chunk, so a query end still in it counts as not submitted.
+- **Risk:** the GPU gets the rest of a frame later, the starvation above. The M1 bench gate
+  (ADR-0005) and `code_g1_hang` decide whether it stays on.
 
 ### The A/B
 - Guards: §6's bench_4k plain, `wait` (bench_4kw) and balanced `8` (PERFORMANCE.md §3), and

@@ -69,6 +69,7 @@ namespace dxvk {
     , m_d3d8Bridge         ( this ) {
 
     m_dsGuard = DsDiscardGuard(m_d3d9Options.discardDepthAtPresent);
+    m_flushPacer = FlushPacer(m_d3d9Options.frameFlushPacing);
 
     InitShaderOptions();
 
@@ -498,6 +499,7 @@ namespace dxvk {
 
     ExecuteFlush(stats::FlushOrigin::Other, true);
     SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
+    BeginPresent();   // no hint is held until the next Present, as on a new device
 
     if (m_d3d9Options.deferSurfaceCreation)
       m_resetCtr++;
@@ -5095,9 +5097,11 @@ namespace dxvk {
     if (inUse) {
       if (MapFlags & D3DLOCK_DONOTWAIT) {
         // A poll on a resource the open, carried submission uses: complete the carry, or the
-        // poll could wait for a submit that only the end of the pass brings. Otherwise a hint,
-        // as before (docs/g1-early-commit.md §4.5).
-        if (m_dxvkDevice->carryOpen() && Resource.trackingSerial() >= m_dxvkDevice->getNextSerial())
+        // poll could wait for a submit that only the end of the pass brings. The same after a
+        // hint that frame flush pacing held. Otherwise a hint, as before
+        // (docs/g1-early-commit.md §4.5, §7).
+        if ((m_dxvkDevice->carryOpen() || m_flushPacer.held())
+         && Resource.trackingSerial() >= m_dxvkDevice->getNextSerial())
           ExecuteFlush(stats::FlushOrigin::Wait, false);
         else
           ConsiderFlush(GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::Wait);
@@ -6083,7 +6087,8 @@ namespace dxvk {
     uint64_t chunkId = GetCurrentSequenceNumber();
     uint64_t submissionId = m_submissionFence->value();
 
-    if (m_flushTracker.considerFlush(FlushType, chunkId, submissionId, 0u))
+    if (!m_flushPacer.hold(FlushType, Origin)
+     && m_flushTracker.considerFlush(FlushType, chunkId, submissionId, 0u))
       ExecuteFlush(Origin, false, AllowDefer);
     else if (unlikely(hitch::g_enabled))
       m_flushCounts.noteRefused(Origin, FlushType > GetMaxFlushType());
@@ -6475,6 +6480,7 @@ namespace dxvk {
     if (unlikely(hitch::g_enabled))
       m_flushCounts.noteFlushed(Origin);
 
+    m_flushPacer.noteFlush(Origin);
 
     m_stagingMemorySignaled = GetStagingMemoryStatistics().allocated;
 

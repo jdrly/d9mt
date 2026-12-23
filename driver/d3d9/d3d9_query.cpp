@@ -193,8 +193,12 @@ namespace dxvk {
 
     // The query's end is in a submission a carried flush keeps open (G1): complete it, also
     // without FLUSH, since that flush would have submitted it at once. A query from an
-    // earlier, submitted serial never flushes here (docs/g1-early-commit.md §4.5).
-    if (hr == S_FALSE && m_state != D3D9_VK_QUERY_BEGUN && m_parent->CarryOpen() && Unsubmitted())
+    // earlier, submitted serial never flushes here (docs/g1-early-commit.md §4.5). The same after
+    // a flush hint that frame flush pacing held (§7): that hint didn't dispatch the CS chunk either,
+    // so the end can still be in it (m_resetCtr) and have no serial yet.
+    const bool held = m_parent->FlushHintHeld();
+    if (hr == S_FALSE && m_state != D3D9_VK_QUERY_BEGUN
+     && ((held && m_resetCtr != 0u) || ((held || m_parent->CarryOpen()) && Unsubmitted())))
       m_parent->Flush(stats::FlushOrigin::Query);
 
     if (flush && hr == S_FALSE && m_state != D3D9_VK_QUERY_BEGUN) {
