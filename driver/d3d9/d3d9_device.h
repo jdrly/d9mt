@@ -1059,7 +1059,15 @@ namespace dxvk {
     void DiscardAutoDepthStencilGuarded(const char* where, bool discarded = false);
     // a first use of the implicit depth-stencil in the guard's window; takes back the last discard
     // when the use isn't a full clear (keepDepthStencil)
-    void NoteDsUse(DsDiscardGuard::Use use);
+    void NoteDsUse(DsDiscardGuard::Use use, const DsUse& how);
+    void NoteDsUse(DsUse::Kind kind) {
+      DsUse how;
+      how.kind = kind;
+      NoteDsUse(DsDiscardGuard::Use::Other, how);
+    }
+    uint32_t AutoDsSamples() const {
+      return m_autoDepthStencil->GetCommonTexture()->GetImage()->info().sampleCount;
+    }
     // the implicit depth-stencil exists and is the bound one
     bool AutoDsBound() const {
       return m_autoDepthStencil != nullptr && m_state.depthStencil.ptr() == m_autoDepthStencil.ptr();

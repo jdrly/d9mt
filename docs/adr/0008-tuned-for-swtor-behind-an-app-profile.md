@@ -104,7 +104,8 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   override: `D9MT_APP_PROFILE` compares it;
 - `discardDepthAtPresent` (C7): the implicit depth-stencil is discarded at EndScene and Present while
   every frame starts with a full clear of it (`DsDiscardGuard`, `driver/d3d9/d3d9_ds_discard.h`); its override
-  `D9MT_DISCARD_DEPTH_AT_PRESENT`;
+  `D9MT_DISCARD_DEPTH_AT_PRESENT`. With an MSAA surface and `frameFlushPacing`, Present is the only
+  discard point, since the game resolves the surface after `EndScene`;
 - `dropUnusedDepthAttachment` (C8): a pass none of whose draws uses depth or stencil leaves its
   depth-stencil out (createPassEncoder, decided at the pass's end); its override
   `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`;
