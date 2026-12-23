@@ -342,6 +342,7 @@ jobs:
             scripts/test-air-forms.sh
             scripts/test-air-invariance.sh
             scripts/test-air-cache-lineage.sh
+            scripts/test-build-args.sh
             scripts/test-build-deps.sh
             scripts/test-fetch-deps.sh
             scripts/test-null-kind.sh
