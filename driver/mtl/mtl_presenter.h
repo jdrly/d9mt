@@ -4,6 +4,7 @@
 
 #include <memory>
 
+#include "mtl_present_delivery.h"
 #include "mtl_present_trace.h"
 #include "mtl_types.h"
 #include "mtl_resource.h"
@@ -61,6 +62,12 @@ namespace dxvk {
     const auto& traceTarget() const { return m_traceTarget; }
 
     screen::PresentTrace* trace() const { return m_trace.get(); }
+
+    // Non-null with a presented-time stream only (DELIVERY line, mtl_present_delivery.h).
+    screen::Delivery* delivery() const { return m_delivery.get(); }
+
+    // The last submission serial the GPU has completed (DELIVERY line).
+    virtual uint64_t completedSerial() { return 0u; }
 
     virtual ~MtlPresenter() { }
 
@@ -129,6 +136,7 @@ namespace dxvk {
     bool m_managedHost = false;
     std::shared_ptr<const MtlPresentTarget> m_traceTarget;
     std::unique_ptr<screen::PresentTrace> m_trace;
+    std::unique_ptr<screen::Delivery> m_delivery;
   };
 
   Rc<MtlPresenter> createMtlPresenter(const Rc<MtlDevice>& device, const MtlPresenterDesc& desc);
