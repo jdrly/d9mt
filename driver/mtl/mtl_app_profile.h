@@ -62,6 +62,10 @@ namespace dxvk {
     // no load, no store, memory keeps what the last pass stored (C8). swtor: on.
     // D9MT_DROP_UNUSED_DEPTH_ATTACHMENT.
     bool dropUnusedDepthAttachment = false;
+    // An MSAA depth-stencil resolve of the open pass's whole depth-stencil becomes that pass's store
+    // action, as a colour resolve's does, instead of ending the pass and loading every sample again
+    // (attachDepthResolve). swtor: on. No override.
+    bool foldDepthResolve = false;
     // Shader constants (the static and dynamically indexed constant buffers) and the spec data are
     // packed in their rings at 16 bytes, the alignment of the float4 the shaders read, instead of
     // 256 (D3D9ConstantBuffer::DetermineAlignment; C10). swtor: on. D9MT_CONST_UPLOAD_ALIGN16.
@@ -101,6 +105,7 @@ namespace dxvk {
     p.frameFlushPacing    = id == AppProfileId::Swtor;
     p.discardDepthAtPresent = id == AppProfileId::Swtor;
     p.dropUnusedDepthAttachment = id == AppProfileId::Swtor;
+    p.foldDepthResolve    = id == AppProfileId::Swtor;
     p.constUploadAlign16  = id == AppProfileId::Swtor;
     p.reorderShadowVisits = false;
     return p;

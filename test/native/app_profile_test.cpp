@@ -189,6 +189,7 @@ int main() {
     CHECK(r.frameFlushPacing == (r.id == S));
     CHECK(r.discardDepthAtPresent == (r.id == S));
     CHECK(r.dropUnusedDepthAttachment == (r.id == S));
+    CHECK(r.foldDepthResolve == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
     CHECK(!r.reorderShadowVisits);
     CHECK(!r.lowSpin);
@@ -219,6 +220,8 @@ int main() {
         && !AppProfile().discardDepthAtPresent);
   CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(G).dropUnusedDepthAttachment
         && !AppProfile().dropUnusedDepthAttachment);
+  CHECK(appProfileFor(S).foldDepthResolve && !appProfileFor(G).foldDepthResolve
+        && !AppProfile().foldDepthResolve);
   // C5's two fields are the first whose generic value is on; psIrPrefetch keeps it in swtor.
   CHECK(!appProfileFor(S).psPrefetch && appProfileFor(G).psPrefetch && AppProfile().psPrefetch);
   CHECK(appProfileFor(S).psIrPrefetch && appProfileFor(G).psIrPrefetch && AppProfile().psIrPrefetch);

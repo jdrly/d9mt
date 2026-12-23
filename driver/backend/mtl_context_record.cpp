@@ -77,6 +77,7 @@ namespace dxvk::backend {
     m_keepPassOverVisit = (m_device->appProfile().keepPassOverClearVisit && m_attOpt)
                        || m_reorderShadowVisits || m_clearVisitCarry;
     m_dropUnusedDs = m_device->appProfile().dropUnusedDepthAttachment && m_attOpt;
+    m_foldDepthResolve = m_device->appProfile().foldDepthResolve && m_attOpt;
     if (const char* poolEnv = std::getenv("D9MT_SHADOW_POOL_SIZE"); poolEnv && *poolEnv) {
       char* end = nullptr;
       const unsigned long v = std::strtoul(poolEnv, &end, 10);
@@ -885,7 +886,7 @@ namespace dxvk::backend {
 
     if (m_pass.active) {
       const bool reorderActive = m_reorderShadowVisits && !m_reorderFallback;
-      if (m_keepPassOverVisit && !rtSkipOn && !noSameViewSkip
+      if (m_keepPassOverVisit && !m_pass.resolveDs && !rtSkipOn && !noSameViewSkip
        && (!m_completePending || reorderActive
         || (m_clearVisitCarry && !openFeedbackLoop && !uint32_t(feedbackLoop) && m_activeOcclusion.empty()))) {
         bool disjoint = true;
@@ -1690,7 +1691,8 @@ namespace dxvk::backend {
      * clear's would count), not for an image shaders can sample (an INTZ texture: a draw that
      * samples it in this pass reads memory, which holds the clear only once the pass ends), and
      * not in a pass with a feedback loop. Anything else takes the pass of its own. */
-    if (!m_pass.active || m_visitPending || m_visitDrawing || deferredPassesEnabled() || !m_activeOcclusion.empty() || m_passFeedbackLoop != 0u
+    if (!m_pass.active || m_pass.resolveDs || m_visitPending || m_visitDrawing || deferredPassesEnabled()
+     || !m_activeOcclusion.empty() || m_passFeedbackLoop != 0u
      || m_pass.targets.depthStencil == nullptr || !sameAttachment(m_pass.targets.depthStencil, view)
      || m_pass.targets.depthStencil->key.format != view->key.format
      || (view->image->info().usage & MtlTextureUsageShaderRead) != 0u)
@@ -2059,6 +2061,8 @@ namespace dxvk::backend {
       for (auto& c : m_pass.clearColor) c = false;
       m_pass.clearDepth = m_pass.clearStencil = false;
       for (auto& r : m_pass.resolveTo) r = nullptr;
+      const Rc<MtlTexture> resolvedDs = std::exchange(m_pass.resolveDs, nullptr);
+      const HeldCopy       heldCopy   = std::exchange(m_pass.resolveDsCopy, HeldCopy());
       m_pass.presentResolve = false;
       m_pass.discardDs = false;
       m_pass.discardMask = 0u;
@@ -2074,6 +2078,10 @@ namespace dxvk::backend {
           m_splitClears += m_visitClears;
         m_visitClears = 0u;
       }
+      // Before the carried flush completes: the copy belongs to the same submission.
+      if (unlikely(heldCopy.dst != nullptr))
+        copyTexture(heldCopy.dst, heldCopy.dstSub, heldCopy.dstOff,
+                    resolvedDs, heldCopy.srcSub, heldCopy.srcOff, heldCopy.extent);
       if (unlikely(m_completePending) && !m_visitDrawing)
         completeCarry();
       return;
@@ -2137,6 +2145,7 @@ namespace dxvk::backend {
       mark(m_pass.targets.depthStencil->image.ptr());
     for (const auto& r : m_pass.resolveTo)
       mark(r.ptr());
+    mark(m_pass.resolveDs.ptr());
     m_vtxCheck = true;
   }
 
@@ -2362,6 +2371,8 @@ namespace dxvk::backend {
       }
       lifetime::noteUse(info->depth.texture, m_currentSerial, lifetime::Use::Attachment);
       lifetime::noteUse(info->stencil.texture, m_currentSerial, lifetime::Use::Attachment);
+      lifetime::noteUse(info->ds_resolve.depth_texture, m_currentSerial, lifetime::Use::Attachment);
+      lifetime::noteUse(info->ds_resolve.stencil_texture, m_currentSerial, lifetime::Use::Attachment);
     }
     return MTL4CommandBuffer_renderCommandEncoder(cmdbuf, info);
   }
@@ -2393,7 +2404,7 @@ namespace dxvk::backend {
     for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++)
       anyColor = anyColor || m_pass.targets.color[i] != nullptr;
     const bool dropDs = m_dropUnusedDs && full && optOn && !dryRun && anyColor
-      && m_pass.targets.depthStencil != nullptr && !m_pass.dsUsed
+      && m_pass.targets.depthStencil != nullptr && !m_pass.dsUsed && !m_pass.resolveDs
       && !m_pass.clearDepth && !m_pass.clearStencil;
     static const Rc<MtlTextureView> s_noDs;
     const Rc<MtlTextureView>& dsv = dropDs ? s_noDs : m_pass.targets.depthStencil;
@@ -2492,21 +2503,33 @@ namespace dxvk::backend {
       auto* vimpl = static_cast<MtlTextureViewImpl*>(dsv.ptr());
       auto* img   = static_cast<MtlTextureImpl*>(dsv->image.ptr());
       const bool eligible = img && attViewEligible(dsv.ptr()) && unique(4u);
+      const bool resolve  = m_pass.resolveDs != nullptr;
+      const obj_handle_t resolveTex = resolve
+        ? static_cast<MtlTextureImpl*>(m_pass.resolveDs.ptr())->texture.tex : 0u;
+      auto dsStore = [resolve] (const AttSlot& slot) {
+        if (slot.d.store == attopt::Store::Store)
+          return resolve ? WMTStoreActionStoreAndMultisampleResolve : WMTStoreActionStore;
+        return resolve ? WMTStoreActionMultisampleResolve : WMTStoreActionDontCare;
+      };
 
       attopt::AspectState& sd = img ? img->attDepth : dummy;
       AttSlot& a = decideSlot(kAttDepth, img, sd, eligible, m_pass.clearDepth);
       info.depth.texture      = vimpl->owned.handle();
       info.depth.load_action  = wmtLoad(a.d.load);
-      info.depth.store_action = a.d.store == attopt::Store::Store ? WMTStoreActionStore : WMTStoreActionDontCare;
+      info.depth.store_action = dsStore(a);
       info.depth.clear_depth  = a.d.loadFromState ? sd.value.c[0] : m_pass.depthClear;
-      needed = needed || attopt::slotNeedsPass(a.in, a.d);
+      info.ds_resolve.depth_texture  = resolveTex;
+      info.ds_resolve.depth_filter   = m_pass.resolveDsFilter;
+      info.ds_resolve.stencil_filter = uint8_t(WMTMultisampleStencilResolveFilterSample0);
+      needed = needed || resolve || attopt::slotNeedsPass(a.in, a.d);
 
       if (lookupFormatInfo(vimpl->key.format)->flags & MtlFormatFlagStencil) {
         attopt::AspectState& ss = img ? img->attStencil : dummy;
         AttSlot& b = decideSlot(kAttStencil, img, ss, eligible, m_pass.clearStencil);
         info.stencil.texture       = vimpl->owned.handle();
         info.stencil.load_action   = wmtLoad(b.d.load);
-        info.stencil.store_action  = b.d.store == attopt::Store::Store ? WMTStoreActionStore : WMTStoreActionDontCare;
+        info.stencil.store_action  = dsStore(b);
+        info.ds_resolve.stencil_texture = resolveTex;
         info.stencil.clear_stencil = b.d.loadFromState ? ss.value.stencil : m_pass.stencilClear;
         needed = needed || attopt::slotNeedsPass(b.in, b.d);
       }
@@ -2580,7 +2603,7 @@ namespace dxvk::backend {
             a.in.written ? " w" : "", a.in.sampled ? " sampled" : "", a.in.readHint ? " hint" : "",
             " ", attLoadName(a.d.load, a.d.loadFromState), "/",
             a.d.store == attopt::Store::Store ? "store" : "dontcare",
-            s < kAttDepth && m_pass.resolveTo[s] != nullptr ? "+resolve" : "");
+            (s < kAttDepth ? m_pass.resolveTo[s] : m_pass.resolveDs) != nullptr ? "+resolve" : "");
         }
         Logger::warn(line);
       }
@@ -2602,6 +2625,8 @@ namespace dxvk::backend {
       if (r != nullptr)
         m_keepAlive.push_back(r);
     }
+    if (m_pass.resolveDs != nullptr)
+      m_keepAlive.push_back(m_pass.resolveDs);
     return true;
   }
 
@@ -3032,8 +3057,13 @@ namespace dxvk::backend {
     bool changed = false;
     for (uint32_t s = 0; s < 2; s++) {
       if (stages & (1u << s)) {
-        if (m_bindings[s].textures[slot] == view)
+        const Rc<MtlTextureView>& bound = m_bindings[s].textures[slot];
+        if (bound == view)
           continue;
+        // Unbound inside the open pass: attSampled can no longer tell that its draws sampled it.
+        if (unlikely(m_dsResolveDst != nullptr) && m_pass.active
+         && bound != nullptr && bound->image.ptr() == m_dsResolveDst)
+          m_dsResolveUnboundEpoch = m_pass.epoch;
         m_bindings[s].textures[slot] = view;
         m_bindings[s].dirtyTextures |= 1u << slot;
         changed = true;
@@ -3237,6 +3267,10 @@ namespace dxvk::backend {
     }
     if (!m_pass.pending && !m_pass.active)
       return false;
+    if (unlikely(m_pass.resolveDs != nullptr)) {
+      prof::bump(prof::CntPassCloseBlit);
+      closePass();
+    }
     prof::Scope profScope(prof::PrepareDraw);
     if (unlikely(!m_pass.active))
       materializePass();

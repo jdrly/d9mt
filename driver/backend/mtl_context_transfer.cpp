@@ -1024,6 +1024,15 @@ namespace dxvk::backend {
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
     if (!d || !s)
       return;
+    // The source is written when the open pass ends: the copy follows it (closePass), so the
+    // colour resolve still finds the pass open.
+    if (unlikely(m_pass.resolveDs != nullptr) && m_pass.active && src == m_pass.resolveDs
+     && m_pass.resolveDsCopy.dst == nullptr) {
+      d->setTrackingSerial(m_currentSerial);
+      s->setTrackingSerial(m_currentSerial);
+      m_pass.resolveDsCopy = { dst, dstSub, srcSub, dstOff, srcOff, extent };
+      return;
+    }
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
     if (m_attOpt) {
       attRead(s, rstore::Reason::Copy);
@@ -1356,17 +1365,21 @@ namespace dxvk::backend {
     });
   }
 
+  bool MtlContextImpl::passTargetsMatch(const MtlExtent3D& extent) const {
+    auto matches = [&] (const Rc<MtlTextureView>& view) {
+      return !view || (view->image && view->image->mipLevelExtent(view->key.baseMip) == extent);
+    };
+    for (const auto& view : m_pass.targets.color)
+      if (!matches(view))
+        return false;
+    return matches(m_pass.targets.depthStencil);
+  }
+
   bool MtlContextImpl::tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) {
     if (!m_attOpt || !m_pass.active || m_pass.encoder || m_visitPending || m_visitDrawing
      || (d9mtdbg::flags() & d9mtdbg::NoAttachOpt))
       return false;
-    auto matchesExtent = [&] (const Rc<MtlTextureView>& view) {
-      return !view || (view->image && view->image->mipLevelExtent(view->key.baseMip) == src->info().extent);
-    };
-    for (const auto& view : m_pass.targets.color)
-      if (!matchesExtent(view))
-        return false;
-    return matchesExtent(m_pass.targets.depthStencil) && attachResolve(dst, src, true);
+    return passTargetsMatch(src->info().extent) && attachResolve(dst, src, true);
   }
 
   bool MtlContextImpl::attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, bool present) {
@@ -1394,6 +1407,52 @@ namespace dxvk::backend {
       return true;
     }
     return false;
+  }
+
+  bool MtlContextImpl::attachDepthResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
+                                          const MtlResolveRegion& region, uint8_t depthFilter) {
+    if (!m_foldDepthResolve || !m_pass.active || m_pass.encoder || m_pass.resolveDs != nullptr
+     || (d9mtdbg::flags() & d9mtdbg::NoAttachOpt))
+      return false;
+    auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
+    auto* s = static_cast<MtlTextureImpl*>(src.ptr());
+
+    // The pass writes `dst` tile by tile while its draws run, so none of them may sample it. The
+    // bindings show that only for a pass that began after `dst` was first seen here. A drawing
+    // visit inside the pass has a later epoch than the pass.
+    if (m_dsResolveDst != d) {
+      m_dsResolveDst      = d;
+      m_dsResolveDstEpoch = m_attEpoch;
+    }
+    if (m_pass.epoch <= m_dsResolveDstEpoch || m_dsResolveUnboundEpoch >= m_pass.epoch || attSampled(d))
+      return false;
+
+    const Rc<MtlTextureView>& v = m_pass.targets.depthStencil;
+    const MtlExtent3D extent = src->info().extent;
+    if (v == nullptr || v->image != src || v->key.format != s->format || v->key.baseMip || v->key.baseLayer
+     || region.srcSubresource.mipLevel || region.srcSubresource.baseLayer
+     || region.dstSubresource.mipLevel || region.dstSubresource.baseLayer
+     || region.srcOffset.x || region.srcOffset.y || region.dstOffset.x || region.dstOffset.y
+     || region.extent.width != extent.width || region.extent.height != extent.height
+     || dst->info().extent != extent || !passTargetsMatch(extent))
+      return false;
+
+    static std::atomic<bool> s_logged = { false };   // devices record on threads of their own
+    if (unlikely(!s_logged.load(std::memory_order_relaxed)) && !s_logged.exchange(true))
+      Logger::info("D9MT: foldDepthResolve: an MSAA depth-stencil resolve folded into the pass that drew it");
+
+    d->setTrackingSerial(m_currentSerial);
+    s->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(d);
+    d->attColor.content = d->attDepth.content = d->attStencil.content = attopt::Content::Defined;
+    m_pass.resolveDs       = dst;
+    m_pass.resolveDsFilter = depthFilter;
+    if (unlikely(prof::g_profEnabled)) {
+      m_rs[rstats::ResolveFolded]++;
+      m_rs[rstats::BytesSaved] += uint64_t(extent.width) * extent.height *
+        src->info().sampleCount * lookupFormatInfo(s->format)->elementSize;
+    }
+    return true;
   }
 
   void MtlContextImpl::resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
@@ -1542,6 +1601,13 @@ namespace dxvk::backend {
     }
 
     const MtlExtent3D srcExtent = src->mipLevelExtent(region.srcSubresource.mipLevel);
+    const uint8_t depthFilter = uint8_t(
+        depthMode == MtlResolveMode::Min ? WMTMultisampleDepthResolveFilterMin
+      : depthMode == MtlResolveMode::Max ? WMTMultisampleDepthResolveFilterMax
+      : WMTMultisampleDepthResolveFilterSample0);
+
+    if (attachDepthResolve(dst, src, region, depthFilter))
+      return;
 
     prepareDirectEncode(uint32_t(prof::CntPassCloseBlit));
     if (m_attOpt) {
@@ -1574,10 +1640,7 @@ namespace dxvk::backend {
     }
     info.ds_resolve.level          = region.dstSubresource.mipLevel;
     info.ds_resolve.slice          = region.dstSubresource.baseLayer;
-    info.ds_resolve.depth_filter   = uint8_t(
-        depthMode == MtlResolveMode::Min ? WMTMultisampleDepthResolveFilterMin
-      : depthMode == MtlResolveMode::Max ? WMTMultisampleDepthResolveFilterMax
-      : WMTMultisampleDepthResolveFilterSample0);
+    info.ds_resolve.depth_filter   = depthFilter;
     info.ds_resolve.stencil_filter = uint8_t(WMTMultisampleStencilResolveFilterSample0);
     info.render_target_width       = srcExtent.width;
     info.render_target_height      = srcExtent.height;

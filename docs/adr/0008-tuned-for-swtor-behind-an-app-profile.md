@@ -108,6 +108,10 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
 - `dropUnusedDepthAttachment` (C8): a pass none of whose draws uses depth or stencil leaves its
   depth-stencil out (createPassEncoder, decided at the pass's end); its override
   `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`;
+- `foldDepthResolve`: an MSAA depth-stencil resolve of the open pass's depth-stencil becomes that
+  pass's store action (`attachDepthResolve`), so the colour resolve that follows still folds too and
+  no sample is loaded again. On GPUs that resolve through a resolve image, the copy out of it waits
+  for the pass's end. Any other command ends the pass first. No override;
 - `constUploadAlign16` (C10): shader constant and spec data uploads are packed at 16 bytes in their
   rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`); its override
   `D9MT_CONST_UPLOAD_ALIGN16`;
