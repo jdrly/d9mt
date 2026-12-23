@@ -1696,7 +1696,7 @@ namespace dxvk {
       const uint32_t by1 = (y1 + blockSize.height - 1u) / blockSize.height;
       const uint32_t blocks = (bx1 - bx0) * (by1 - by0);
 
-      ThrottleAllocation();
+      ThrottleAllocation(stats::StagingUse::Fill);
       D3D9BufferSlice slice = AllocStagingBuffer(MtlDeviceSize(blocks) * blockBytes);
       for (uint32_t i = 0u; i < blocks; i++)
         std::memcpy(static_cast<uint8_t*>(slice.mapPtr) + size_t(i) * blockBytes, block, blockBytes);
@@ -1707,7 +1707,7 @@ namespace dxvk {
         std::min(bx1 * blockSize.width,  mipExtent.width)  - uint32_t(copyOffset.x),
         std::min(by1 * blockSize.height, mipExtent.height) - uint32_t(copyOffset.y), 1u };
 
-      EmitCs([
+      EmitStagingCs(stats::StagingUse::Fill, MtlDeviceSize(blocks) * blockBytes, [
         cImage       = std::move(image),
         cSubresource = subresource,
         cSlice       = std::move(slice.slice),
@@ -5006,8 +5006,8 @@ namespace dxvk {
     D3D9BufferSlice result;
     result.slice = m_stagingBuffer.alloc(size);
     if (unlikely(!result.slice.defined())) {
-      // Every slice of the full block was allocated, and its copy emitted to
-      // the CS thread, before the staging total reached this value; the fence
+      // Every slice of the full block is counted in this total, and a flush
+      // signals only bytes whose copy it contains (EmitStagingCs); the fence
       // reaching it means a flush after all of them has completed on the GPU.
       const MtlDeviceSize retireAt = GetStagingMemoryStatistics().allocated;
       m_stagingAllocatedBase += m_stagingBuffer.stats().allocated;
@@ -5034,35 +5034,62 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::ThrottleAllocation() {
+  // Before a charge. Counts only recorded bytes, which is what a flush signals: past the limit the
+  // forced flush signals all of them, so the wait's target is always a submitted value.
+  void D3D9DeviceEx::ThrottleAllocation(stats::StagingUse Use) {
     MaterializeVertexRange();
     // Memory profile: 90 MiB (30 per submission) on ultra/unlimited, as before.
     const MtlDeviceSize MaxMemoryInFlight = m_stagingMaxInFlight;
 
     const MtlDeviceSize MaxMemoryPerSubmission = MaxMemoryInFlight / 3u;
 
-    MtlStagingBufferStats stats = GetStagingMemoryStatistics();
+    const MtlDeviceSize recorded = m_stagingMemoryRecorded;
+    const MtlDeviceSize signaled = m_stagingMemorySignaled;
 
-    MtlDeviceSize stagingBufferAllocated = stats.allocated;
-
-    if (stagingBufferAllocated > m_stagingMemorySignaled + MaxMemoryPerSubmission) {
-      if (stagingBufferAllocated <= m_stagingMemorySignaled + MaxMemoryInFlight)
+    if (recorded > signaled + MaxMemoryPerSubmission) {
+      const bool force = recorded > signaled + MaxMemoryInFlight;
+      if (!force)
         ConsiderFlush(GpuFlushType::ImplicitSynchronization, stats::FlushOrigin::Throttle);
       else
         ExecuteFlush(stats::FlushOrigin::Throttle, false);
+
+      if (unlikely(hitch::g_enabled))
+        m_stagingStats.counts.noteFlush(force, m_stagingMemorySignaled != signaled);
     }
 
-    if (stagingBufferAllocated > MaxMemoryInFlight) {
-      const uint64_t target = stagingBufferAllocated - MaxMemoryInFlight;
-      if (m_stagingBufferFence->value() < target)
+    if (recorded > MaxMemoryInFlight) {
+      const uint64_t target = recorded - MaxMemoryInFlight;
+      if (m_stagingBufferFence->value() < target) {
+        const uint64_t submission = m_submissionId;
         FlushIfCarried(stats::FlushOrigin::Throttle);
-      if (unlikely(hitch::g_enabled) && m_stagingBufferFence->value() < target) {
-        hitch::Scope hs(m_hitch, hitch::Throttle);
-        m_stagingBufferFence->wait(target);
-      } else {
-        m_stagingBufferFence->wait(target);
+
+        if (unlikely(hitch::g_enabled)) {
+          m_stagingStats.counts.carried += m_submissionId != submission ? 1u : 0u;
+          WaitStagingProfiled(Use, signaled, target);
+        } else {
+          m_stagingBufferFence->wait(target);
+        }
       }
     }
+  }
+
+
+  void D3D9DeviceEx::WaitStagingProfiled(stats::StagingUse Use, uint64_t Prior, uint64_t Target) {
+    stats::StagingWait wait;
+    wait.prior      = Prior;
+    wait.target     = Target;
+    wait.completed  = m_stagingBufferFence->value();
+    wait.recorded   = m_stagingMemoryRecorded;
+    wait.submission = m_submissionId;
+    if (wait.completed >= Target)
+      return;
+
+    const uint64_t t0 = hitch::nowNs();
+    { hitch::Scope hs(m_hitch, hitch::Throttle);
+      m_stagingBufferFence->wait(Target);
+    }
+    wait.ns = hitch::nowNs() - t0;
+    m_stagingStats.counts.noteWait(Use, wait, m_stagingBufferFence->value());
   }
 
 
@@ -5483,7 +5510,7 @@ namespace dxvk {
     MtlExtent3D SrcExtent,
     MtlOrigin DestOffset) {
     hitch::Scope hs(m_hitch, hitch::TexUpload);
-    ThrottleAllocation();
+    ThrottleAllocation(stats::StagingUse::Texture);
 
     const Rc<MtlTexture> image = pDestTexture->GetImage();
 
@@ -5566,7 +5593,7 @@ namespace dxvk {
 
       MtlFormat packedDSFormat = GetPackedDepthStencilFormat(pDestTexture->Desc()->Format);
 
-      EmitCs([
+      EmitStagingCs(stats::StagingUse::Texture, dirtySize, [
         cSrcSlice       = slice.slice,
         cDstImage       = image,
         cDstLayers      = dstLayers,
@@ -5691,14 +5718,22 @@ namespace dxvk {
 
     if ((Flags & D3DLOCK_DISCARD) && (directMapping || needsReadback)) {
 
-      m_discardMemoryCounter += desc.Size;
-      ThrottleAllocation();
+      const stats::StagingUse use = needsReadback
+        ? stats::StagingUse::DiscardReadback : stats::StagingUse::Discard;
+      ThrottleAllocation(use);
 
       Rc<MtlBuffer> mappingBuffer = pResource->GetBuffer<D3D9_COMMON_BUFFER_TYPE_MAPPING>();
       auto bufferSlice = pResource->DiscardMapSlice();
       data = reinterpret_cast<uint8_t*>(bufferSlice->mapPtr);
 
-      EmitCs([
+      if (unlikely(hitch::g_enabled))
+        m_stagingStats.counts.noteBacking(bufferSlice->recycled);
+
+      // The whole old backing, which the rename below retires: charged once the throttle has
+      // flushed, because the submission that retires it is the one that records the rename.
+      m_discardMemoryCounter += desc.Size;
+
+      EmitStagingCs(use, SizeToLock ? std::min(SizeToLock, desc.Size) : desc.Size, [
         cBuffer      = std::move(mappingBuffer),
         cBufferSlice = std::move(bufferSlice)
       ] (MtlContext* ctx) mutable {
@@ -5773,8 +5808,9 @@ namespace dxvk {
 
 
   HRESULT D3D9DeviceEx::FlushBuffer(
-        D3D9CommonBuffer*       pResource) {
-    ThrottleAllocation();
+        D3D9CommonBuffer*       pResource,
+        stats::StagingUse       Use) {
+    ThrottleAllocation(Use);
 
     auto dstBuffer = pResource->GetBufferSlice<D3D9_COMMON_BUFFER_TYPE_REAL>();
     auto srcSlice = pResource->GetMappedSlice();
@@ -5789,7 +5825,7 @@ namespace dxvk {
     void* srcData = reinterpret_cast<uint8_t*>(srcSlice->mapPtr) + range.min;
     memcpy(slice.mapPtr, srcData, range.max - range.min);
 
-    EmitCs([
+    EmitStagingCs(Use, range.max - range.min, [
       cDstSlice  = dstBuffer,
       cSrcSlice  = slice.slice,
       cDstOffset = range.min,
@@ -5833,7 +5869,7 @@ namespace dxvk {
     if (pResource->Desc()->Pool != D3DPOOL_DEFAULT || m_d3d9Options.forceDrawTimeBufferUpload)
       return D3D_OK;
 
-    FlushBuffer(pResource);
+    FlushBuffer(pResource, stats::StagingUse::BufferUnlock);
 
     return D3D_OK;
   }
@@ -6213,6 +6249,19 @@ namespace dxvk {
       std::string xfers = m_xferStats.take(t, [this] { return m_multithread.AcquireLock(); });
       if (!xfers.empty())
         Logger::warn(xfers);
+      std::string staging = m_stagingStats.take(t, [this] { return m_multithread.AcquireLock(); }, [this] {
+        const auto& frontend = m_dxvkDevice->frontendStats();
+        stats::StagingTotals now;
+        now.recorded            = m_stagingMemoryRecorded;
+        now.completed           = m_stagingBufferFence->value();
+        now.submitted           = m_submissionId;
+        now.completedSubmission = m_submissionFence->value();
+        now.blocksReused        = frontend.stagingReused.load(std::memory_order_relaxed);
+        now.blocksNew           = frontend.stagingNew.load(std::memory_order_relaxed);
+        return now;
+      });
+      if (!staging.empty())
+        Logger::warn(staging);
     }
   }
 
@@ -6496,7 +6545,8 @@ namespace dxvk {
 
     m_flushPacer.noteFlush(Origin);
 
-    m_stagingMemorySignaled = GetStagingMemoryStatistics().allocated;
+    // Not the allocated total: a flush can come between a charge and its command (EmitStagingCs).
+    m_stagingMemorySignaled = m_stagingMemoryRecorded;
 
     uint64_t submissionId = ++m_submissionId;
 
@@ -7866,7 +7916,7 @@ namespace dxvk {
       for (uint32_t bufferIdx : bit::BitMask(buffersToUpload)) {
         auto* vbo = GetCommonBuffer(m_state.vertexBuffers[bufferIdx].vertexBuffer);
         if (likely(vbo != nullptr && vbo->NeedsUpload()))
-          FlushBuffer(vbo);
+          FlushBuffer(vbo, stats::StagingUse::BufferDraw);
       }
       m_vbSlotTracking.needsUpload &= ~buffersToUpload;
     }
@@ -7884,7 +7934,7 @@ namespace dxvk {
 
     auto* ibo = GetCommonBuffer(m_state.indices);
     if (unlikely(UploadIBO && ibo != nullptr && ibo->NeedsUpload()))
-      FlushBuffer(ibo);
+      FlushBuffer(ibo, stats::StagingUse::BufferDraw);
 
     if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::Fog)))
       UpdateFog();

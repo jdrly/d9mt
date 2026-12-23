@@ -364,7 +364,7 @@ argument.
 
 ## 4. Diagnostics
 
-`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER` and
+`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER`, `STAGING` and
 `PROF` lines. Off (`unset`, empty, or `0`), they cost one predictable branch per scope; the lock-wait counts add a few
 predictable branches on the paths that wait (WaitForResource, the CS sync), none per draw. Set `DXVK_LOG_PATH=<dir>` to get
 them in `<game>_d3d9.log`.
@@ -411,6 +411,15 @@ them in `<game>_d3d9.log`.
 - **No GPU time**: MTL4 command buffers don't report it. Use the **Metal HUD**
   (`MTL_HUD_ENABLED=1`) for GPU time and for *Direct* vs *Composited* presentation, the check for
   every present-path change.
+
+**`STAGING`**, after `STATS` with the same `t=`, in seconds that charged the staging window
+(`driver/d3d9/d3d9_staging_stats.h`): what the staging throttle (`flushThrottle`, HITCH's `throttle`)
+counted and waited for. By who charged it (`discard`, `discardRb`, `tex`, `fill`, `bufUnlock`, `bufDraw`,
+`bufPreload`) as `charges/MiB asked for/MiB charged/waits/ms`; the throttle's own flushes (`hint` as
+`accepted/refused`, `forced`, `carry`); the waits (`own`: those that needed the flush the same call had
+just made, so they drain the GPU), the MiB in flight before and after them as `average/max`, and the
+longest one with its byte values; `backing` and `block` as `reused/new`; `inflight` and the submissions
+made and completed.
 
 **`PACE`**, once a second (`driver/d3d9/d3d9_pace.h`): `present=min/avg/max` and `sd` (the
 interval between the game's Present calls; even pacing is 16.7 ms with an `sd` near 0),

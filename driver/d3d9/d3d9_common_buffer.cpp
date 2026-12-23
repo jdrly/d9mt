@@ -104,7 +104,7 @@ namespace dxvk {
       auto lock = m_parent->LockDevice();
 
       if (NeedsUpload())
-        m_parent->FlushBuffer(this);
+        m_parent->FlushBuffer(this, stats::StagingUse::BufferPreload);
     }
   }
 

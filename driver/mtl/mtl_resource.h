@@ -125,6 +125,7 @@ namespace dxvk {
     void*           mapPtr     = nullptr;
     uint64_t        gpuAddress = 0u;
     MtlDeviceSize   size       = 0;
+    bool            recycled   = false;  // D9MT_PROFILE only: a rename got it back after its retirement
   };
 
   class MtlDevice;

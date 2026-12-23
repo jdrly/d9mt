@@ -249,6 +249,13 @@ signed-zero case on the IR after `legalizeIr`, and
 `conditions_duplicate_operand_test` that a boolean op of two equal conditions
 stays that one condition (`patches/dxbc-spirv/0004`).
 
+`staging_window_test` (in `run-native-tests.sh`) runs the driver's own staging throttle, staging
+allocator, buffer upload, DISCARD branch and flush (`test/native/staging_window_extract.py` cuts them
+out) against a fake CS thread and GPU: a flush signals exactly the bytes whose commands it contains,
+and no draw reads memory the CPU got back too early. `test/code_staging_window.c` is its counterpart
+on the GPU: dynamic vertex and index rings with managed uploads in between, past the window in every
+frame, each draw's pixel checked.
+
 `test/code_flat_select.c` draws with `D3DSHADE_FLAT` across the topologies
 d9mt draws flat and the ones it keeps Gouraud (triangle fans), a pixel shader
 without COLOR inputs and a VS/PS pair that needs semantic reconciliation. Its

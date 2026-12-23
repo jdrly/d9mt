@@ -10,6 +10,7 @@
 
 #include "mtl_cache_path.h"
 #include "mtl_context_impl.h"
+#include "mtl_profiler_scope.h"
 #include "mtl_sampler_bias.h"
 #include "mtl_texture_kind.h"
 #include "../mtl/mtl_context.h"
@@ -703,6 +704,8 @@ namespace dxvk::backend {
 
     if (Rc<MtlAllocation> recycled = impl->takeRecycledStorage()) {
       m_diagBuffersRecycled++;
+      if (unlikely(prof::g_profEnabled))
+        recycled->recycled = true;
       return recycled;
     }
 

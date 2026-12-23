@@ -22,6 +22,7 @@
 #include "d3d9_fixed_function.h"
 #include "d3d9_swvp_emu.h"
 #include "d3d9_debug.h"
+#include "d3d9_staging_stats.h"
 
 
 #include <cstdint>
@@ -795,7 +796,8 @@ namespace dxvk {
             DWORD                   Flags);
 
     HRESULT FlushBuffer(
-            D3D9CommonBuffer*       pResource);
+            D3D9CommonBuffer*       pResource,
+            stats::StagingUse       Use);
 
     HRESULT UnlockBuffer(
             D3D9CommonBuffer*       pResource);
@@ -1247,6 +1249,19 @@ namespace dxvk {
       }
     }
 
+    /* The command that uses what was just charged to the staging window (a staging slice's copy,
+     * a DISCARD's rename). Only once it is recorded may a flush signal its bytes: EmitCs itself
+     * flushes before it pushes the command when the chunk is full. */
+    template<typename Cmd>
+    void EmitStagingCs(stats::StagingUse Use, MtlDeviceSize Requested, Cmd&& command) {
+      EmitCs(std::forward<Cmd>(command));
+
+      const MtlDeviceSize recorded = GetStagingMemoryStatistics().allocated;
+      if (unlikely(hitch::g_enabled))
+        m_stagingStats.counts.noteCharge(Use, Requested, recorded - m_stagingMemoryRecorded);
+      m_stagingMemoryRecorded = recorded;
+    }
+
     template<typename M, bool AllowFlush = true, typename Cmd>
     DxvkCsDataBlock* EmitCsCmd(D3D9CmdType type, size_t count, Cmd&& command) {
       if constexpr (std::is_same_v<M, MtlDrawArgs> || std::is_same_v<M, MtlDrawIndexedArgs>) {
@@ -1318,7 +1333,10 @@ namespace dxvk {
 
     D3D9BufferSlice AllocStagingBuffer(MtlDeviceSize size);
 
-    void ThrottleAllocation();
+    void ThrottleAllocation(stats::StagingUse Use);
+
+    // D9MT_PROFILE: ThrottleAllocation's wait, timed and counted
+    void WaitStagingProfiled(stats::StagingUse Use, uint64_t Prior, uint64_t Target);
 
     MtlStagingBufferStats GetStagingMemoryStatistics() const;
 
@@ -1597,6 +1615,8 @@ namespace dxvk {
 
     MtlStagingBuffer                m_stagingBuffer;
     Rc<sync::Fence>                 m_stagingBufferFence;
+    // Staging window totals: the bytes whose command is recorded, and those the last flush signals.
+    MtlDeviceSize                   m_stagingMemoryRecorded = 0ull;
     MtlDeviceSize                   m_stagingMemorySignaled = 0ull;
     MtlDeviceSize                   m_stagingAllocatedBase = 0ull;
     // Full 4 MiB staging blocks, reused once m_stagingBufferFence passes the
@@ -1617,6 +1637,7 @@ namespace dxvk {
     stats::FlushCounts              m_flushCounts;     // D9MT_PROFILE: flush requests by origin (STATS)
     stats::ConstCounts              m_constCounts;     // D9MT_PROFILE: constant writes and uploads (STATS)
     stats::LockWaitCounts           m_lockWaits;       // D9MT_PROFILE: lock waits and demotions (STATS)
+    stats::StagingStats             m_stagingStats;    // D9MT_PROFILE: the staging window's charges and waits (STAGING)
     rstore::Api                     m_profApi = rstore::Api::Unknown;
     bool                            m_discardLogged = false;
     DsDiscardGuard                  m_dsGuard;         // the app profile's discardDepthAtPresent (C7)
