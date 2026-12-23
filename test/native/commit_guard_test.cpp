@@ -27,6 +27,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -256,6 +257,8 @@ namespace dxvk::backend {
   static bool sameAttachment(const Rc<MtlTextureView>& a, const Rc<MtlTextureView>& b) { return a == b; }
 
   struct MtlContextImpl {
+    struct HeldCopy { Rc<MtlTexture> dst; int dstSub = 0, srcSub = 0, dstOff = 0, srcOff = 0, extent = 0; };
+    void copyTexture(const Rc<MtlTexture>&, int, int, const Rc<MtlTexture>&, int, int, int) { std::abort(); }
     struct PendingPass {
       MtlRenderTargets targets;
       bool active = false, pending = false, clearDepth = false, clearStencil = false, clearColor[4] = {};
@@ -263,6 +266,8 @@ namespace dxvk::backend {
       uint32_t discardMask = 0, epoch = 0;
       obj_handle_t encoder = 0;
       Rc<MtlTexture> resolveTo[4];
+      Rc<MtlTexture> resolveDs;
+      HeldCopy resolveDsCopy;
     } m_pass, m_visit;
     struct StageBinding {
       uint32_t pushExtent = 0u, pushDirtyHi = 0u;
@@ -760,6 +765,10 @@ static void testMetalFX() {
   assert(pool.acquire(key, 5, create));
 }
 
+#if HAS_DEPTH_FOLD
+#include "resolve_fold_cases.h"
+#endif
+
 int main(int argc, char** argv) {
   testMetalFX();
   if (argc == 2 && std::string(argv[1]) == "--metalfx")
@@ -770,6 +779,9 @@ int main(int argc, char** argv) {
   testCarryGuards();
   testPresentFallback();
   testUpscaleRejection();
+#endif
+#if HAS_DEPTH_FOLD
+  foldtest::test();
 #endif
   for (bool withInit : { false, true }) {
     const char* tag = withInit ? " (with hoisted uploads)" : "";

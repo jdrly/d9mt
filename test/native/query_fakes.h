@@ -3,7 +3,7 @@
 // unchanged. scripts/test-query-getdata.sh copies them next to forwarding headers that include
 // this one in place of d3d9_device_child.h, d3d9_device.h and mtl/mtl_context.h.
 //
-// The fakes are hostile on purpose: every GPU query and event they create stays pending, every
+// The fakes are hostile by default: every GPU query and event they create stays pending, every
 // query end the device records stays unexecuted (the real device leaves it to the CS thread), and a
 // carried flush is always open. A query whose answer depends on any of them never reaches S_OK.
 #pragma once
@@ -137,17 +137,20 @@ namespace dxvk {
     uint32_t flushes = 0, considerFlushes = 0, syncs = 0;
   };
 
+  // The answer of every query's and event's unsubmitted().
+  inline bool g_unsubmitted = true;
+
   // A GPU query or event whose submission never completes.
   struct MtlQuery {
     MtlQueryType type = MtlQueryType::Occlusion;
     MtlGpuQueryStatus getData(MtlQueryData& out) { out = MtlQueryData{}; return MtlGpuQueryStatus::Pending; }
     void waitData() { }
-    bool unsubmitted() const { return true; }
+    bool unsubmitted() const { return g_unsubmitted; }
   };
 
   struct MtlEvent {
     MtlGpuEventStatus test() { return MtlGpuEventStatus::Pending; }
-    bool unsubmitted() const { return true; }
+    bool unsubmitted() const { return g_unsubmitted; }
   };
 
   struct MtlContext {
@@ -183,6 +186,7 @@ namespace dxvk {
 
     FakeCounts counts;
     bool       lost = false;
+    bool       carryOpen = true, hintHeld = true;
 
     static uint32_t DebugNewQueryId() { return 0u; }
     Rc<MtlDevice> GetDXVKDevice() const { return m_device; }
@@ -198,7 +202,8 @@ namespace dxvk {
     void DebugOnQueryData(uint32_t, HRESULT, DWORD, uint32_t, uint64_t, bool, const char*) { }
     void DebugSyncQuery() { counts.syncs++; }
 
-    bool CarryOpen() const { return true; }
+    bool CarryOpen() const { return carryOpen; }
+    bool FlushHintHeld() const { return hintHeld; }
     void Flush(stats::FlushOrigin) { counts.flushes++; }
     void ConsiderFlush(GpuFlushType, stats::FlushOrigin) { counts.considerFlushes++; }
 

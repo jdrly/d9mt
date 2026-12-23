@@ -62,6 +62,53 @@ static void testPath() {
   CHECK(metalShaderCachePath(std::string("a\0b", 3u)) == "d9mt/default/com.apple.metal");
 }
 
+// Metal's rule: the first path a process sets or reads stays.
+struct FakeMetal {
+  std::string path;
+  int calls = 0;
+  void useDevice() { if (path.empty()) path = "com.apple.metal"; }
+  bool set(const std::string& wanted) {
+    calls++;
+    if (path.empty())
+      path = wanted;
+    return path == wanted;
+  }
+};
+
+static void testSetAtLoad() {
+  using dxvk::backend::MetalCacheResult;
+  const std::string own = "d9mt/swtor.exe/com.apple.metal";
+  const auto run = [] (FakeMetal& metal, const char* useDefault) {
+    return dxvk::backend::setMetalShaderCache(useDefault, "swtor.exe",
+      [&metal] (const std::string& path) { return metal.set(path); });
+  };
+  const auto line = [] (MetalCacheResult r) { return dxvk::backend::metalShaderCacheLine(r, "swtor.exe"); };
+
+  for (const char* value : { "", "0", "yes" }) {
+    FakeMetal metal;
+    CHECK(run(metal, value) == MetalCacheResult::Set);   // at load, before the process uses Metal
+    metal.useDevice();
+    CHECK(metal.path == own);
+  }
+
+  // Control, the order before DllMain set it: a display refresh reached Metal before CreateDevice.
+  FakeMetal late;
+  late.useDevice();
+  CHECK(run(late, "") == MetalCacheResult::Unchanged);
+  CHECK(late.path == "com.apple.metal");
+
+  FakeMetal off;
+  CHECK(run(off, "1") == MetalCacheResult::Default);
+  CHECK(off.calls == 0 && off.path.empty());
+
+  CHECK(line(MetalCacheResult::Set) == "D9MT: Metal shader cache: " + own);
+  CHECK(line(MetalCacheResult::Default)
+    == "D9MT: Metal shader cache: the system default (D9MT_USE_DEFAULT_METAL_CACHE=1)");
+  CHECK(line(MetalCacheResult::Unchanged)
+    == "D9MT: Metal shader cache: unchanged (another driver set one, or Metal kept the system default)");
+  CHECK(line(MetalCacheResult::NotRun) == "D9MT: Metal shader cache: unchanged (not set when d3d9.dll loaded)");
+}
+
 static void testThreshold() {
   for (const off_t size : { Threshold - 1, Threshold }) {
     Scratch s;
@@ -171,6 +218,7 @@ static void testLinks() {
 
 int main() {
   testPath();
+  testSetAtLoad();
   testThreshold();
   testLiveProcessKeepsCache();
   testOnlyStaleEntriesGo();

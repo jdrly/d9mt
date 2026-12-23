@@ -198,6 +198,7 @@ namespace dxvk::backend {
 
     struct PendingPass {
       MtlRenderTargets targets;
+      Rc<MtlTexture> resolveDs;
       bool active = false;
       bool pending = false;
       bool dsUsed = false;
@@ -359,7 +360,8 @@ int main() {
     CHECK(ctx.m_psoCache.calls == 0u);
   }
 
-  // 5. Feedback loop, occlusion query, drawing visit, deferred passes -> all refused.
+  // 5. Feedback loop, occlusion query, drawing visit, deferred passes, a pass sealed by its
+  //    depth-stencil resolve -> all refused.
   {
     MtlContextImpl ctx;
     auto d16 = makeTex(MtlTextureUsageShaderRead);
@@ -382,6 +384,11 @@ int main() {
     ctx.m_deferred = true;
     CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
     ctx.m_deferred = false;
+
+    ctx.m_pass.resolveDs = makeTex(0u);
+    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+    ctx.m_pass.resolveDs = nullptr;
+    CHECK(ctx.m_psoCache.calls == 0u);
   }
 
   // 6. Pending pass (D16 shadow atlas + NULL color target): materializes on clear 1, reuses on clear 2.

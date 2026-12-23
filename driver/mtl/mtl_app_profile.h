@@ -51,6 +51,9 @@ namespace dxvk {
     // SetDepthStencilSurface, a DONOTWAIT poll, ...) no longer submit a command buffer mid-frame
     // (GetMaxFlushType, #143). swtor: on; swg/generic: off. D9MT_FLUSH_CAP.
     bool flushCap = false;
+    // At most one SetRenderTarget(0) hint submits per Present, and EndScene's doesn't (FlushPacer,
+    // d3d9_flush_pacing.h). swtor: on; swg/generic: off. No override.
+    bool frameFlushPacing = false;
     bool sceneScale = false;
     // The implicit depth-stencil is discarded at EndScene and Present, as D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL
     // makes it at Present, while the game clears all of it first in every frame (DsDiscardGuard,
@@ -61,6 +64,10 @@ namespace dxvk {
     // no load, no store, memory keeps what the last pass stored (C8). swtor: on; swg/generic: off.
     // D9MT_DROP_UNUSED_DEPTH_ATTACHMENT.
     bool dropUnusedDepthAttachment = false;
+    // An MSAA depth-stencil resolve of the open pass's whole depth-stencil becomes that pass's store
+    // action, as a colour resolve's does, instead of ending the pass and loading every sample again
+    // (attachDepthResolve). swtor: on; swg/generic: off. No override.
+    bool foldDepthResolve = false;
     // Shader constants (the static and dynamically indexed constant buffers) and the spec data are
     // packed in their rings at 16 bytes, the alignment of the float4 the shaders read, instead of
     // 256 (D3D9ConstantBuffer::DetermineAlignment; C10). swtor: on; swg/generic: off.
@@ -100,8 +107,10 @@ namespace dxvk {
     p.psIrPrefetch        = true;
     p.sceneScale          = swtor;
     p.flushCap            = swtor;
+    p.frameFlushPacing    = swtor;
     p.discardDepthAtPresent = swtor;
     p.dropUnusedDepthAttachment = swtor;
+    p.foldDepthResolve    = swtor;
     p.constUploadAlign16  = swtor;
     p.reorderShadowVisits = false;
     return p;

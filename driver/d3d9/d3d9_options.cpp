@@ -123,6 +123,9 @@ namespace dxvk {
     else if (this->flushCapStrong)
       Logger::info("D9MT: flush cap off (d3d9.reproducibleCommandStream caps every heuristic flush instead)");
 
+    this->frameFlushPacing = device != nullptr && device->appProfile().frameFlushPacing
+                          && !this->reproducibleCommandStream;
+
     if (device != nullptr && device->appProfile().sceneScale)
       sceneScale = backend::fx::parseSceneScale(std::getenv("D9MT_SCENE_SCALE"));
 

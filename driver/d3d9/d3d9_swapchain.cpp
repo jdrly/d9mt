@@ -395,6 +395,7 @@ namespace dxvk {
     m_parent->ProfApi(rstore::Api::Present);
 
     m_parent->SetMostRecentlyUsedSwapchain(this);
+    m_parent->BeginPresent();
 
     if (unlikely(m_parent->IsDeviceLost())) {
       m_overlayBreak = true;

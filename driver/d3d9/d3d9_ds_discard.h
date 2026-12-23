@@ -1,8 +1,38 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
+#include <string>
 
 namespace dxvk {
+
+  // A use of the implicit depth-stencil that isn't a full clear, for the log line that says why the
+  // guard below turned itself off.
+  struct DsUse {
+    enum class Kind : uint8_t { Clear, Draw, StretchRect, UpdateSurface, GetRenderTargetData, Lock, Resz };
+
+    Kind     kind = Kind::Draw;
+    // Clear only: the aspects and rectangles it was called with, and the viewport after the scissor.
+    bool     depth = false, stencil = false, scissor = false;
+    uint32_t rects = 0u;
+    int32_t  x = 0, y = 0;
+    uint32_t w = 0u, h = 0u;
+  };
+
+  inline std::string dsUseText(const DsUse& use, uint32_t surfaceW, uint32_t surfaceH, uint32_t samples) {
+    static constexpr const char* kKinds[] = {
+      "Clear", "draw", "StretchRect", "UpdateSurface", "GetRenderTargetData", "Lock", "RESZ resolve" };
+    char buf[192];
+    std::string text = kKinds[uint32_t(use.kind)];
+    if (use.kind == DsUse::Kind::Clear) {
+      std::snprintf(buf, sizeof(buf), " of %s at %d,%d %ux%u, %u rects, scissor %s",
+        use.depth && use.stencil ? "depth and stencil" : use.depth ? "depth" : "stencil",
+        int(use.x), int(use.y), unsigned(use.w), unsigned(use.h), unsigned(use.rects), use.scissor ? "on" : "off");
+      text += buf;
+    }
+    std::snprintf(buf, sizeof(buf), "; surface %ux%u, %u samples", unsigned(surfaceW), unsigned(surfaceH), unsigned(samples));
+    return text + buf;
+  }
 
   // The app profile's discardDepthAtPresent (C7): the implicit depth-stencil is treated as discarded at
   // EndScene and at Present, as D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL makes it at Present, for a game that
@@ -16,6 +46,8 @@ namespace dxvk {
   // The first window that begins with another use turns the guard off for the session: a game that draws
   // a second scene without clearing never gets the discard. If that window comes after the discard
   // started, it is wrong: it reads depth and stencil the last discard point dropped.
+  //
+  // With an MSAA surface and frameFlushPacing, only Present ends a window (dsGuardEndsAtEndScene).
   //
   // Header-only and dependency-free for test/native/ds_discard_test.cpp.
   class DsDiscardGuard {
@@ -39,10 +71,11 @@ namespace dxvk {
     // no window began with a full clear). The caller takes that discard back first (keepDepthStencil):
     // if the pass the discard hit is still open, it keeps its contents and stores them; if it already
     // ended, this window reads what the discard dropped.
-    bool noteUse(Use use) {
+    bool noteUse(Use use, const DsUse& how = DsUse()) {
       if (!m_watching || use == Use::None)
         return false;
       m_first = use;
+      m_how = how;
       m_watching = false;
       return use == Use::Other && m_takeBack;
     }
@@ -79,6 +112,9 @@ namespace dxvk {
       m_watching = m_enabled;
     }
 
+    // The last window's first use: what turned the guard off, after FellBack.
+    const DsUse& firstUse() const { return m_how; }
+
     bool enabled() const { return m_enabled; }
     bool discarding() const { return m_enabled && m_cleared >= kFramesBeforeDiscard; }
 
@@ -86,9 +122,17 @@ namespace dxvk {
     bool     m_enabled  = false;
     bool     m_watching = false;
     Use      m_first    = Use::None;
+    DsUse    m_how;
     bool     m_takeBack = false;  // a discard since the last window that began with a full clear
     uint32_t m_cleared  = 0u;   // windows whose first use was a full clear, up to kFramesBeforeDiscard
   };
+
+  // Whether EndScene ends a guard window. An MSAA game resolves the implicit depth-stencil after
+  // EndScene, which would begin a window with a use that isn't a clear. With frameFlushPacing EndScene
+  // doesn't submit, so it needn't be a discard point: the window is the whole frame, up to Present.
+  inline bool dsGuardEndsAtEndScene(bool frameFlushPacing, uint32_t samples) {
+    return !frameFlushPacing || samples <= 1u;
+  }
 
   // Whether a Clear of the implicit depth-stencil clears all of it: every aspect its format has (depth,
   // and stencil when it has one: D24S8 yes, D16 no), with no rectangles and a viewport (after the

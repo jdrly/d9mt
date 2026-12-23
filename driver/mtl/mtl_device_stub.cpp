@@ -203,8 +203,9 @@ namespace dxvk {
   MtlInstance::MtlInstance() {
     wsi::init();
 
-    // GetModuleFileNameW(NULL), read here, in Direct3DCreate9, not at DLL load (d3d9.dll
-    // has no DllMain). The built-in config and the app profile both match on it.
+    // GetModuleFileNameW(NULL), read here, in Direct3DCreate9, not at DLL load (d3d9.dll's
+    // DllMain only sets Metal's shader cache path). The built-in config and the app profile both
+    // match on it.
     const std::string exePath = env::getExePath();
 
     m_config.merge(Config::getUserConfig());

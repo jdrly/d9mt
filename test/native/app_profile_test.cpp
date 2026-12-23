@@ -216,8 +216,10 @@ int main() {
     CHECK(r.psIrPrefetch);
     CHECK(r.sceneScale == (r.id == S));
     CHECK(r.flushCap == (r.id == S));
+    CHECK(r.frameFlushPacing == (r.id == S));
     CHECK(r.discardDepthAtPresent == (r.id == S));
     CHECK(r.dropUnusedDepthAttachment == (r.id == S));
+    CHECK(r.foldDepthResolve == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
     CHECK(!r.reorderShadowVisits);
     CHECK(!r.clearVisitCarry);
@@ -251,10 +253,14 @@ int main() {
         && !appProfileFor(G).sceneScale && !AppProfile().sceneScale);
   CHECK(appProfileFor(S).flushCap && !appProfileFor(W).flushCap
         && !appProfileFor(G).flushCap && !AppProfile().flushCap);
+  CHECK(appProfileFor(S).frameFlushPacing && !appProfileFor(W).frameFlushPacing
+        && !appProfileFor(G).frameFlushPacing && !AppProfile().frameFlushPacing);
   CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(W).discardDepthAtPresent
         && !appProfileFor(G).discardDepthAtPresent && !AppProfile().discardDepthAtPresent);
   CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(W).dropUnusedDepthAttachment
         && !appProfileFor(G).dropUnusedDepthAttachment && !AppProfile().dropUnusedDepthAttachment);
+  CHECK(appProfileFor(S).foldDepthResolve && !appProfileFor(W).foldDepthResolve
+        && !appProfileFor(G).foldDepthResolve && !AppProfile().foldDepthResolve);
   // C5's two fields are the first whose generic value is on; psIrPrefetch keeps it in swtor, and
   // swg keeps both on.
   CHECK(!appProfileFor(S).psPrefetch && appProfileFor(W).psPrefetch
