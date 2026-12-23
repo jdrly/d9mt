@@ -19,6 +19,7 @@
 //   N=<DXVK or dxmt>/include/native; clang++ -std=c++17 -I driver/backend -I $N/windows \
 //     -I $N/directx -include test/native/stubs/virtual_free.h test/native/residency_pso_test.cpp \
 //     driver/backend/mtl_residency.cpp -o residency_pso_test && ./residency_pso_test
+#include "mtl_profiler_scope.h"
 #include "mtl_residency.h"
 #include "mtl/mtl_resource.h"
 #include "mtl/mtl_memory_profile.h"
