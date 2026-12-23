@@ -3,6 +3,8 @@
 
 #include "d3d9_annotation.h"
 
+#include "../backend/mtl_cache_path.h"
+
 #include "../util/util_fatal_log.h"
 
 class D3DFE_PROCESSVERTICES;
@@ -35,6 +37,14 @@ namespace dxvk {
 }
 
 extern "C" {
+
+  // No DisableThreadLibraryCalls: the statically linked mingw runtime runs thread_local destructors
+  // from the thread detach calls.
+  BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH)
+      dxvk::backend::initMetalShaderCacheAtLoad();
+    return TRUE;
+  }
 
   DLLEXPORT IDirect3D9* __stdcall Direct3DCreate9(UINT nSDKVersion) {
     IDirect3D9Ex* pDirect3D = nullptr;

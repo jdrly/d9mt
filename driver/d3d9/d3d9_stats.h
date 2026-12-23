@@ -63,7 +63,8 @@
 //               flushed: requests that flushed (forced, or accepted by GpuFlushTracker; a
 //               deferrable one may then be carried, see carried=). refused: requests the
 //               tracker turned down (too few CS chunks since the last flush for the request's
-//               type and the submissions still pending).
+//               type and the submissions still pending), or that the app profile's
+//               frameFlushPacing held back.
 //   flushCapped of the refused, those above the flush cap (D9MT_FLUSH_CAP,
 //               d3d9.reproducibleCommandStream), which never flush. The tracker's
 //               estimated-cost escape never fires: d9mt passes it no cost.

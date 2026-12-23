@@ -4,6 +4,7 @@
 #include "../cs/dxvk_cs.h"
 
 #include "d3d9_ds_discard.h"
+#include "d3d9_flush_pacing.h"
 #include "d3d9_draw_range.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
@@ -1058,7 +1059,15 @@ namespace dxvk {
     void DiscardAutoDepthStencilGuarded(const char* where, bool discarded = false);
     // a first use of the implicit depth-stencil in the guard's window; takes back the last discard
     // when the use isn't a full clear (keepDepthStencil)
-    void NoteDsUse(DsDiscardGuard::Use use);
+    void NoteDsUse(DsDiscardGuard::Use use, const DsUse& how);
+    void NoteDsUse(DsUse::Kind kind) {
+      DsUse how;
+      how.kind = kind;
+      NoteDsUse(DsDiscardGuard::Use::Other, how);
+    }
+    uint32_t AutoDsSamples() const {
+      return m_autoDepthStencil->GetCommonTexture()->GetImage()->info().sampleCount;
+    }
     // the implicit depth-stencil exists and is the bound one
     bool AutoDsBound() const {
       return m_autoDepthStencil != nullptr && m_state.depthStencil.ptr() == m_autoDepthStencil.ptr();
@@ -1084,6 +1093,9 @@ namespace dxvk {
      * the open pass and keep the pass open (docs/g1-early-commit.md, D9MT_EARLY_COMMIT=0
      * turns that off); the next flush that isn't deferrable completes it. */
     void ConsiderFlush(GpuFlushType FlushType, stats::FlushOrigin Origin, bool AllowDefer = false);
+
+    void BeginPresent() { m_flushPacer.beginPresent(); }
+    bool FlushHintHeld() const { return m_flushPacer.held(); }
 
     /* Before a blocking wait on GPU progress (the staging throttle): the last flush was
      * deferrable and the CS thread either hasn't run it yet or carried it (the backend kept a
@@ -1693,6 +1705,7 @@ namespace dxvk {
     uint64_t                        m_flushSeqNum = 0ull;
     std::atomic<bool>               m_flushDeferPending = { false };
     GpuFlushTracker                 m_flushTracker;
+    FlushPacer                      m_flushPacer;      // the app profile's frameFlushPacing
 
     std::atomic<int64_t>            m_availableMemory = { 0 };
 

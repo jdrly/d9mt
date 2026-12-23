@@ -3,6 +3,7 @@
 #include "d3d9_ds_discard.h"
 
 #include <cstdio>
+#include <string>
 
 using namespace dxvk;
 using Use = DsDiscardGuard::Use;
@@ -175,6 +176,77 @@ static void testFullClear() {
   CHECK(!dsClearIsFull(true, true, true, false, 0, -1, W, H + 1, W, H));
 }
 
+// An MSAA frame: a full clear, draws, EndScene, the depth-stencil resolve, Present.
+static At runMsaa(DsDiscardGuard& g, uint32_t frames, bool endSceneEnds, bool clipped = false) {
+  At r = At::Keep;
+  for (uint32_t i = 0; i < frames && r != At::FellBack; i++) {
+    DsUse how;
+    how.kind = DsUse::Kind::Clear;
+    g.noteUse(clipped ? Use::Other : Use::FullClear, how);
+    if (endSceneEnds)
+      r = g.windowEnd(true);
+    how.kind = DsUse::Kind::StretchRect;
+    g.noteUse(Use::Other, how);
+    if (r != At::FellBack)
+      r = g.windowEnd(true);
+  }
+  return r;
+}
+
+static void testMsaa() {
+  CHECK(!dsGuardEndsAtEndScene(true, 4));
+  CHECK(dsGuardEndsAtEndScene(true, 1) && dsGuardEndsAtEndScene(true, 0));   // without MSAA
+  CHECK(dsGuardEndsAtEndScene(false, 1) && dsGuardEndsAtEndScene(false, 4)); // EndScene may submit
+
+  DsDiscardGuard g(true);
+  CHECK(runMsaa(g, N - 1, dsGuardEndsAtEndScene(true, 4)) == At::Keep);
+  CHECK(runMsaa(g, 1, dsGuardEndsAtEndScene(true, 4)) == At::Discard);
+  CHECK(runMsaa(g, 200, dsGuardEndsAtEndScene(true, 4)) == At::Discard);
+  // only while it is bound at Present
+  g.noteUse(Use::FullClear);
+  CHECK(g.windowEnd(false) == At::Keep && g.enabled());
+
+  // Control, EndScene ending the window: the first frame's resolve turns the guard off.
+  DsDiscardGuard old(true);
+  CHECK(runMsaa(old, 1, true) == At::FellBack);
+  CHECK(!old.enabled() && old.firstUse().kind == DsUse::Kind::StretchRect);
+
+  // A clipped first clear still turns it off, before and after the discard started.
+  DsDiscardGuard clipped(true);
+  CHECK(runMsaa(clipped, 1, false, true) == At::FellBack);
+  CHECK(clipped.firstUse().kind == DsUse::Kind::Clear);
+  CHECK(runMsaa(g, 1, false, true) == At::FellBack && !g.enabled());
+}
+
+static void testReason() {
+  DsUse clear;
+  clear.kind = DsUse::Kind::Clear;
+  clear.depth = clear.stencil = clear.scissor = true;
+  clear.rects = 2;
+  clear.x = 10; clear.y = -5; clear.w = 1280; clear.h = 720;
+  CHECK(dsUseText(clear, 3840, 2160, 4)
+    == "Clear of depth and stencil at 10,-5 1280x720, 2 rects, scissor on; surface 3840x2160, 4 samples");
+  clear.stencil = clear.scissor = false;
+  CHECK(dsUseText(clear, 3840, 2160, 1)
+    == "Clear of depth at 10,-5 1280x720, 2 rects, scissor off; surface 3840x2160, 1 samples");
+  clear.depth = false; clear.stencil = true;
+  CHECK(dsUseText(clear, 8, 8, 1).find("Clear of stencil at") == 0u);
+  const struct { DsUse::Kind kind; const char* name; } kinds[] = {
+    { DsUse::Kind::Draw, "draw" }, { DsUse::Kind::StretchRect, "StretchRect" },
+    { DsUse::Kind::UpdateSurface, "UpdateSurface" }, { DsUse::Kind::GetRenderTargetData, "GetRenderTargetData" },
+    { DsUse::Kind::Lock, "Lock" }, { DsUse::Kind::Resz, "RESZ resolve" } };
+  for (const auto& k : kinds) {
+    // the window's first use is the reason, also when others follow
+    DsDiscardGuard g(true);
+    DsUse first;
+    first.kind = k.kind;
+    g.noteUse(Use::Other, first);
+    g.noteUse(Use::Other, clear);
+    CHECK(g.windowEnd(true) == At::FellBack);
+    CHECK(dsUseText(g.firstUse(), 640, 480, 2) == std::string(k.name) + "; surface 640x480, 2 samples");
+  }
+}
+
 int main() {
   testOff();
   testEngages();
@@ -185,6 +257,8 @@ int main() {
   testSceneAndPresent();
   testTakeBack();
   testFullClear();
+  testMsaa();
+  testReason();
   if (g_fail)
     return 1;
   std::printf("ok\n");

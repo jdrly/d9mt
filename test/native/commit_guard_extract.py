@@ -46,6 +46,7 @@ def main():
     dtor = src[dstart:src.index(DTOR_END, dstart)]
     out = pathlib.Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
+    (out / 'fold.inc').unlink(missing_ok=True)
     (out / 'commit_path.inc').write_text(body)
     (out / 'context_dtor.inc').write_text(dtor)
     if 'm_clearVisitCarry' in src:
@@ -89,9 +90,26 @@ def main():
         resolve = method(transfer, 'resolveTexture')
         resolve = resolve[resolve.rindex('    prepareDirectEncode('):resolve.rindex('  }')]
         (out / 'resolve_pass.inc').write_text(resolve)
+
+        # test/native/resolve_fold_cases.h
+        if 'MtlContextImpl::attachDepthResolve(' in transfer:
+            helpers = src[src.index('    // Images the attachment optimization tracks'):
+                          src.index('  bool MtlContextImpl::carryOpenPass(')]
+            (out / 'fold_helpers.inc').write_text('  namespace {\n' + helpers)
+            fold = ''.join(method(src, name) for name in (
+                'bindRenderTargets', 'realizeVisit', 'foldClear', 'clearRenderTarget', 'flushPendingClears',
+                'closePass', 'markVertexHazards', 'createPassEncoder', 'attApplyAfter', 'attSampled',
+                'attBindSampled', 'discardImage', 'bindTexture', 'prepareDirectEncode'))
+            fold += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')
+            fold += method(src, 'clearDepthStencilInPass', 'return false;', '\n    return true;')
+            fold += ''.join(method(transfer, name) for name in (
+                'copyTexture', 'passTargetsMatch', 'tryFoldPresentResolve', 'attachResolve',
+                'attachDepthResolve', 'resolveTexture', 'resolveDepthStencil'))
+            (out / 'fold.inc').write_text(fold)
     ret = 'bool' if found[0].startswith('  bool') else 'void'
     (out / 'commit_path_sig.h').write_text(
         f'#define HAS_CLEAR_CARRY {int("m_clearVisitCarry" in src)}\n'
+        f'#define HAS_DEPTH_FOLD {int((out / "fold.inc").exists())}\n'
         f'#define COMMIT_RECORDED_RET {ret}\n'
         f'#define HAS_ABANDON_RECORDING {1 if "void MtlContextImpl::abandonRecording() {" in body else 0}\n')
 

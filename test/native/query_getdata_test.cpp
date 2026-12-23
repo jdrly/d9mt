@@ -121,6 +121,28 @@ int main() {
     CHECK(p.hr == D3DERR_DEVICELOST && p.calls == 1u);
   }
 
+  // An occlusion query polled without FLUSH. Its end is still in the CS chunk (recorded, not run),
+  // so it has no serial of its own: after a held flush hint only this poll can dispatch it. A carry
+  // alone sent its chunk, so there the poll still goes by the serial.
+  g_unsubmitted = false;
+  for (bool held : { false, true }) {
+    for (bool ran : { false, true }) {
+      D3D9DeviceEx dev(kFrequency);
+      dev.hintHeld = held;
+      D3D9Query q(&dev, D3DQUERYTYPE_OCCLUSION);
+      CHECK(q.Issue(D3DISSUE_BEGIN) == D3D_OK);
+      CHECK(q.Issue(D3DISSUE_END) == D3D_OK);
+      if (ran) {
+        MtlContext ctx;
+        q.End(&ctx);
+      }
+      DWORD samples = 0u;
+      CHECK(q.GetData(&samples, sizeof(samples), 0u) == S_FALSE);
+      CHECK(dev.counts.flushes == (held && !ran ? 1u : 0u));
+    }
+  }
+  g_unsubmitted = true;
+
   std::printf("query_getdata_test: %d checks, %d failed\n", g_checks, g_fail);
   return g_fail ? 3 : 0;
 }

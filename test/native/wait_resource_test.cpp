@@ -10,9 +10,9 @@
 //    still queued on the CS thread hasn't stamped the resource yet, so no reading shows it);
 //  - after that sync, the GPU was found idle, or the call waited for it after a flush.
 // A call without DONOTWAIT always returns true. A DONOTWAIT call never blocks on the GPU and
-// returns false exactly when its last reading was busy; then it forces a flush when the open,
-// carried submission holds the resource, and hints one otherwise (no carry, or a carry open while
-// an older submission holds it).
+// returns false exactly when its last reading was busy; then it forces a flush when the open
+// submission holds the resource and either is carried or had a flush hint held (frameFlushPacing),
+// and hints one otherwise (neither, or an older submission holds the resource).
 //
 //   scripts/test-wait-resource.sh [d3d9_device.cpp]
 #include <atomic>
@@ -59,8 +59,8 @@ namespace dxvk {
   struct World {
     std::vector<bool> script;
     // No carry open; a carry open that holds the resource (its serial is the open one); a carry
-    // open while an older submission holds the resource.
-    enum class Carry { None, Holds, Older } carry = Carry::None;
+    // open while an older submission holds the resource. The same two for a held flush hint.
+    enum class Carry { None, Holds, Older, HintHolds, HintOlder } carry = Carry::None;
     size_t            next = 0u;
     std::string       log;
     uint64_t          syncedTo = 0u;
@@ -77,15 +77,23 @@ namespace dxvk {
     World* w;
     struct FrontendStats { std::atomic<uint64_t> resourceGpuWaits = { 0u }; } fs;
     bool isResourceInUse(const MtlResource&) { return w->read(); }
-    bool carryOpen() const { return w->carry != World::Carry::None; }
+    bool carryOpen() const { return w->carry == World::Carry::Holds || w->carry == World::Carry::Older; }
     // the resource's serial is 1: the open one, or an older one when the open one is 2
-    uint64_t getNextSerial() const { return w->carry == World::Carry::Older ? 2u : 1u; }
+    uint64_t getNextSerial() const {
+      return w->carry == World::Carry::Older || w->carry == World::Carry::HintOlder ? 2u : 1u;
+    }
     void waitForResource(const MtlResource&) { w->log += "W "; }
     FrontendStats& frontendStats() { return fs; }
   };
 
+  struct FakeFlushPacer {
+    bool hintHeld = false;
+    bool held() const { return hintHeld; }
+  };
+
   struct D3D9DeviceEx {
     World*                w;
+    FakeFlushPacer        m_flushPacer;
     FakeMtlDevice*        m_dxvkDevice;
     bool                  m_memStats = false;
     hitch::Profiler       m_hitch;
@@ -122,12 +130,13 @@ static void check(const std::vector<bool>& script, bool profiled, bool doNotWait
   World w;
   w.script = script;
   w.carry = carry;
-  const bool carried = carry == World::Carry::Holds;
+  const bool submits = carry == World::Carry::Holds || carry == World::Carry::HintHolds;
   FakeMtlDevice mtl;
   mtl.w = &w;
   D3D9DeviceEx dev;
   dev.w = &w;
   dev.m_dxvkDevice = &mtl;
+  dev.m_flushPacer.hintHeld = carry == World::Carry::HintHolds || carry == World::Carry::HintOlder;
   hitch::g_enabled = profiled;
   constexpr uint64_t Seq = 42u;
   const bool done = dev.WaitForResource(MtlResource(), Seq, doNotWait ? D3DLOCK_DONOTWAIT : 0u,
@@ -149,8 +158,8 @@ static void check(const std::vector<bool>& script, bool profiled, bool doNotWait
   if (doNotWait) {
     if (done == lastBusy)
       ok = false;   // a poll fails exactly when the resource was busy at its last reading
-    if (!done && (e.empty() || e.back() != (carried ? "F" : "H")))
-      ok = false;   // a busy poll forces a flush of the carry that holds it, else hints one
+    if (!done && (e.empty() || e.back() != (submits ? "F" : "H")))
+      ok = false;   // a busy poll submits the open work that holds it, else hints a flush
   }
   for (int i = 0; i < int(e.size()); i++)
     if (e[i] == "W" && (doNotWait || firstFlush < 0 || firstFlush > i))
@@ -189,7 +198,8 @@ int main() {
         script.push_back((bits >> i) & 1u);
       for (bool profiled : { false, true })
         for (bool doNotWait : { false, true })
-          for (World::Carry carry : { World::Carry::None, World::Carry::Holds, World::Carry::Older })
+          for (World::Carry carry : { World::Carry::None, World::Carry::Holds, World::Carry::Older,
+                                      World::Carry::HintHolds, World::Carry::HintOlder })
             check(script, profiled, doNotWait, carry);
     }
   hitch::g_enabled = false;

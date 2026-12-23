@@ -104,12 +104,20 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
 - `flushCap` (#143): weak flush hints no longer submit a command buffer mid-frame. Its override
   `D9MT_FLUSH_CAP` predates the app profile and keeps reading a non-empty value other than `1` as
   off. The device's `D3D9Options` reads the field;
+- `frameFlushPacing`: at most one `SetRenderTarget(0)` hint submits per Present, and `EndScene`'s
+  doesn't (`FlushPacer`, `driver/d3d9/d3d9_flush_pacing.h`; `docs/g1-early-commit.md` §7). No
+  override: `D9MT_APP_PROFILE` compares it;
 - `discardDepthAtPresent` (C7): the implicit depth-stencil is discarded at EndScene and Present while
   every frame starts with a full clear of it (`DsDiscardGuard`, `driver/d3d9/d3d9_ds_discard.h`); its override
-  `D9MT_DISCARD_DEPTH_AT_PRESENT`;
+  `D9MT_DISCARD_DEPTH_AT_PRESENT`. With an MSAA surface and `frameFlushPacing`, Present is the only
+  discard point, since the game resolves the surface after `EndScene`;
 - `dropUnusedDepthAttachment` (C8): a pass none of whose draws uses depth or stencil leaves its
   depth-stencil out (createPassEncoder, decided at the pass's end); its override
   `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`;
+- `foldDepthResolve`: an MSAA depth-stencil resolve of the open pass's depth-stencil becomes that
+  pass's store action (`attachDepthResolve`), so the colour resolve that follows still folds too and
+  no sample is loaded again. On GPUs that resolve through a resolve image, the copy out of it waits
+  for the pass's end. Any other command ends the pass first. No override;
 - `constUploadAlign16` (C10): shader constant and spec data uploads are packed at 16 bytes in their
   rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`); its override
   `D9MT_CONST_UPLOAD_ALIGN16`;

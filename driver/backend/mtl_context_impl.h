@@ -228,6 +228,17 @@ namespace dxvk::backend {
     static constexpr uint32_t kAttDepth = 4u, kAttStencil = 5u;
 
     bool attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, bool present);
+    bool attachDepthResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
+                            const MtlResolveRegion& region, uint8_t depthFilter);
+    bool passTargetsMatch(const MtlExtent3D& extent) const;
+
+    // A copyTexture of a pass's resolveDs, recorded right after the pass. No dst: none.
+    struct HeldCopy {
+      Rc<MtlTexture>       dst;
+      MtlSubresourceLayers dstSub = { }, srcSub = { };
+      MtlOrigin            dstOff = { }, srcOff = { };
+      MtlSize              extent = { };
+    };
 
     struct PendingPass {
       MtlRenderTargets targets;
@@ -248,6 +259,12 @@ namespace dxvk::backend {
       // commands must be encoded before), once its load/store actions are known.
       std::array<AttSlot, 6> att = { };
       std::array<Rc<MtlTexture>, 4> resolveTo = { };  // MSAA color resolves folded into the store
+      // The MSAA depth-stencil resolve folded into the store (foldDepthResolve). The pass is sealed
+      // from then on: another resolve may still fold, but no draw or clear may join it, since the
+      // store resolves the depth-stencil as the pass leaves it.
+      Rc<MtlTexture> resolveDs;
+      uint8_t  resolveDsFilter = 0u;
+      HeldCopy resolveDsCopy;
       uint64_t epoch = 0u;         // m_attEpoch when the pass started
       uint8_t  writtenMask = 0u;   // aspects (AttSlot index bits) a draw may have written
       bool     discardDs = false;  // the depth-stencil is discarded right after the pass
@@ -586,6 +603,12 @@ namespace dxvk::backend {
     bool         m_reorderFallback = false;     // Option A: fell back to D3D9 order for the rest of this frame
     bool         m_shadowPoolWarned = false;    // logged once on shadow-map backing pool exhaustion
     uint32_t     m_shadowPoolSize = 12u;        // D9MT_SHADOW_POOL_SIZE (default 12)
+    bool         m_foldDepthResolve = false;   // the app profile's foldDepthResolve, with the attachment optimization
+    // The last depth-stencil resolve's destination, never dereferenced: since m_dsResolveDstEpoch
+    // bindTexture notes the pass it was unbound in, so that a fold can rule out draws sampling it.
+    const MtlTexture* m_dsResolveDst = nullptr;
+    uint64_t     m_dsResolveDstEpoch = 0u;
+    uint64_t     m_dsResolveUnboundEpoch = 0u;
     bool         m_dropUnusedDs = false;       // the app profile's dropUnusedDepthAttachment, with the attachment optimization
     bool         m_clearDiscard = false;  // a clear that ends a pass discards what it clears (D9MT_CLEAR_DISCARD=0: off)
     uint64_t     m_attEpoch = 0u;

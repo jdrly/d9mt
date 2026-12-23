@@ -1,6 +1,6 @@
+#include <algorithm>
+
 #include "util_flush.h"
-#include "util_string.h"
-#include "log/log.h"
 
 namespace dxvk {
 
