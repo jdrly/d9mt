@@ -1032,18 +1032,20 @@ namespace dxvk::backend {
     return false;
   }
 
-  bool MtlContextImpl::drawSamplesTarget(const PendingPass& scene, const MtlTexture* extraForbidden) const {
+  bool MtlContextImpl::drawSamplesMatching(const PendingPass* scene, const MtlTexture* extraForbidden) const {
     auto forbidden = [&] (const MtlTexture* img) {
       if (img == nullptr)
         return false;
       if (img == extraForbidden)
         return true;
-      for (const auto& c : scene.targets.color) {
-        if (c != nullptr && c->image.ptr() == img)
+      if (scene != nullptr) {
+        for (const auto& c : scene->targets.color) {
+          if (c != nullptr && c->image.ptr() == img)
+            return true;
+        }
+        if (scene->targets.depthStencil != nullptr && scene->targets.depthStencil->image.ptr() == img)
           return true;
       }
-      if (scene.targets.depthStencil != nullptr && scene.targets.depthStencil->image.ptr() == img)
-        return true;
       return false;
     };
 
@@ -1083,6 +1085,24 @@ namespace dxvk::backend {
       }
     }
     return false;
+  }
+
+  bool MtlContextImpl::drawSamplesTarget(const PendingPass& scene, const MtlTexture* extraForbidden) const {
+    return drawSamplesMatching(&scene, extraForbidden);
+  }
+
+  bool MtlContextImpl::drawSamplesImage(const MtlTexture* img) const {
+    return img != nullptr && drawSamplesMatching(nullptr, img);
+  }
+
+  void MtlContextImpl::closeIfDrawingSamplesDs() {
+    const MtlTexture* dsImg = m_pass.targets.depthStencil != nullptr
+      ? m_pass.targets.depthStencil->image.ptr() : nullptr;
+    if (!drawSamplesImage(dsImg))
+      return;
+    prof::bump(prof::CntPassCloseBarrier);
+    closePass();
+    materializePass();
   }
 
   void MtlContextImpl::noteTextureBackingSampledSlow(MtlTexture* img) {
@@ -1680,28 +1700,46 @@ namespace dxvk::backend {
   bool MtlContextImpl::clearDepthStencilInPass(const Rc<MtlTextureView>& view, const WMTViewport& vp,
                                                const WMTScissorRect& sc, bool clearDepth, bool clearStencil,
                                                obj_handle_t dsso, uint32_t stencilRef, float depth) {
-    /* A depth/stencil clear clipped to a small viewport, between draws of one pass (a stencil
-     * mask cleared before it's drawn again, say). Ending the pass for it stores and reloads every
-     * attachment and adds a pass of the clear's own. Inside the open pass the clear is a draw:
-     * the pass's colour formats with nothing written, the clear's depth-stencil state, viewport
-     * and scissor, then the pass's own state again before its next draw.
-     * Only for the pass's own depth-stencil, and only where nothing reads the image outside the
-     * pass's attachments while it is open: not while an occlusion query counts samples (the
-     * clear's would count), not for an image shaders can sample (an INTZ texture: a draw that
-     * samples it in this pass reads memory, which holds the clear only once the pass ends), and
-     * not in a pass with a feedback loop. Anything else takes the pass of its own. */
-    if (!m_pass.active || m_visitPending || m_visitDrawing || deferredPassesEnabled() || !m_activeOcclusion.empty() || m_passFeedbackLoop != 0u
-     || m_pass.targets.depthStencil == nullptr || !sameAttachment(m_pass.targets.depthStencil, view)
-     || m_pass.targets.depthStencil->key.format != view->key.format
-     || (view->image->info().usage & MtlTextureUsageShaderRead) != 0u)
+    /* A depth/stencil clear clipped to a small viewport, before or between draws of one pass
+     * (e.g. a stencil mask cleared mid-pass, or sequential sub-rect clears of a shadow atlas).
+     * Ending or skipping the pass for it stores and reloads every attachment and adds a pass of
+     * the clear's own. Inside the pass the clear is a draw: the pass's colour formats with
+     * nothing written, the clear's depth-stencil state, viewport and scissor, then the pass's
+     * own state again before its next draw.
+     * Only for the pass's own depth-stencil (active, pending, or a pending visit about to be
+     * realized), and only where nothing reads the image outside the pass's attachments while it
+     * is open: not while an occlusion query counts samples (the clear's would count), not in a
+     * pass with a feedback loop, and for a ShaderRead depth-stencil texture not when it is bound
+     * as a read-only hazard view or already sampled earlier in the open pass. If a later draw in
+     * the same pass tries to sample a ShaderRead depth-stencil cleared in-pass, prepareDraw ends
+     * the pass first so memory holds the clear. Anything else takes a pass of its own. */
+    if (m_visitDrawing || deferredPassesEnabled() || !m_activeOcclusion.empty())
       return false;
+
+    const bool realize = m_visitPending;
+    const PendingPass& target = realize ? m_visit : m_pass;
+    const uint32_t feedbackLoop = realize ? m_visitFeedback : m_passFeedbackLoop;
+
+    if ((!target.active && !target.pending) || feedbackLoop != 0u
+     || target.targets.depthStencil == nullptr
+     || !sameAttachment(target.targets.depthStencil, view)
+     || target.targets.depthStencil->key.format != view->key.format)
+      return false;
+
+    const bool shaderRead = (view->image->info().usage & MtlTextureUsageShaderRead) != 0u;
+    if (shaderRead) {
+      if (target.targets.depthStencil != view)
+        return false;
+      if (target.active && target.dsSampled)
+        return false;
+    }
 
     RenderPsoKey key = {};
     key.vsCookie = uint64_t(m_depthClearVs->library);
     key.fsCookie = 0u;
     uint8_t colorCount = 0u;
     for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
-      const Rc<MtlTextureView>& c = m_pass.targets.color[i];
+      const Rc<MtlTextureView>& c = target.targets.color[i];
       if (c == nullptr)
         continue;
       key.colors[i].pixelFormat = uint32_t(c->key.format);
@@ -1715,13 +1753,27 @@ namespace dxvk::backend {
     if (!pso)
       return false;
 
+    if (realize)
+      realizeVisit();
+    if (!m_pass.active)
+      materializePass();
+
+    if (m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes) {
+      if (unlikely(m_pass.hasReorderedVisits))
+        noteReorderFallback(ShadowFallbackReason::EarlyEnc);
+      flushCmdChunk();
+    }
+
     m_pass.dsUsed = true;   // the clear's draw writes the depth-stencil
+    if (shaderRead)
+      m_pass.dsClearedInPass = true;
     if (unlikely(prof::g_profEnabled))
       m_rs[rstats::ClearsRectDsIn]++;
     static std::atomic<bool> s_logged = { false };   // devices record on threads of their own
     if (unlikely(!s_logged.load(std::memory_order_relaxed)) && !s_logged.exchange(true))
       Logger::info("D9MT: inpassClear: a depth/stencil clear drawn inside its pass");
     view->image->setTrackingSerial(m_currentSerial);
+    noteTextureBackingUsed(view->image.ptr());
 
     const float params[8] = { 0.f, 0.f, 0.f, 0.f, depth, 0.f, 0.f, 0.f };
     RingSlice rs = m_device->uploadRing().allocate(sizeof(params), 256u);
@@ -1799,6 +1851,9 @@ namespace dxvk::backend {
   void MtlContextImpl::materializePass() {
     if (m_pass.active)
       return;
+
+    m_pass.dsSampled       = false;
+    m_pass.dsClearedInPass = false;
 
     ensureCommandBuffer();
     ensureVisBuffer();
@@ -3240,6 +3295,8 @@ namespace dxvk::backend {
     prof::Scope profScope(prof::PrepareDraw);
     if (unlikely(!m_pass.active))
       materializePass();
+    if (unlikely(m_pass.dsClearedInPass))
+      closeIfDrawingSamplesDs();
     if (unlikely(m_vtxCheck))
       resolveVertexHazard();
     const uint32_t dirtyIn = m_dirty;
