@@ -6,7 +6,10 @@
 // between windows, chain breaks (a seq gap, a break marker, a stream switch A -> B -> A), the
 // D3D9 interval mapping, SCREEN-INFO (unknown values as "?"), the unprofiled SCREEN-INFO
 // cadence. The ring itself, and delayed handlers across drains: present_ring_test.cpp.
+// The DELIVERY line's accounting from the present to the screen (the handoff before it:
+// presenter_handoff_test.cpp).
 #include "d3d9_screen.h"
+#include "../../driver/mtl/mtl_present_delivery.h"
 #include "../../driver/mtl/mtl_overlay.h"
 #include "../../bridge/unix/overlay_timing.h"
 #include "../../bridge/unix/present_deadline.h"
@@ -320,7 +323,46 @@ static void testOverlayFeedback() {
   CHECK(!overlay_reserve(&next, 26) && !overlay_span(&ring, 27));
 }
 
+static void testDelivery() {
+  using screen::Record;
+  using screen::Skip;
+  auto delivery = std::make_unique<screen::Delivery>();
+  screen::Delivery& d = *delivery;
+  CHECK(has(d.take(0, 0), "frames=0/0 requests=0/0 ") && has(d.take(0, 0), " last=n/a lastShown=n/a presentedTime=n/a"));
+
+  // Frame 10 shown, 11 late, 12 presented after a break marker and not shown, 13 on the GPU
+  d.presented(false, 10, 100);
+  d.skipped(Skip::Late);
+  d.presented(true, 12, 103);
+  d.presented(false, 13, 105);
+  const Record first[] = { { 1, 5.0, 5.25 }, { 2, -1.0, -1.0 }, { 3, 5.1, 0.0 } };
+  d.retire(first, 3, 0);
+  std::string line = d.take(1, 104);
+  std::printf("%s\n", line.c_str());
+  CHECK(has(line, "DELIVERY t=1 frames=4/4 ") && has(line, " skipped=1/1 late=1/1 "));
+  CHECK(has(line, " presented=3/3 shown=1/1 dropped=1/1 lost=0/0 pend=1 gpuPend=1 completed=104"
+                  " last=13@105 lastShown=10@100 presentedTime=5.2500"));
+
+  // The record of 13 arrives in the next interval; 14's (seq 5) is lost, 15's follows it
+  d.presented(false, 14, 107);
+  d.presented(false, 15, 109);
+  const Record second[] = { { 4, 6.0, 6.5 }, { 6, 6.2, 6.75 } };
+  d.retire(second, 2, 1);
+  line = d.take(2, 109);
+  CHECK(has(line, "frames=2/6 ") && has(line, " presented=2/5 shown=2/3 dropped=0/1 lost=1/1 pend=0 gpuPend=0 "));
+  CHECK(has(line, " last=15@109 lastShown=15@109 presentedTime=6.7500"));
+
+  // Nobody drains the stream for longer than the bridge's ring: the oldest are lost, not leaked
+  for (uint32_t i = 0; i < screen::Delivery::Capacity + 10; ++i)
+    d.presented(false, 16 + i, 110 + i);
+  line = d.take(3, 110);
+  CHECK(has(line, " presented=2058/2063 shown=0/3 dropped=0/1 lost=10/11 pend=2048 gpuPend=2048 "));
+  d.retire(second, 0, screen::Delivery::Capacity + 10);
+  CHECK(has(d.take(4, 5000), " lost=2048/2059 pend=0 gpuPend=0 "));
+}
+
 int main() {
+  testDelivery();
   testOverlay();
   testOverlayFeedback();
   testPresentDeadline();

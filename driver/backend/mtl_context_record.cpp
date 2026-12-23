@@ -1,4 +1,5 @@
 #include "mtl_context_impl.h"
+#include "../mtl/mtl_present_delivery.h"
 #include "../mtl/mtl_present_trace.h"
 
 #include <algorithm>
@@ -794,6 +795,8 @@ namespace dxvk::backend {
         sync.trace->submitted(sync.screenBreak, screen::PresentTrace::now(),
           tracker.lastSubmittedSerial(), tracker.completedSerialCached());
       }
+      if (sync.delivery)
+        sync.delivery->presented(sync.screenBreak, sync.frameId, m_device->submissions().lastSubmittedSerial());
       const bool deadline = sync.deadlineS > 0.0 && sync.minDuration == 0.0;
       MetalDrawable_presentTracked(sync.drawable, sync.screenStream, deadline ? sync.deadlineS : sync.minDuration,
         (sync.screenBreak ? WMT_PRESENT_TRACKED_BREAK : 0u) | (deadline ? WMT_PRESENT_AT_TIME : 0u));
