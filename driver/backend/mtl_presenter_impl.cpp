@@ -107,8 +107,9 @@ namespace dxvk::backend {
       const bool dropped = dropParkedDrawable();
       applyProps("recreate", m_managedHost);
       // The CS thread may be waiting for the result dropped here, or, while stalled, only
-      // polls for it: without a new request nothing would ever answer it.
-      if (dropped) {
+      // polls for it: without a new request nothing would ever answer it. Not while the
+      // window is hidden: no frame takes a drawable then, and nextDrawable can block for 1 s.
+      if (dropped && isVisible()) {
         std::lock_guard<dxvk::mutex> lock(m_acqMutex);
         requestDrawable(Clock::now());
       }

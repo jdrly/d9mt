@@ -382,6 +382,29 @@ static void testRecreateParked() {
   checkSums(l);
 }
 
+// Hidden, a resize still throws the parked result away, but asks the layer for nothing.
+static void testRecreateHidden() {
+  layer::reset();
+  Run run(2000);
+  CHECK(!run.frame());
+  layer::answer(true);
+  CHECK(run.presenter.waitParked());
+  run.presenter.visible = false;
+  layer::answer(true);
+  for (uint32_t width : { 200u, 300u, 400u }) {
+    run.presenter.resize(width);
+    CHECK(!run.frame());
+    std::this_thread::sleep_for(5ms);
+  }
+  CHECK(layer::callCount() == 1u && layer::liveCount() == 0u);
+  run.presenter.visible = true;
+  run.frame();                                 // still stalled: posts the request, may be too early
+  CHECK(run.context.frames.size() == 1u || (run.presenter.waitParked() && run.frame()));
+  CHECK((run.context.widths == std::vector<uint32_t>{ 400u }));
+  checkSums(run.line(1.0));
+  layer::answer(true, 4u);                     // so that a failure doesn't leave the destructor waiting
+}
+
 static void testHiddenAndFailed() {
   layer::reset();
   Run run(2000000);
@@ -463,6 +486,7 @@ int main() {
   testEmpty();
   testRecreateWhileWaiting();
   testRecreateParked();
+  testRecreateHidden();
   testHiddenAndFailed();
   testSuppressedLogs();
   testRaces();
