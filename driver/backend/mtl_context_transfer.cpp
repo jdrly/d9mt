@@ -507,6 +507,11 @@ namespace dxvk::backend {
     prof::Scope profScope(prof::FlushResources);
     ArgTablePair& pair = m_argTables[m_currentArgTable];
     const bool psoChanged = (m_dirty & DirtyPso) != 0u;
+    const MtlTexture* passDsImg = nullptr;
+    if (unlikely(m_inpassClear) && m_pass.active && !m_pass.dsSampled
+     && m_pass.targets.depthStencil != nullptr
+     && (m_pass.targets.depthStencil->image->info().usage & MtlTextureUsageShaderRead) != 0u)
+      passDsImg = m_pass.targets.depthStencil->image.ptr();
     for (uint32_t st = 0u; st < 2u; st++) {
       StageBindings&  b      = m_bindings[st];
       obj_handle_t    table  = pair.table[st].handle();
@@ -586,6 +591,8 @@ namespace dxvk::backend {
                     v = tv->gpuResourceId;
                     lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
                     noteTextureBackingSampled(tv->image.ptr());
+                    if (unlikely(passDsImg != nullptr && tv->image.ptr() == passDsImg))
+                      m_pass.dsSampled = true;
                   } else {
                     noteTextureKindMismatch(*fn, e.reg, e.dim, *tv);
                   }
@@ -685,6 +692,8 @@ namespace dxvk::backend {
               ids[tv->kind] = tv->gpuResourceId;
               lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
               noteTextureBackingSampled(tv->image.ptr());
+              if (unlikely(passDsImg != nullptr && tv->image.ptr() == passDsImg))
+                m_pass.dsSampled = true;
             }
           }
           appendTableTexture(shadow, table, ids[texkind::k2D], s);
@@ -716,6 +725,9 @@ namespace dxvk::backend {
           }
           lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
           noteTextureBackingSampled(tv->image.ptr());
+          if (unlikely(passDsImg != nullptr && fn != nullptr && tv->image.ptr() == passDsImg
+           && (slot >= fn->textureDim.size() || fn->textureDim[slot] != MtlShaderFunction::NoTextureDim)))
+            m_pass.dsSampled = true;
           appendTableTexture(shadow, table, tv->gpuResourceId, slot);
         }
       }
