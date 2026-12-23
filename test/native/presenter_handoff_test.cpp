@@ -1,0 +1,471 @@
+// Native unit test of the drawable handoff between the presenter's acquirer thread, the CS thread
+// and the app thread, and of the DELIVERY counts it keeps. The driver's own code runs here:
+// presenter_handoff_extract.py cuts recreate, acquireNextImage, takeDrawable and the acquirer out
+// of mtl_presenter_impl.cpp, and the CS thread's present task out of d3d9_swapchain.cpp. Only the
+// layer, the command context and the presented-time stream are fakes.
+//   scripts/run-native-tests.sh (ThreadSanitizer)
+#include "../../driver/mtl/mtl_presenter.h"
+#include "../../driver/mtl/mtl_metalfx.h"
+#include "../../driver/util/util_exit_trace.h"
+#include "../../driver/util/util_log_limit.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+static int g_fail = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+using namespace std::chrono_literals;
+
+// ---- the layer ----
+
+namespace layer {
+  std::mutex mutex;
+  std::condition_variable cond;
+  std::deque<bool> answers;            // what the next nextDrawable calls return: a drawable or none
+  std::map<uint64_t, uint32_t> live;   // unreleased drawables and the width they were made with
+  uint64_t next = 0u;
+  uint32_t calls = 0u, inCall = 0u, width = 100u;
+  bool noTexture = false;
+
+  void reset() {
+    std::lock_guard<std::mutex> lock(mutex);
+    answers.clear();
+    live.clear();
+    calls = 0u;
+    width = 100u;
+    noTexture = false;
+  }
+
+  void answer(bool drawable, uint32_t n = 1u) {
+    std::lock_guard<std::mutex> lock(mutex);
+    answers.insert(answers.end(), n, drawable);
+    cond.notify_all();
+  }
+
+  uint32_t callCount() { std::lock_guard<std::mutex> lock(mutex); return calls; }
+  size_t liveCount() { std::lock_guard<std::mutex> lock(mutex); return live.size(); }
+}
+
+obj_handle_t MetalLayer_nextDrawable(obj_handle_t) {
+  std::unique_lock<std::mutex> lock(layer::mutex);
+  layer::calls++;
+  CHECK(++layer::inCall == 1u);        // never two acquisitions at once
+  layer::cond.wait(lock, [] { return !layer::answers.empty(); });
+  const bool drawable = layer::answers.front();
+  layer::answers.pop_front();
+  layer::inCall--;
+  if (!drawable)
+    return 0u;
+  layer::live[++layer::next] = layer::width;
+  return layer::next;
+}
+
+void NSObject_release(obj_handle_t drawable) {
+  std::lock_guard<std::mutex> lock(layer::mutex);
+  CHECK(layer::live.erase(drawable) == 1u);
+}
+
+obj_handle_t MetalDrawable_textureInfo(obj_handle_t drawable, bool* framebufferOnly, uint32_t* format) {
+  *framebufferOnly = false;
+  *format = uint32_t(dxvk::MtlFormat::BGRA8Unorm);
+  return layer::noTexture ? 0u : drawable;
+}
+
+uint64_t MTLTexture_width(obj_handle_t texture) {
+  std::lock_guard<std::mutex> lock(layer::mutex);
+  return layer::live.at(texture);
+}
+uint64_t MTLTexture_height(obj_handle_t) { return 100u; }
+
+namespace dxvk {
+
+  static std::atomic<uint32_t> g_warnings = { 0u };
+  struct Logger {
+    static void warn(const std::string&) { g_warnings++; }
+    static void debug(const std::string&) { }
+  };
+
+  namespace str {
+    template<typename... Args> static std::string format(const Args&... args) {
+      std::ostringstream out;
+      (out << ... << args);
+      return out.str();
+    }
+  }
+
+  namespace env { static void setThreadName(const char*) { } }
+  namespace fatal { static void breadcrumb(const char*) { } }
+  namespace hitch { static bool g_enabled = true; }
+  namespace lifetime { static void markDrawable(obj_handle_t) { } }
+  namespace this_thread { static bool isInModuleDetachment() { return false; } }
+
+  using mutex = std::mutex;
+  using thread = std::thread;
+
+  // Runs `beforeRelock` once between a waiter's wakeup and its next look at the state: another
+  // thread that takes the mutex first, on demand.
+  struct condition_variable : std::condition_variable {
+    std::function<void()> beforeRelock;
+
+    template<typename Duration>
+    void wait_for(std::unique_lock<std::mutex>& lock, Duration left) {
+      if (std::condition_variable::wait_for(lock, left) == std::cv_status::timeout)
+        return;
+      if (auto hook = std::exchange(beforeRelock, nullptr)) {
+        lock.unlock();
+        std::thread(hook).join();
+        lock.lock();
+      }
+    }
+  };
+
+  struct WmtTexture { static int retain(obj_handle_t) { return 0; } };
+  struct MtlTextureImpl : MtlTexture { int owned = 0; bool drawable = false; };
+  struct MtlTextureViewImpl : MtlTextureView { };
+
+  // ---- the presenter ----
+
+  struct Presenter {
+    using Clock = std::chrono::steady_clock;
+    static constexpr int64_t kSlowAcquireLogMs = 50;
+    static int64_t msSince(Clock::time_point a, Clock::time_point b) {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+    }
+
+    MtlPresenterDesc m_desc;
+    dxvk::mutex      m_descMutex;
+    bool             m_managedHost = false;
+    obj_handle_t     m_layer = 1u;
+    obj_handle_t     m_screenStream = 1u;
+    std::atomic<bool> m_screenBreak = { false };
+    uint64_t         m_completedFrame = 0u;
+    std::unique_ptr<screen::PresentTrace> m_trace;
+    std::unique_ptr<screen::Delivery>     m_delivery = std::make_unique<screen::Delivery>();
+    bool             visible = true;
+
+    #include "presenter_handoff.inc"
+
+    void attachLayerResidency() { }
+    void applyProps(const char*, bool) {
+      std::lock_guard<std::mutex> lock(layer::mutex);
+      layer::width = m_desc.imageExtent.width;
+    }
+    void resize(uint32_t width) {
+      MtlPresenterDesc desc;
+      desc.imageExtent = { width, 100u };
+      recreate(desc);
+    }
+
+    screen::PresentTrace* trace() { return m_trace.get(); }
+    screen::Delivery* delivery() { return m_delivery.get(); }
+    bool isVisible() { return visible; }
+    void markScreenBreak() { m_screenBreak = true; }
+    void present(const MtlAcquiredDrawable&) { }
+
+    explicit Presenter(int64_t timeoutUs) { m_acquireTimeoutUs = timeoutUs; }
+    ~Presenter() { stopAcquirer(); }
+
+    bool parked() { std::lock_guard<dxvk::mutex> lock(m_acqMutex); return m_acqReady; }
+    // The answer to an outstanding request has been handed over (false: none came).
+    bool waitParked() {
+      for (int i = 0; i < 2000 && !parked(); i++)
+        std::this_thread::sleep_for(1ms);
+      return parked();
+    }
+  };
+
+  // ---- the command context and the presented-time stream ----
+
+  struct Record { uint64_t seq; double submitS, presentedS; };
+
+  struct Context {
+    uint64_t serial = 100u, seq = 0u;
+    std::vector<uint64_t> frames, drawables;
+    std::vector<uint32_t> widths;
+    std::vector<Record> records;       // of presents the stream hasn't handed out yet
+    uint32_t skipFlushes = 0u;
+
+    void flushCommandList(const char*, std::nullptr_t) { skipFlushes++; }
+
+    uint64_t synchronizeWsi(MtlPresenterSync sync) {
+      serial++;
+      if (sync.screenBreak)
+        records.push_back({ ++seq, -1.0, -1.0 });
+      sync.delivery->presented(sync.screenBreak, sync.frameId, serial);
+      records.push_back({ ++seq, double(seq), double(seq) + 0.5 });
+      frames.push_back(sync.frameId);
+      drawables.push_back(sync.drawable);
+      widths.push_back(uint32_t(MTLTexture_width(sync.drawable)));
+      NSObject_release(sync.drawable);
+      return serial;
+    }
+
+    template<typename... Args> void copyTexture(Args&&...) { }
+    template<typename... Args> bool blitTextureView(Args&&...) { return true; }
+    template<typename... Args> WMTFXStatus presentUpscale(Args&&...) { return WMTFXInvalid; }
+    template<typename... Args> void drawOverlay(Args&&...) { }
+  };
+
+  struct Overlay { void reset() { } };
+  struct Signal { uint64_t value = 0u; void signal(uint64_t v) { CHECK(v == value + 1u); value = v; } };
+
+  namespace present { template<typename... Args> void resolveAfterFlush(Args&&...) { } }
+  template<typename... Args> static void DumpBackbufferIfRequested(Args&&...) { }
+  template<typename... Args> static void traceFx(Args&&...) { }
+  static uint64_t clockNs() { return 0u; }
+
+  struct Run {
+    Presenter presenter;
+    Context   context;
+    Signal    signal;
+    uint64_t  frameId = 0u;
+
+    explicit Run(int64_t timeoutUs) : presenter(timeoutUs) { }
+
+    // The driver's present task for the next frame; true if it presented.
+    bool frame() {
+      Presenter* const cPresenter = &presenter;
+      Signal* const cSignal = &signal;
+      const uint64_t cFrameId = ++frameId;
+      const std::shared_ptr<Overlay> cOverlay;
+      const std::shared_ptr<const MtlPresentTarget> cTarget;
+      const Rc<MtlTexture> cSrcImage, cResolveImage;
+      const Rc<MtlTextureView> cSrcView, cResolveView;
+      const int cFolded = 0, cDevice = 0;
+      const uint32_t cParamsW = 100u, cParamsH = 100u;
+      const bool cManaged = false, cFullFrame = true, cBreak = false, cScreenBreak = false;
+      const double cMinDuration = 0.0, cDeadlineS = 0.0;
+      const size_t before = context.frames.size();
+      auto task = [&] (Context* ctx) -> uint64_t {
+        #include "present_task.inc"
+      };
+      const bool presented = task(&context) != 0u;
+      CHECK(context.frames.size() == before + (presented ? 1u : 0u));
+      CHECK(!presented || context.frames.back() == cFrameId);
+      CHECK(signal.value == cFrameId && presenter.m_completedFrame == cFrameId);
+      return presented;
+    }
+
+    std::string line(double t, uint64_t completed = 0u) {
+      presenter.m_delivery->retire(context.records.data(), uint32_t(context.records.size()), 0u);
+      context.records.clear();
+      return presenter.m_delivery->take(t, completed);
+    }
+  };
+
+  static uint64_t total(const std::string& line, const char* key) {
+    const size_t at = line.find(std::string(" ") + key + "=");
+    CHECK(at != std::string::npos);
+    return std::strtoull(line.c_str() + line.find('/', at) + 1u, nullptr, 10);
+  }
+
+  static void checkSums(const std::string& l) {
+    CHECK(total(l, "frames") == total(l, "presented") + total(l, "skipped"));
+    CHECK(total(l, "skipped") == total(l, "late") + total(l, "empty") + total(l, "hidden") + total(l, "failed"));
+    CHECK(total(l, "acquired") == total(l, "presented") + total(l, "failed"));
+    CHECK(total(l, "requests") - total(l, "ready") - total(l, "none") <= 1u);
+    CHECK(total(l, "ready") - total(l, "acquired") - total(l, "discarded") <= 1u);
+  }
+
+  static bool has(const std::string& line, const char* part) {
+    if (line.find(part) != std::string::npos)
+      return true;
+    std::printf("no \"%s\" in %s\n", part, line.c_str());
+    return false;
+  }
+
+}
+
+using namespace dxvk;
+
+// A drawable that arrives after the frame gave up: later frames poll the same request, and the
+// first one after the arrival presents it, once.
+static void testStraddle() {
+  layer::reset();
+  Run run(2000000);
+  layer::answer(true);
+  CHECK(run.frame());
+  run.presenter.m_acquireTimeoutUs = 5000;
+  CHECK(!run.frame());                         // 2: waits, gives up
+  CHECK(run.presenter.isDrawableStalled());
+  CHECK(!run.frame() && !run.frame());         // 3, 4: poll
+  CHECK(layer::callCount() == 2u);             // all on frame 2's request
+  layer::answer(true);
+  CHECK(run.presenter.waitParked());
+  CHECK(run.frame());                          // 5
+  CHECK(!run.presenter.isDrawableStalled());
+  run.presenter.m_acquireTimeoutUs = 2000000;
+  layer::answer(true, 2u);
+  CHECK(run.frame() && run.frame());
+  CHECK((run.context.frames == std::vector<uint64_t>{ 1, 5, 6, 7 }));
+  CHECK((run.context.drawables.size() == 4u && run.context.skipFlushes == 3u));
+  for (size_t i = 1u; i < run.context.drawables.size(); i++)
+    CHECK(run.context.drawables[i] > run.context.drawables[i - 1u]);
+
+  std::string l = run.line(1.0, 103u);
+  std::printf("%s\n", l.c_str());
+  CHECK(has(l, "DELIVERY t=1 frames=7/7 requests=4/4 ready=4/4 none=0/0 discarded=0/0 acquired=4/4"
+               " skipped=3/3 late=3/3 empty=0/0 hidden=0/0 failed=0/0 presented=4/4 shown=4/4"));
+  CHECK(has(l, " last=7@104 lastShown=7@104 presentedTime=5.5000"));
+  checkSums(l);
+  l = run.line(2.0);
+  CHECK(has(l, "frames=0/7") && has(l, "skipped=0/3") && has(l, "shown=0/4"));
+}
+
+// nextDrawable gave up and returned nothing. The frame that sees that is skipped; the next one
+// presents if the layer has a drawable by then.
+static void testEmpty() {
+  layer::reset();
+  Run run(2000000);
+  layer::answer(false);
+  CHECK(!run.frame());
+  CHECK(run.presenter.isDrawableStalled());
+  layer::answer(true);
+  CHECK(run.presenter.waitParked());
+  CHECK(run.frame());
+  CHECK(!run.presenter.isDrawableStalled());
+  const std::string l = run.line(1.0);
+  CHECK(has(l, "frames=2/2 requests=2/2 ready=1/1 none=1/1 ") && has(l, "skipped=1/1 late=0/0 empty=1/1"));
+  checkSums(l);
+}
+
+// The app thread recreates the layer between the acquirer's handover and the waiting CS thread's
+// wakeup: the old drawable is thrown away, and the frame gets its replacement instead of waiting
+// out the timeout with no request outstanding.
+static void testRecreateWhileWaiting() {
+  layer::reset();
+  Run run(2000000);
+  run.presenter.m_acqDoneCond.beforeRelock = [&] {
+    run.presenter.resize(200u);
+    layer::answer(true);
+  };
+  layer::answer(true);                         // handed over once the CS thread waits: it holds the mutex until then
+  CHECK(run.frame());
+  CHECK(!run.presenter.m_acqDoneCond.beforeRelock);
+  CHECK((run.context.widths == std::vector<uint32_t>{ 200u }));
+  CHECK(!run.presenter.isDrawableStalled());
+  const std::string l = run.line(1.0);
+  CHECK(has(l, "requests=2/2 ready=2/2 none=0/0 discarded=1/1 acquired=1/1 skipped=0/0"));
+  checkSums(l);
+}
+
+// The same with the old drawable parked during a stall: it is never presented, and its
+// replacement is there for the next frame, which doesn't wait.
+static void testRecreateParked() {
+  layer::reset();
+  Run run(2000);
+  CHECK(!run.frame());
+  layer::answer(true);
+  CHECK(run.presenter.waitParked());
+  run.presenter.resize(300u);
+  CHECK(layer::liveCount() == 0u);
+  layer::answer(true);
+  CHECK(run.presenter.waitParked());
+  CHECK(run.frame());
+  CHECK((run.context.widths == std::vector<uint32_t>{ 300u }));
+  run.presenter.resize(400u);                  // nothing parked: no request without a frame
+  std::this_thread::sleep_for(5ms);
+  CHECK(layer::callCount() == 2u);
+  const std::string l = run.line(1.0);
+  CHECK(has(l, "discarded=1/1 acquired=1/1 skipped=1/1 late=1/1"));
+  checkSums(l);
+}
+
+static void testHiddenAndFailed() {
+  layer::reset();
+  Run run(2000000);
+  run.presenter.visible = false;
+  CHECK(!run.frame() && !run.frame());
+  CHECK(layer::callCount() == 0u);
+  run.presenter.visible = true;
+  layer::noTexture = true;
+  layer::answer(true);
+  CHECK(!run.frame());
+  CHECK(layer::liveCount() == 0u);
+  layer::noTexture = false;
+  layer::answer(true);
+  CHECK(run.frame());
+  const std::string l = run.line(1.0);
+  CHECK(has(l, "acquired=2/2 skipped=3/3 late=0/0 empty=0/0 hidden=2/2 failed=1/1 presented=1/1 shown=1/1"));
+  checkSums(l);
+}
+
+// Far more stalls than the log limiter lets through: the lines stop, the counts don't.
+static void testSuppressedLogs() {
+  layer::reset();
+  Run run(1000);
+  const uint32_t before = g_warnings;
+  for (uint32_t i = 0u; i < 50u; i++) {
+    CHECK(!run.frame());
+    layer::answer(true);
+    CHECK(run.presenter.waitParked());
+    CHECK(run.frame());
+  }
+  CHECK(g_warnings - before < 100u);           // of 100 stall lines
+  const std::string l = run.line(1.0);
+  CHECK(has(l, "frames=100/100 requests=50/50 ready=50/50 none=0/0 discarded=0/0 acquired=50/50"
+               " skipped=50/50 late=50/50 empty=0/0 hidden=0/0 failed=0/0 presented=50/50 shown=50/50"));
+  checkSums(l);
+}
+
+// Arrivals on both sides of the timeout, empty answers, and resizes from the app thread, all at
+// once: no drawable is presented twice, released twice or lost.
+static void testRaces() {
+  layer::reset();
+  std::string l;
+  uint64_t presented = 0u;
+  {
+    Run run(300);
+    std::atomic<bool> stop = { false };
+    std::thread display([&] {
+      for (uint32_t i = 0u; !stop; i++) {
+        std::this_thread::sleep_for(std::chrono::microseconds(100u + 37u * (i % 13u)));
+        layer::answer(i % 11u != 0u);
+      }
+    });
+    std::thread app([&] {
+      for (uint32_t i = 0u; !stop; i++) {
+        std::this_thread::sleep_for(std::chrono::microseconds(150u + 53u * (i % 7u)));
+        run.presenter.resize(100u + i % 50u);
+      }
+    });
+    for (uint32_t i = 0u; i < 2000u; i++) {
+      presented += run.frame() ? 1u : 0u;
+      std::this_thread::sleep_for(100us);
+    }
+    stop = true;
+    display.join();
+    app.join();
+    l = run.line(1.0);
+    std::printf("%s\n", l.c_str());
+    checkSums(l);
+    CHECK(total(l, "frames") == 2000u && total(l, "presented") == presented && total(l, "shown") == presented);
+    for (size_t i = 1u; i < run.context.drawables.size(); i++)
+      CHECK(run.context.drawables[i] > run.context.drawables[i - 1u]);
+    layer::answer(true);                       // for a request the destructor waits out
+  }
+  CHECK(layer::liveCount() == 0u);
+}
+
+int main() {
+  testStraddle();
+  testEmpty();
+  testRecreateWhileWaiting();
+  testRecreateParked();
+  testHiddenAndFailed();
+  testSuppressedLogs();
+  testRaces();
+  std::printf("%s (%d failures)\n", g_fail ? "FAILED" : "ok", g_fail);
+  return g_fail ? 1 : 0;
+}

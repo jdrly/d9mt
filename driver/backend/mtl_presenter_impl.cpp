@@ -71,6 +71,8 @@ namespace dxvk::backend {
         static std::atomic<uint64_t> s_nextStreamId = { 0u };
         m_screenStream   = MetalPresentStream_create();
         m_screenStreamId = m_screenStream ? ++s_nextStreamId : 0u;
+        if (m_screenStream)
+          m_delivery = std::make_unique<screen::Delivery>();
         if (desc.presentTrace && m_screenStream)
           m_trace = std::make_unique<screen::PresentTrace>();
       }
@@ -102,8 +104,14 @@ namespace dxvk::backend {
         m_desc = desc;
       }
       // A parked drawable has the old size/format.
-      dropParkedDrawable();
+      const bool dropped = dropParkedDrawable();
       applyProps("recreate", m_managedHost);
+      // The CS thread may be waiting for the result dropped here, or, while stalled, only
+      // polls for it: without a new request nothing would ever answer it.
+      if (dropped) {
+        std::lock_guard<dxvk::mutex> lock(m_acqMutex);
+        requestDrawable(Clock::now());
+      }
     }
 
     void setSyncInterval(uint32_t syncInterval) override {
@@ -212,8 +220,11 @@ namespace dxvk::backend {
       image.sync.frameId = frameId;
       image.imageIndex   = uint32_t(frameId % (desc.imageCount ? desc.imageCount : 1u));
 
-      if (!m_layer)
+      if (!m_layer) {
+        if (unlikely(m_delivery != nullptr))
+          m_delivery->skipped(screen::Skip::Failed);
         return image;
+      }
 
       attachLayerResidency();
 
@@ -224,6 +235,7 @@ namespace dxvk::backend {
       image.drawable = drawable;
       image.sync.drawable = drawable;
       image.sync.screenStream = m_screenStream;
+      image.sync.delivery     = m_delivery.get();
       image.sync.screenBreak  = m_screenStream && m_screenBreak.exchange(false);
 
       Rc<MtlTextureImpl> tex = new MtlTextureImpl();
@@ -232,6 +244,8 @@ namespace dxvk::backend {
       obj_handle_t drawableTex = MetalDrawable_textureInfo(drawable, &image.framebufferOnly, &format);
       if (!drawableTex || !format) {
         NSObject_release(drawable);
+        if (unlikely(m_delivery != nullptr))
+          m_delivery->skipped(screen::Skip::Failed);
         return {};
       }
       lifetime::markDrawable(drawableTex);
@@ -329,6 +343,10 @@ namespace dxvk::backend {
     }
 
     uint64_t screenStreamId() const override { return m_screenStreamId; }
+
+    uint64_t completedSerial() override {
+      return m_backend ? m_backend->submissions().completedSerial() : 0u;
+    }
 
     uint64_t lastVisibility() const override { return m_lastVis.load(); }
 
@@ -467,20 +485,37 @@ namespace dxvk::backend {
       dropParkedDrawable();
     }
 
-    void dropParkedDrawable() {
+    // m_acqMutex held. Posts a request unless one is outstanding or answered already.
+    void requestDrawable(Clock::time_point now) {
+      if (m_acqReady || m_acqPending)
+        return;
+      m_acqPending     = true;
+      m_acqRequestedAt = now;
+      m_acqCond.notify_one();
+      if (unlikely(m_delivery != nullptr))
+        m_delivery->requested();
+    }
+
+    // True if a result (a drawable, or none) was parked.
+    bool dropParkedDrawable() {
       obj_handle_t drawable = 0u;
+      bool parked = false;
 
       { std::lock_guard<dxvk::mutex> lock(m_acqMutex);
         if (m_acqReady) {
+          parked      = true;
           drawable    = m_acqDrawable;
           m_acqDrawable = 0u;
           m_acqReady  = false;
+          if (unlikely(m_delivery != nullptr && drawable))
+            m_delivery->discarded();
         }
       }
 
       // Releasing an unpresented drawable returns it to the layer's pool.
       if (drawable)
         NSObject_release(drawable);
+      return parked;
     }
 
     void acquirerLoop() {
@@ -517,6 +552,8 @@ namespace dxvk::backend {
         m_acqDrawable = drawable;
         m_acqReady    = true;
         m_acqPending  = false;
+        if (unlikely(m_delivery != nullptr))
+          m_delivery->answered(drawable != 0u);
         m_acqDoneCond.notify_all();
       }
     }
@@ -532,11 +569,7 @@ namespace dxvk::backend {
 
       { std::unique_lock<dxvk::mutex> lock(m_acqMutex);
 
-        if (!m_acqReady && !m_acqPending) {
-          m_acqPending     = true;
-          m_acqRequestedAt = t0;
-          m_acqCond.notify_one();
-        }
+        requestDrawable(t0);
 
         // While stalled, don't wait at all: the app thread paces Present to
         // the display rate, and the drawable is used once it arrives.
@@ -558,6 +591,11 @@ namespace dxvk::backend {
           drawable      = m_acqDrawable;
           m_acqDrawable = 0u;
           m_acqReady    = false;
+          // nextDrawable gave up without one: ask again now. A request posted by the next
+          // frame could not be answered before that frame, which doesn't wait while stalled,
+          // looks at it, so it would always be skipped too.
+          if (!drawable)
+            requestDrawable(Clock::now());
         } else {
           pendingMs = msSince(m_acqRequestedAt, Clock::now());
         }
@@ -566,6 +604,13 @@ namespace dxvk::backend {
       auto t1 = Clock::now();
       if (unlikely(m_trace != nullptr))
         m_trace->acquired(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+
+      if (unlikely(m_delivery != nullptr)) {
+        if (drawable)
+          m_delivery->acquired();
+        else
+          m_delivery->skipped(gotResult ? screen::Skip::Empty : screen::Skip::Late);
+      }
 
       if (drawable) {
         if (unlikely(m_stalled)) {

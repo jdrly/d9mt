@@ -470,7 +470,7 @@ namespace dxvk {
   constexpr MtlTextureUsage MtlTextureUsageRenderTarget = 1u << 2;
   constexpr MtlTextureUsage MtlTextureUsagePixelView    = 1u << 3;
 
-  namespace screen { class PresentTrace; }
+  namespace screen { class Delivery; class PresentTrace; }
 
   enum class FrameWait { Complete, Pending, Cancelled };
 
@@ -487,6 +487,7 @@ namespace dxvk {
     // after a window switch or after skipped presents: no on-screen interval across the gap)
     bool            screenBreak  = false;
     screen::PresentTrace* trace = nullptr;
+    screen::Delivery* delivery = nullptr; // with screenStream (DELIVERY line)
   };
 
   struct MtlSubmitStatus {

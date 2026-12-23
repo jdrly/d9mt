@@ -240,6 +240,8 @@ python3 -I test/native/commit_guard_extract.py driver/backend/mtl_context_record
 host commit_guard_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/commit_guard_test.src" test/native/commit_guard_test.cpp
 python3 -I test/native/inpass_clear_extract.py driver/backend/mtl_context_record.cpp "$OUT/inpass_clear_test.src" || exit 1
 host inpass_clear_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/inpass_clear_test.src" test/native/inpass_clear_test.cpp
+python3 -I test/native/presenter_handoff_extract.py driver/backend/mtl_presenter_impl.cpp driver/d3d9/d3d9_swapchain.cpp "$OUT/presenter_handoff_test.src" || exit 1
+host presenter_handoff_test -g -O1 -fsanitize=thread -I "$OUT/presenter_handoff_test.src" test/native/presenter_handoff_test.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp
 host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp
 host block_fill_test -I driver test/native/block_fill_test.cpp

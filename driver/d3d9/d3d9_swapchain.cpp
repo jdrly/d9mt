@@ -1021,6 +1021,8 @@ namespace dxvk {
       const uint32_t n = presenter->drainPresented(recs, 256u, &pending, &lostNew);
       if (auto* trace = presenter->trace())
         m_screenWindow.traceBatch(*trace, recs, n, lostNew);
+      if (auto* delivery = presenter->delivery())
+        delivery->retire(recs, n, lostNew);
       m_screenWindow.addLost(lostNew);
       for (uint32_t i = 0u; i < n; i++)
         m_screenWindow.add({ recs[i].seq, recs[i].submitS, recs[i].presentedS });
@@ -1035,6 +1037,8 @@ namespace dxvk {
       Logger::warn(m_screenWindow.takeTrace(t, pending, trace->takeOverflow()));
     Logger::warn(m_screenWindow.take(t, m_displayRefreshRate,
       screen::requestedMs(m_screenInterval, m_screenCapMs, 1e3 / hz), pending));
+    if (auto* delivery = presenter->delivery())
+      Logger::warn(delivery->take(t, presenter->completedSerial()));
   }
 
 
@@ -1138,6 +1142,8 @@ namespace dxvk {
       if (!cPresenter->isVisible()) {
         if (unlikely(trace != nullptr))
           trace->skipped(true);
+        if (auto* delivery = cPresenter->delivery(); unlikely(delivery != nullptr))
+          delivery->skipped(screen::Skip::Hidden);
         if (unlikely(hitch::g_enabled || trace))
           cPresenter->markScreenBreak();
         if (unlikely(cOverlay != nullptr))
