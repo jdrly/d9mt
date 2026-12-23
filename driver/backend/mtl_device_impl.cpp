@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
+#include "mtl_cache_path.h"
 #include "mtl_context_impl.h"
 #include "mtl_sampler_bias.h"
 #include "mtl_texture_kind.h"
@@ -159,6 +161,18 @@ namespace dxvk::backend {
     return n;
   }
 
+  static void setMetalShaderCache() {
+    if (env::getEnvVar("D9MT_USE_DEFAULT_METAL_CACHE") == "1") {
+      Logger::info("D9MT: Metal shader cache: the system default (D9MT_USE_DEFAULT_METAL_CACHE=1)");
+      return;
+    }
+    const std::string path = metalShaderCachePath(env::getExeName());
+    if (WMTSetMetalShaderCachePath(path.c_str()))
+      Logger::info(str::format("D9MT: Metal shader cache: ", path));
+    else
+      Logger::info("D9MT: Metal shader cache: unchanged (another driver set one, or Metal kept the system default)");
+  }
+
   MtlDeviceImpl::MtlDeviceImpl(const MtlMemoryProfile& profile, const AppProfile& app)
   : m_compileWorkers(std::make_unique<MtlCompileWorkers>(compileThreadCount())) {
     m_memProfile = profile;
@@ -172,6 +186,9 @@ namespace dxvk::backend {
       }();
       (void) logged;
     }
+
+    static std::once_flag metalCacheOnce;
+    std::call_once(metalCacheOnce, setMetalShaderCache);
 
     obj_handle_t devices = WMTCopyAllDevices();
     // objectAtIndex: is +0 and the array holds the device: retain it before the array goes
