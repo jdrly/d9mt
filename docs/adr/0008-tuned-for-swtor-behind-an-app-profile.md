@@ -4,7 +4,7 @@ date: 2026-11-26
 deciders: Jan Drlý
 ---
 
-# d9mt is tuned for SWTOR behind an app profile, and every other game keeps the generic path
+# Game-specific tuning goes behind an app profile, and every other game keeps the generic path
 
 ## Context
 
@@ -27,31 +27,35 @@ target other GPUs and other games than SWTOR on Apple's GPUs.
 - **I tune d9mt for SWTOR.** A change meant for SWTOR alone goes behind the `swtor` app profile.
   d9mt selects it when the game's exe is named `swtor.exe`, in any case and in any folder whose
   path Windows' `MAX_PATH` holds;
-  `D9MT_APP_PROFILE=generic|swtor` overrides that for tests and A/Bs
+  `D9MT_APP_PROFILE=generic|swtor|swg` overrides that for tests and A/Bs
   ([configuration](../configuration.md#environment-variables)). The app profile is a struct the
   code reads (`driver/mtl/mtl_app_profile.h`). A SWTOR-only change adds its field there, with the
   generic value as the default.
-- **Every other game runs the `generic` app profile**, SWGL included. That is the path d9mt has
-  today, and it changes only under the existing rules. The hash suite guards it: its programs
-  aren't `swtor.exe`, so they run generic, and a SWTOR-only change leaves them frame-equal to
-  base. The suite's `appswtor` variant runs the same programs under the `swtor` app profile.
+- **SWGL has an app profile of its own, `swg`**, since
+  [ADR-0010](0010-swg-app-profile.md) (2026-12-23). Until then it ran `generic`.
+- **Every other game runs the `generic` app profile.** It changes only under the existing rules.
+  The hash suite guards it: its programs are neither `swtor.exe` nor `swgclient_r.exe`, so they run
+  generic, and a change for one game leaves them frame-equal to base. The suite's `appswtor` and
+  `appswg` variants run the same programs under the `swtor` and `swg` app profiles.
 - **I judge a SWTOR-only change on SWTOR captures under ADR-0007**: its correctness evidence, the
   representative guard on SWTOR workloads, and a UAT in SWTOR. A synthetic program alone doesn't
   show what such a change does.
-- **A fix that every game needs goes on the generic path**, not behind the app profile. The
-  `swtor` app profile holds choices that are right for SWTOR and unproven or wrong elsewhere.
+- **A fix that every game needs goes on the generic path**, not behind an app profile. The
+  `swtor` app profile holds choices that are right for SWTOR and unproven or wrong elsewhere, so
+  none of them is a default for `swg` without evidence of its own.
 - **I read upstream and don't follow it.** I read DXVK, DXMT and dxbc-spirv and port what helps
   SWTOR or every game (`port/` branches, CONTRIBUTING). d9mt doesn't track their releases, and an
   upstream default isn't a reason to change d9mt's without d9mt's own evidence.
 
 ## Consequences
 
-- Two paths to keep correct. Every field of the app profile is a branch that only SWTOR takes in
-  practice, and the hash suite's programs don't draw what SWTOR draws. The `appswtor` variant
-  shows that the override reached d9mt (the runner requires its log line) and compares the
-  programs' frames with base; it can't show what a change does in SWTOR. A SWTOR session can.
-- A SWTOR-only change that would also help SWGL doesn't reach SWGL players until someone moves it
-  to the generic path, with the evidence that needs.
+- A path per app profile to keep correct: `generic`, `swtor` and, since ADR-0010, `swg`. A field
+  turned on for one game is a branch that only that game takes in practice, and the hash suite's
+  programs don't draw what the games draw. The `appswtor` and `appswg` variants show that the
+  override reached d9mt (the runner requires its log line) and compare the programs' frames with
+  base; they can't show what a change does in the game. A session of that game can.
+- A SWTOR-only change that would also help SWGL doesn't reach SWGL players until it is proven on
+  SWGL and turned on in `swg`, or moved to the generic path, with the evidence that needs.
 - The captures that judge SWTOR-only changes contain game data and stay private (ADR-0007).
   Outside contributors can't run that check. I run it.
 - The match is on the file name only. A renamed `swtor.exe` runs generic, and any program named
@@ -75,7 +79,8 @@ target other GPUs and other games than SWTOR on Apple's GPUs.
 
 - Which tuning goes behind the `swtor` app profile first. This record adds none: today both app
   profiles hold the same values, so no game behaves differently.
-- Whether SWGL gets an app profile of its own once something is tuned for it.
+- Whether SWGL gets an app profile of its own: answered by [ADR-0010](0010-swg-app-profile.md),
+  it does.
 
 ## Implementation status as of 2026-12-03
 
@@ -112,3 +117,10 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   off pending Apple9/Apple10 hardware evidence): drawing shadow visits are reordered ahead of the
   open scene pass with lazy shadow-map backing renaming at first draw; its override
   `D9MT_REORDER_SHADOW_VISITS` (backing pool cap `D9MT_SHADOW_POOL_SIZE`).
+
+### Update as of 2026-12-23
+
+[ADR-0010](0010-swg-app-profile.md) (`accepted`) adds the `swg` app profile (`AppProfileId::Swg`,
+matched by `swgclient_r.exe` or `D9MT_APP_PROFILE=swg`, hash suite variant `appswg`). Every field
+starts at its `generic` default, so SWGL behaves as before until a fix proven on SWGL turns one on.
+Every other game stays on `generic`.

@@ -308,21 +308,21 @@ The [performance overlay](docs/configuration.md#performance-overlay) is off by d
 
 The experimental `D9MT_LIMIT_FRAME_LEAD` setting caps submitted frames awaiting GPU
 completion per swapchain. Try `1`, `2` or `3` to trade CPU/GPU overlap for potentially
-lower input latency. Both app profiles default to `0` (off).
+lower input latency. All app profiles default to `0` (off).
 
 [`D9MT_PRESENT_DEADLINE=1`](docs/configuration.md#present-deadline) requests presentation
 one refresh ahead for visible foreground windows at vsync interval 1. This can add
-latency. Both profiles default to `0` (off). ProMotion pacing takes precedence.
+latency. All app profiles default to `0` (off). ProMotion pacing takes precedence.
 
 On a variable-refresh display, try [`D9MT_PROMOTION=1`](docs/configuration.md#promotion)
 with vsync at interval 1. This experiment uses the panel's shortest refresh interval
-to pace presentation. Both app profiles default to `0` (off). Watch for tearing.
+to pace presentation. All app profiles default to `0` (off). Watch for tearing.
 
 The experimental `D9MT_DRAW_VB_RANGE=1` combines a stream 0 vertex buffer offset
 change with the next draw in one command when no other command intervenes.
-Both app profiles default to `0` (off).
+All app profiles default to `0` (off).
 
-Three independent command stream experiments default to `0` on both app profiles.
+Three independent command stream experiments default to `0` on all app profiles.
 [`D9MT_CS_CONSTANTS=1`](docs/configuration.md) moves packing of static float-only
 programmable vertex shader constants to the CS thread for hardware A/B testing.
 `D9MT_CS_RETRY_APPEND=1` lets the next compatible draw join a draw retried in a
@@ -331,14 +331,14 @@ queues were empty. Set any switch to `0` to disable it.
 
 The experimental [`D9MT_AB_USED_MASK=1`](docs/configuration.md) skips an argument
 buffer upload when only constant buffer slots unused by the current shader changed.
-Both app profiles default to `0` (off).
+All app profiles default to `0` (off).
 
 The experimental [`D9MT_AB_SKIP_EQUAL=1`](docs/configuration.md) skips a second
 upload when the resolved argument buffer words match the current slice in the
 same command buffer. It works with or without `D9MT_AB_USED_MASK` and defaults
-to `0` (off) on both app profiles.
+to `0` (off) on all app profiles.
 
-Two independent bridge experiments default to `0` on both app profiles.
+Two independent bridge experiments default to `0` on all app profiles.
 [`D9MT_BULK_NULL_TABLE=1`](docs/configuration.md) initializes each new argument
 table’s null bindings in one Wine call. [`D9MT_RELEASE_ARRAY=1`](docs/configuration.md)
 releases a retired batch’s Metal objects in order, in groups of up to 4096 per call.
