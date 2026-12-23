@@ -13,7 +13,7 @@ SWTOR-specific tuning stays behind `swtor` while every other D3D9 game keeps `ge
 open whether [SWGL on Mac](https://github.com/jdrly/swgl-on-mac) (`SwgClient_r.exe`) gets an app
 profile of its own.
 
-SWGL is one of the two games I ship d9mt for. It is a 32-bit game with its own workload, and what I
+SWGL is one of the two games I ship d9mt for. It has its own workload, and what I
 measured on SWTOR doesn't show what limits SWGL. Without a profile of its own, a change for SWGL
 alone has nowhere to go: `generic` would carry it to every other game, and `swtor` holds choices
 that are specific to SWTOR.
