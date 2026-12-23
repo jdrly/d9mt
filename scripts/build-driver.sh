@@ -14,6 +14,19 @@
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
+usage() {
+  cat <<'USAGE'
+usage: [ARCH=x86|x64] scripts/build-driver.sh
+  ARCH=x86  32-bit d3d9.dll in build/driver (default)
+  ARCH=x64  64-bit d3d9.dll in build/driver-x64
+The script takes no arguments; docs/building.md lists the other variables.
+USAGE
+}
+case "${1-}" in
+  -h|--help) usage; exit 0 ;;
+esac
+[ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1'" >&2; usage >&2; exit 64; }
+
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 DRV="$V2/driver"
 # ARCH=x64 -> 64-bit driver for 64-bit games; own build dir, x86_64 mingw.
@@ -21,11 +34,11 @@ ARCH="${ARCH:-x86}"
 # IMAGE_BASE: fixed, because ld's automatic base hashes the -o path, which would make the DLL
 # depend on where the checkout is. Picked from ld's auto-base range, clear of Wine's fixed bases
 # and of DXMT's and the bridge's DLLs (build-bridge.sh, build-d9mtair.sh).
-if [ "$ARCH" = x64 ]; then
-  BUILD="$V2/build/driver-x64"; MINGW_PREFIX=x86_64-w64-mingw32; IMAGE_BASE=0x3a0000000
-else
-  BUILD="$V2/build/driver"; MINGW_PREFIX=i686-w64-mingw32; IMAGE_BASE=0x61600000
-fi
+case "$ARCH" in
+  x64) BUILD="$V2/build/driver-x64"; MINGW_PREFIX=x86_64-w64-mingw32; IMAGE_BASE=0x3a0000000 ;;
+  x86) BUILD="$V2/build/driver"; MINGW_PREFIX=i686-w64-mingw32; IMAGE_BASE=0x61600000 ;;
+  *) echo "FATAL: ARCH must be x86 or x64, not '$ARCH'" >&2; usage >&2; exit 64 ;;
+esac
 # D9MT_JOBS: the most compiles running at once (both batch loops below); 1 compiles one TU at a
 # time, for a build that must stay within a memory budget.
 JOBS="${D9MT_JOBS:-12}"
@@ -545,6 +558,15 @@ if command -v "$MINGW_PREFIX-dlltool" >/dev/null && [ -f "$WMDEF" ]; then
   (cd "$BUILD" && "$MINGW_PREFIX-dlltool" --deterministic-libraries -d "${WMDEF##*/}" -l "${WMIMP##*/}" --dllname winemetal.dll) 2>/dev/null \
     && echo "  winemetal import lib: $WMIMP ($(wc -c < "$WMIMP") bytes, from ${WMDEF#$V2/})"
 fi
+# check_pe_arch <file> <x64|x86>: the file is a PE image whose COFF header names that machine.
+check_pe_arch() {
+  local want off got
+  case "$2" in x64) want=8664 ;; x86) want=014c ;; esac
+  off="$(od -An -tu4 -j60 -N4 "$1" | tr -d '[:space:]')"   # e_lfanew
+  got="$(od -An -tx2 -j"${off:-0}" -N6 "$1" | tr -d '[:space:]')"   # "PE\0\0", then Machine
+  [ "$got" = "45500000$want" ] \
+    || { echo "FATAL: $1 is not a PE image for $2 (signature and machine '$got', want '45500000$want')" >&2; return 1; }
+}
 LINK_LOG="$BUILD/d3d9-link.log"
 # Phase C-10: the link is now FATAL. The full CORE graph (device/swapchain/
 # interface/main + seam resolvers) links d3d9.dll with all 20 d3d9.def exports;
@@ -569,5 +591,6 @@ else
   echo "FATAL: d3d9.dll link failed" >&2
   exit 1
 fi
+check_pe_arch "$BUILD/d3d9.dll" "$ARCH" || exit 1
 
 echo "=== [driver] build OK ==="

@@ -9,6 +9,10 @@
 #   CX=<engine> BOTTLE=<name> bash scripts/build-d9mtair.sh --install
 #        # + install into a (dedicated) CrossOver engine copy and bottle
 set -euo pipefail
+case "$#:${1-}" in
+  0:|1:--install) ;;
+  *) echo "FATAL: unexpected arguments '$*' (build-d9mtair.sh takes only --install)" >&2; exit 64 ;;
+esac
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$V2/airlib"
 DX="$V2/third_party/dxbc-spirv"
