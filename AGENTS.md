@@ -3,10 +3,10 @@
 Work one prepared issue at a time, within its scope and acceptance criteria, and take the next
 one only after this one meets the Definition of Done in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-The documentation is the source of truth and should answer scope and design questions:
-[`CONTEXT.md`](CONTEXT.md), the decisions in [`docs/adr/index.md`](docs/adr/index.md), the
-[README](README.md) and the design documents in [`docs/`](docs/). Look the answer up there before
-asking or choosing an approach of your own. `docs/dev-notes/` is historical, not a specification.
+Scope and design are in [`CONTEXT.md`](CONTEXT.md), [`docs/adr/index.md`](docs/adr/index.md), the
+[README](README.md) and the design documents in [`docs/`](docs/); `docs/dev-notes/` is historical,
+not a specification. Accepted ADRs are binding; where the docs are silent, use your judgement
+and say in the pull request what you chose.
 
 - Correctness on every supported Mac comes first (ADR-0007). Follow
   [PERFORMANCE.md](PERFORMANCE.md) for evidence by change type and the explicit transition
