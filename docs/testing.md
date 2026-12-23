@@ -342,7 +342,7 @@ its own that a later push doesn't cancel. Its jobs:
   `scripts/build-driver.sh` for x64 and x86, and fails if a build changes a tracked file or keeps
   a metallib header that is older than its shader sources. Then it runs
   `scripts/run-native-tests.sh` and these scripts: `test-air-versions.sh`, `test-air-forms.sh`,
-  `test-air-invariance.sh`, `test-air-cache-lineage.sh`, `test-build-deps.sh` (without
+  `test-air-invariance.sh`, `test-air-cache-lineage.sh`, `test-build-args.sh`, `test-build-deps.sh` (without
   `BUILD=1`), `test-fetch-deps.sh`, `test-null-kind.sh`, `test-pass-barrier.sh`,
   `test-present-ring.sh`, `test-query-getdata.sh`, `test-pso-key-hash.sh`, `test-residency.sh`, `test-sampler-lod-bias.sh`, `test-state-cache.sh`,
   `test-upload-copy.sh`, `test-wait-resource.sh`, `test-perf-compare.py`, `test-cmp-hash-runs.py`, `test-bench-counters.py`

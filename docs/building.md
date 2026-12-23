@@ -19,6 +19,9 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
 
 - No DXVK or DXMT checkout and no Wine engine are needed to build;
   `driver/` and `bridge/` contain everything.
+- `ARCH=x86` (default) or `ARCH=x64` picks the driver `build-driver.sh` builds.
+  It exits 64 on any other value and on any argument, and fails if the linked
+  `d3d9.dll` isn't a PE image for that machine.
 - `build-driver.sh` regenerates `driver/d3d9/d3d9_ff_metallib.h` and
   `driver/backend/mtl_blit_metallib.h` when their sources (or the script)
   are newer and `xcrun metal`, `glslangValidator` and `spirv-cross` are

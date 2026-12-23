@@ -71,6 +71,7 @@ case "$name" in
   *-ar) : > "$2" ;;
   *-dlltool) : > "$out" ;;
   *-objdump) ;;
+  x86_64-*) printf 'MZ%58s\100\0\0\0PE\0\0\144\206' '' > "$out" ;;  # build-driver.sh reads d3d9.dll's PE machine
   *) if [ -n "$out" ]; then  # a linked program: when the build runs it, it records its argv
        printf '#!/bin/bash\necho "run ${0##*/} $*" >> "%s/seq"\n' "$REC" > "$out"; chmod +x "$out"
      fi ;;

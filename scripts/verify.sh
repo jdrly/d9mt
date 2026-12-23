@@ -315,6 +315,7 @@ with tempfile.TemporaryDirectory() as d:
 
   ensure_deps 0
   run_cmd "test-fetch-deps" bash "$V2/scripts/test-fetch-deps.sh"
+  run_cmd "test-build-args" bash "$V2/scripts/test-build-args.sh"
   run_cmd "test-build-deps" bash "$V2/scripts/test-build-deps.sh"
   run_cmd "test-build-jobs" bash "$V2/scripts/test-build-jobs.sh"
   run_cmd "test-perf-compare" python3 -I "$V2/scripts/test-perf-compare.py"

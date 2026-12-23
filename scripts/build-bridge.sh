@@ -10,6 +10,7 @@
 # Mirrors scripts/build-d9mtair.sh conventions; meson flags derived from
 # upstream bridge/meson.build + bridge/unix/meson.build.
 set -euo pipefail
+[ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1' (build-bridge.sh takes none)" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 # Oldest macOS the unix side runs on (README: Requirements). Without it clang targets the
 # SDK's version, and dyld refuses the library on older systems.

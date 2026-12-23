@@ -8,6 +8,7 @@
 #
 # Objects cached per-TU in build/air-compiler/obj-<arch>; stale check is mtime-based.
 set -euo pipefail
+[ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1' (build-air-compiler.sh takes none)" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 DX="$V2/third_party/dxbc-spirv"
 BUILD="$V2/build/air-compiler"
