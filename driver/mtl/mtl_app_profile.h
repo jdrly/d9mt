@@ -43,9 +43,9 @@ namespace dxvk {
     // D9MT_PS_PREFETCH.
     bool psPrefetch = true;
     // A pixel shader's Phase A (SM3 to IR) is queued when the shader is created. Off, and with
-    // psPrefetch off, it runs when a function of the shader is first asked for (C5). swtor/swg: on,
-    // as generic: off, a session's first draws of new pixel shaders wait for their Phase A
-    // (measured in C5's pull request). For A/Bs: D9MT_PS_IR_PREFETCH.
+    // psPrefetch off, it runs when a function of the shader is first asked for (C5), and a
+    // session's first draws of new pixel shaders wait for it (measured in C5's pull request).
+    // swtor/swg/generic: on. For A/Bs: D9MT_PS_IR_PREFETCH.
     bool psIrPrefetch = true;
     // The flush cap: heuristic flushes stop at strong hints, so weak ones (a full CS chunk,
     // SetDepthStencilSurface, a DONOTWAIT poll, ...) no longer submit a command buffer mid-frame
@@ -87,8 +87,8 @@ namespace dxvk {
     uint32_t limitFrameLead = 0;
   };
 
-  // The fields' values of an app profile. Swg currently keeps Generic's defaults until
-  // SWGL-specific optimizations are verified under ADR-0007 (ADR-0010).
+  // The fields' values of an app profile. Swg starts at Generic's defaults; a field changes there
+  // only with a fix proven on SWGL (ADR-0010).
   inline AppProfile appProfileFor(AppProfileId id) {
     const bool swtor = id == AppProfileId::Swtor;
     AppProfile p;

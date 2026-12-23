@@ -38,9 +38,9 @@ This table is the status source of truth. Update both it and the ADR's frontmatt
 | [0005](0005-correctness-first-speed-proven.md) | Correctness on every supported Mac comes first, and a speed-only change proves itself or waits behind a switch | `superseded by ADR-0007` |
 | [0006](0006-air-cache-keyed-on-codegen.md) | The AIR cache is keyed on the AIR codegen, not on `winemetal.so`, and keeps 0.1.5.1's metallibs | `accepted` |
 | [0007](0007-correctness-and-representative-performance.md) | Correctness fixes merge on correctness evidence with a representative performance guard | `accepted` |
-| [0008](0008-tuned-for-swtor-behind-an-app-profile.md) | d9mt is tuned for SWTOR behind an app profile, and every other game keeps the generic path | `accepted` |
+| [0008](0008-tuned-for-swtor-behind-an-app-profile.md) | Game-specific tuning goes behind an app profile, and every other game keeps the generic path | `accepted` |
 | [0009](0009-reorder-shadow-visits-with-lazy-renaming.md) | Reorder drawing shadow visits ahead of the open scene pass with lazy shadow-map renaming | `proposed` |
-| [0010](0010-swg-app-profile.md) | Add a dedicated `swg` app profile for `SwgClient_r.exe` | `proposed` |
+| [0010](0010-swg-app-profile.md) | SWGL gets its own `swg` app profile, and every tuning change targets a proven root cause | `accepted` |
 
 ## Candidates
 

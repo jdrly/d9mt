@@ -194,8 +194,9 @@ is never cleaned. `D9MT_USE_DEFAULT_METAL_CACHE=1` turns all of this off.
 
 Defaults per app profile (`driver/mtl/mtl_app_profile.h`,
 [ADR-0008](adr/0008-tuned-for-swtor-behind-an-app-profile.md),
-[ADR-0010](adr/0010-swg-app-profile.md)). Today `swg` matches `generic` on every field while SWGL
-measurements under [ADR-0007](adr/0007-correctness-and-representative-performance.md) are pending.
+[ADR-0010](adr/0010-swg-app-profile.md)). Today `swg` matches `generic` on every field; a
+field changes there only with a fix proven on SWGL under
+[ADR-0007](adr/0007-correctness-and-representative-performance.md).
 Every other experimental field defaults to `0` (`false`) on all profiles;
 `D9MT_PRESENT_FOLD_RESOLVE`, `D9MT_LOW_SPIN` and `D9MT_SCENE_SCALE` apply to `swtor` only.
 
