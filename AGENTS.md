@@ -12,9 +12,13 @@ and say in the pull request what you chose.
   [PERFORMANCE.md](PERFORMANCE.md) for evidence by change type and the explicit transition
   while representative calibration is pending. Timing claims name chip, OS and conditions;
   M5 routing checks do not validate M1-M4 hardware.
-- A change for SWTOR alone goes behind the `swtor` app profile (ADR-0008,
-  `driver/mtl/mtl_app_profile.h`); SWGL and every other game keep the generic path, which the hash
-  suite guards. A fix every game needs stays on the generic path.
+- SWTOR and SWGL each have their own app profile, `swtor` (ADR-0008) and `swg` (ADR-0010), in
+  `driver/mtl/mtl_app_profile.h`: a change for one of them alone goes behind its profile. Every
+  other game keeps `generic`, which the hash suite guards, and a fix every game needs stays there.
+- Root cause first, no knob tweaking (ADR-0010): every performance, thermal or rendering change
+  and every profile default targets a proven root cause in the workload or the driver, with a
+  surgical fix and measured evidence. Never flip switches on speculation or copy `swtor` defaults
+  onto `swg`.
 - Metal 4 doesn't retain resources: anything a command buffer uses lives until its serial retires
   (ADR-0001).
 - Don't touch the AIR codegen (`air/`, `airlib/`, dxbc-spirv, LLVM, `bridge/unix/air_cache.c`,

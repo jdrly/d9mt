@@ -377,8 +377,8 @@ buffers, and ~500 GetData S_FALSE polls (20 µs spin).
   strong hint or Present, as it does upstream on tilers. `code_g1_hang` (§5) guards the polls.
 
 ### Frame flush pacing
-- The app profile's `frameFlushPacing` (`swtor` on, `generic` off, no variable; `FlushPacer`,
-  `driver/d3d9/d3d9_flush_pacing.h`) also limits the strong hints. Between two Presents,
+- The app profile's `frameFlushPacing` (`swtor` on, `swg` and `generic` off, no variable;
+  `FlushPacer`, `driver/d3d9/d3d9_flush_pacing.h`) also limits the strong hints. Between two Presents,
   `EndScene` doesn't submit, since Present's flush follows it, and at most one
   `SetRenderTarget(0, …)` does. The counter resets where Present flushes, on the GDI path too.
 - Nothing is held before the first Present, after a `Reset`, or after a Present that returned

@@ -216,7 +216,7 @@ namespace dxvk {
     AppProfileOverride how = AppProfileOverride::Unset;
     m_appProfile = resolveAppProfile(exePath, profileEnv, how);
     if (how == AppProfileOverride::Unknown)
-      Logger::warn("d9mt: D9MT_APP_PROFILE names no app profile (generic or swtor), ignored");
+      Logger::warn("d9mt: D9MT_APP_PROFILE names no app profile (generic, swtor or swg), ignored");
     Logger::info(appProfileLogLine(m_appProfile, exePath, how));
     const AppProfileOverride staticHow = applyAppProfileSwitch(
       env::getEnvVar("D9MT_STATIC_BUFFERS_DIRECT"), m_appProfile.staticBuffersDirect);
