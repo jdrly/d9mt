@@ -116,9 +116,11 @@ passes have their own load/store rules).
 
 Metal keeps its own cache of compiled shaders per application. Under
 CrossOver that is one folder for every app, so d9mt gives each game its own,
-`<user cache dir>/d9mt/<exe>/com.apple.metal`, before it creates the first
-Metal device. Metal keeps the first path set or read in a process, so one that
-Mullion or DXMT set earlier stays.
+`<user cache dir>/d9mt/<exe>/com.apple.metal`, when `d3d9.dll` loads. Metal keeps
+the first path set or read in a process, and a launcher or game can reach Metal
+before it creates a device, so setting it later could leave the shared one. A path
+that Mullion or DXMT set earlier stays. The result is one
+`D9MT: Metal shader cache:` line in the log, written with the first device.
 The first start with a new path begins with an empty cache; d9mt's AIR cache,
 PSO archives and pipeline state cache don't move.
 
