@@ -301,7 +301,7 @@ int main() {
 
     // D9MT_PS_PREFETCH keeps its meaning from before the app profile: "0" is off, empty is
     // unset, and every other value is on, so a value the other overrides ignore (Unknown) is on
-    // here (Legacy) on both app profiles.
+    // here (Legacy) on every app profile.
     const bool defPs = appProfileFor(id).psPrefetch;
     struct { const char* v; bool want; AppProfileOverride how; } ps[] = {
       { "1", true, Used }, { "0", false, Used }, { "", defPs, Unset },
@@ -317,7 +317,7 @@ int main() {
     }
 
     // D9MT_FLUSH_CAP keeps its meaning from before the app profile too: "1" is on, empty is
-    // unset, and every other value is off (Legacy with other = false) on both app profiles.
+    // unset, and every other value is off (Legacy with other = false) on every app profile.
     const bool defCap = appProfileFor(id).flushCap;
     struct { const char* v; bool want; AppProfileOverride how; } fc[] = {
       { "1", true, Used }, { "0", false, Used }, { "", defCap, Unset },

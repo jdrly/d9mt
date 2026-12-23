@@ -49,10 +49,11 @@ target other GPUs and other games than SWTOR on Apple's GPUs.
 
 ## Consequences
 
-- Two paths to keep correct. Every field of the app profile is a branch that only SWTOR takes in
-  practice, and the hash suite's programs don't draw what SWTOR draws. The `appswtor` variant
-  shows that the override reached d9mt (the runner requires its log line) and compares the
-  programs' frames with base; it can't show what a change does in SWTOR. A SWTOR session can.
+- A path per app profile to keep correct: `generic`, `swtor` and, since ADR-0010, `swg`. A field
+  turned on for one game is a branch that only that game takes in practice, and the hash suite's
+  programs don't draw what the games draw. The `appswtor` and `appswg` variants show that the
+  override reached d9mt (the runner requires its log line) and compare the programs' frames with
+  base; they can't show what a change does in the game. A session of that game can.
 - A SWTOR-only change that would also help SWGL doesn't reach SWGL players until it is proven on
   SWGL and turned on in `swg`, or moved to the generic path, with the evidence that needs.
 - The captures that judge SWTOR-only changes contain game data and stay private (ADR-0007).
