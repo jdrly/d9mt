@@ -8,7 +8,8 @@ arm64 macOS (long is 64 bits), and a unix call passes a pointer to a struct as i
 the layout of every struct and union for each target; size, alignment and each field's offset, name
 and type must match. -x says how to read the headers; without it a .hh, .hpp or .hxx is C++ and any
 other header is C. CLANG names the compiler (default: clang). No target headers are needed,
-so a header that includes the C++ standard library can't be checked as C++.
+so a header that includes the C++ standard library can't be checked as C++. clang 18 crashes on the
+body of a class template, which fails the check; clang 23 doesn't.
 """
 import os
 import pathlib

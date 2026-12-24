@@ -33,14 +33,18 @@ CASES = [
     ('a record for one target', 1, 'struct s { int a; };\n#ifdef __APPLE__\nstruct t { int a; };\n#endif'),
     ('no records', 1, 'typedef int t;'),
 ]
+# clang 18, which CI has, crashes on the body of a class template, so these specialize one
+# instead. Its name holds the argument as written: __SIZE_TYPE__ is another type on Windows and macOS.
 CXX_CASES = [
     ('C++: a base class, a template and a namespace', 0,
-     '#include <stdint.h>\nnamespace n { struct b { uint32_t a; }; template<class T> struct v { T x; }; }\n'
+     '#include <stdint.h>\nnamespace n { struct b { uint32_t a; }; template<class T> struct v;\n'
+     'template<> struct v<uint64_t> { uint64_t x; }; }\n'
      'struct s : n::b { n::v<uint64_t> c; enum class e : uint8_t { x } d; };'),
     ('C++: a template of size_t', 0,
-     '#include <stddef.h>\ntemplate<class T> struct v { T x; }; struct s { v<size_t> a; };'),
+     'template<class T> struct v;\ntemplate<> struct v<__SIZE_TYPE__> { __SIZE_TYPE__ x; };\nstruct s { v<__SIZE_TYPE__> a; };'),
     ('C++: a long in a base class', 1, 'struct b { long a; }; struct s : b { int c; };'),
-    ('C++: a long in a template', 1, 'template<class T> struct v { T x; }; struct s { v<long> a; int b; };'),
+    ('C++: a long in a template', 1,
+     'template<class T> struct v;\ntemplate<> struct v<long> { long x; };\nstruct s { v<long> a; int b; };'),
 ]
 with tempfile.TemporaryDirectory() as tmp:
     for i, (name, want, text) in enumerate(CASES + CXX_CASES):
