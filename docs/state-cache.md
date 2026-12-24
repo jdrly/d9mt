@@ -331,6 +331,8 @@ Entry (fixed size, 384 bytes):
     A missing, unreadable or rejected seed adds nothing, and a damaged or cut
     one adds its good entries. Both log a warning, and the player's cache
     works as without a seed.
+  - If the player's file is from a newer d9mt, the seed isn't read: that
+    session leaves the file alone and has no cache of its own to add to.
   - Only entries the player's cache doesn't have are added, the seed's most
     recently used first, while there is room under `D9MT_STATE_CACHE_MAX`. An
     entry the player has keeps its counters.
@@ -481,22 +483,25 @@ index, ring; plain C++, unit-tested natively).
     (`MtlCompileWorkers::urgentQueued()`, a relaxed atomic).
   - Wait while the render thread is blocked on a compile
     (`compile_stats::RenderWaitScope`: two relaxed atomics, only when the
-    render thread actually waits), on Macs with up to 8 cores. With more,
-    the first half of the workers (at least one) keeps building and only the
-    others wait (`renderWaitWorkers`): one slow pipeline then doesn't stop
-    the background builds that spare the render thread its next waits. The
-    core count is the only criterion, so a fanless Mac with 10 cores is in
-    the second group. The effect on frame times isn't measured yet; §12's
-    numbers are from the full pause and the old wake rule (below).
-  - No grace period after a render wait. The design had a 50 ms grace period after
+    render thread actually waits). The design had a 50 ms grace period after
     each wait. Measured (§12), that starved the prewarm exactly when the
     draws caught up with it, while on-demand builds got no faster from it,
     so it was dropped.
   - At most one build in flight per prewarm thread.
-  - Default 2 threads. The first takes any ready entry, the others work while
-    at least 2 are ready. It used to take more than 32, so a game that creates
-    its shaders a few at a time kept one worker for most of its prewarm.
-    `D9MT_STATE_CACHE_THREADS` (0–4) overrides the count.
+  - Default 2 threads. The second only takes work while more than 32
+    entries are ready. `D9MT_STATE_CACHE_THREADS` (0–4) overrides the count.
+- **Eager prewarm** (`D9MT_STATE_CACHE_EAGER_PREWARM=1`, off by default): an
+  experiment for games that create their shaders a few at a time, which
+  rarely have 32 pipelines ready. It changes two of the rules above:
+  - every worker takes work while at least 2 entries are ready;
+  - while the render thread waits for a compile, Macs with more than 8 cores
+    keep the first half of the workers (at least one) building
+    (`renderWaitWorkers`). Up to 8 cores they all pause, and a queued urgent
+    compile pauses them all on any Mac.
+
+  It stays off until it is measured on M1 to M5, including fanless Macs: the
+  core count is its only criterion, and there are fanless Macs with 10
+  cores. §12's numbers are from the default rules.
 
 ### Render thread (`RenderPsoCache::get`)
 - Unchanged on every hit path (`m_last`, the PSO MRU in `resolvePso`,
@@ -611,6 +616,7 @@ index, ring; plain C++, unit-tested natively).
 - `D9MT_STATE_CACHE_MAX=<64..16384>`: the entry cap (default 1024).
 - `D9MT_STATE_CACHE_SEED=<unix or Windows path>`: a read-only seed file
   (§3). A relative path is ignored with a warning.
+- `D9MT_STATE_CACHE_EAGER_PREWARM=1`: the eager prewarm (§5).
 - A relative `D9MT_STATE_CACHE` (neither `/…` nor `X:\…` / `\\…`) is
   ignored with a warning, and the default location is used. Values of
   `_THREADS` and `_MAX` that aren't plain numbers leave the default.
@@ -638,7 +644,7 @@ STATECACHE use t=5s hits=399 late=0 misses=1 recorded=0 unrecorded=0 ringDrops=0
   `RenderPsoKey` layout or mapping changed; entries dropped).
 - The `seed` line comes only with `D9MT_STATE_CACHE_SEED`, as a warning when
   something is wrong. `status` is one of the above except `new`, or
-  `missing`, `unreadable`, `empty`. `present`: the player's cache has them
+  `missing`, `directory`, `unreadable`, `empty`. `present`: the player's cache has them
   already. `over`: past the cap, or twice in the seed. `skipped`: named in
   `<file>.seedskip`.
 - `prewarmable`: entries used within the last 32 sessions.
@@ -850,8 +856,9 @@ Other Metal layers:
     configured larger cap keeps them all;
   - the read-only seed: into an empty and an existing cache, against the cap,
     every kind of bad file, the crash-loop guard, and never a byte written to it;
-  - the prewarm workers: a small burst engages the second one, and what a
-    render wait and a queued urgent compile pause at 8 and at 10 cores;
+  - the prewarm workers, with the eager prewarm off and on: the burst that
+    engages the second one, and what a render wait and a queued urgent
+    compile pause at 8 and at 10 cores;
   - the location and limits from the environment: explicit dir or file,
     `=0`, an empty value, the cache dir next to the AIR cache, the
     `~/Library/Caches` fallback, neither (off), and the

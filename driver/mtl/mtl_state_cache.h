@@ -90,6 +90,7 @@ namespace dxvk {
     uint32_t    threads      = 2u; // prewarm threads; 0 = record and load only
     uint32_t    maxEntries   = statecache::DefaultMaxEntries;
     uint32_t    cpus         = 0u; // logical cores (statecache::renderWaitWorkers); 0 = unknown
+    bool        eagerPrewarm = false; // D9MT_STATE_CACHE_EAGER_PREWARM=1 (docs/state-cache.md §5)
     bool        noValidate   = false; // tests of the crash guard only (test builds: D9MT_STATE_CACHE_TEST_NO_VALIDATE=1)
   };
 
@@ -105,7 +106,7 @@ namespace dxvk {
    *  - one writer thread: load, record intake, merge and atomic writes
    *  - prewarm threads (lowest priority): function and PSO builds; they
    *    yield while urgent compiles are queued or the render thread waits
-   *    (on Macs with more than 8 cores, only part of them for the latter)
+   *    (with eagerPrewarm on more than 8 cores, only part of them for the latter)
    */
   class MtlStateCache : public RcObject {
 

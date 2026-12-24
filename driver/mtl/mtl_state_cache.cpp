@@ -736,6 +736,7 @@ namespace dxvk {
 #endif
 
     config.cpus = dxvk::thread::hardware_concurrency();
+    config.eagerPrewarm = getEnv("D9MT_STATE_CACHE_EAGER_PREWARM") == "1";
 
     const std::string seed = getEnv("D9MT_STATE_CACHE_SEED");
 
@@ -1284,7 +1285,7 @@ namespace dxvk {
     const uint32_t capped = m_db.applyCap(m_config.maxEntries);
     m_dirty |= capped != 0u;
 
-    if (!m_config.seedFile.empty())
+    if (!m_readOnly && !m_config.seedFile.empty())
       mergeSeed(suspects);
 
     m_entries.store(m_db.size());
@@ -1321,8 +1322,6 @@ namespace dxvk {
 
 
   void MtlStateCache::mergeSeed(const std::unordered_set<uint64_t>& suspects) {
-    // Writer thread, once, after the player's own entries and their cap. The seed is only ever
-    // read. Its checks are the main file's (parse, psoStateValid).
     const auto t0 = Clock::now();
     removeStaleTemps(seedSkipPath());
 
@@ -1341,9 +1340,7 @@ namespace dxvk {
     const size_t skipBefore = m_seedSkip.size();
 
     for (const Entry& e : entries) {
-      // The crash-loop guard covers the seed too, but the seed can't be rewritten without the
-      // entry, so it is remembered: one in flight when the last session ended, and all of them
-      // once the guard gave up on the file. A draw still records such a pipeline as usual.
+      // The crash-loop guard for a file that can't be rewritten without the entry.
       const uint64_t id = identityHash(e);
       if (m_fileDropped.load() || suspects.count(id))
         m_seedSkip.insert(id);
@@ -1367,9 +1364,9 @@ namespace dxvk {
     m_seeded.store(added);
     m_dirty |= added != 0u;
 
-    // over: past the cap, or twice in the seed.
     const char* status = read ? (data.empty() ? "empty" : statusName(r.status))
-      : (fileExists(m_config.seedFile) ? "unreadable" : "missing");
+      : dirExists(m_config.seedFile) ? "directory"
+      : fileExists(m_config.seedFile) ? "unreadable" : "missing";
     const std::string line = str::format("STATECACHE seed path=", m_config.seedDisplayPath,
       " status=", status, " entries=", entries.size(), " added=", added, " present=", present,
       " over=", usable - added, " skipped=", skipped, " invalid=", invalid,
@@ -1460,7 +1457,7 @@ namespace dxvk {
         m_dropped.insert(identityHash(e));
         m_dirty = true;
         m_lastChange = Clock::now();
-        // Only a seed entry has no use: the next load would take it from there again.
+        // sessionsUsed 0: from the seed, which would bring it back at the next load.
         if (!m_config.seedFile.empty() && !e.sessionsUsed)
           seedFailed |= m_seedSkip.insert(identityHash(e)).second;
       }
@@ -1646,6 +1643,9 @@ namespace dxvk {
 
 
   void MtlStateCache::prewarmMain(uint32_t index) {
+    const uint32_t minReady = !index ? 1u
+      : m_config.eagerPrewarm ? EagerExtraWorkerMinReady : ExtraWorkerMinReady;
+
     nameThread("d9mt-prewarm");
     m_slots[index].handle = openCurrentThread();
 
@@ -1654,9 +1654,8 @@ namespace dxvk {
       ShaderSlot vs, ps;
 
       { std::unique_lock lock(m_mutex);
-        m_prewarmCond.wait(lock, [this, index] {
-          return m_stop.load() || (m_indexBuilt
-            && m_index.readyCount() >= (index ? ExtraWorkerMinReady : 1u));
+        m_prewarmCond.wait(lock, [this, minReady] {
+          return m_stop.load() || (m_indexBuilt && m_index.readyCount() >= minReady);
         });
 
         if (m_stop.load())
@@ -1835,10 +1834,8 @@ namespace dxvk {
   bool MtlStateCache::yieldToRenderThread(uint32_t index) {
     uint64_t t0 = 0u;
 
-    // With cores to spare, the first workers build on while the render thread waits for one
-    // pipeline: the ones it needs next are in this queue too. An urgent compile no pool worker
-    // has taken yet pauses everyone regardless.
-    const bool duringWait = index < renderWaitWorkers(m_config.cpus, m_config.threads);
+    const bool duringWait = m_config.eagerPrewarm
+      && index < renderWaitWorkers(m_config.cpus, m_config.threads);
 
     while (!m_stop.load()) {
       // Only while an on-demand compile is pending. No grace period after

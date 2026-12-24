@@ -49,7 +49,11 @@ namespace dxvk {
     if (std::getenv("SCT_VERBOSE"))
       std::fprintf(stderr, "info: %s\n", m.c_str());
   }
-  void Logger::warn (const std::string& m) { std::fprintf(stderr, "warn: %s\n", m.c_str()); }
+  void Logger::warn (const std::string& m) {
+    if (captureInfo)
+      captureInfo(m);
+    std::fprintf(stderr, "warn: %s\n", m.c_str());
+  }
   void Logger::err  (const std::string& m) { std::fprintf(stderr, "err: %s\n",  m.c_str()); }
 }
 
@@ -1016,7 +1020,9 @@ static void testResolveConfig() {
     ~SavedEnv() { set ? setenv(name.c_str(), value.c_str(), 1) : unsetenv(name.c_str()); }
   };
   SavedEnv e1("D9MT_STATE_CACHE"), e2("TMPDIR"), e3("HOME"), e4("D9MT_STATE_CACHE_MAX"),
-           e5("D9MT_STATE_CACHE_THREADS"), e6("D9MT_STATE_CACHE_EXE"), e7("D9MT_STATE_CACHE_SEED");
+           e5("D9MT_STATE_CACHE_THREADS"), e6("D9MT_STATE_CACHE_EXE"), e7("D9MT_STATE_CACHE_SEED"),
+           e8("D9MT_STATE_CACHE_EAGER_PREWARM");
+  unsetenv("D9MT_STATE_CACHE_EAGER_PREWARM");
 
   const std::string root = tempDir();
   const std::string home = root + "/home", tmpT = root + "/var/folders/ab/cdef/T";
@@ -1104,6 +1110,14 @@ static void testResolveConfig() {
   setenv("D9MT_STATE_CACHE_SEED", "Z:\\seed.d9mtstate", 1);
   CHECK(resolve(c, reason) && c.seedFile == "Z:\\seed.d9mtstate");
   unsetenv("D9MT_STATE_CACHE_SEED");
+
+  // The eager prewarm: only exactly 1.
+  CHECK(!c.eagerPrewarm);
+  setenv("D9MT_STATE_CACHE_EAGER_PREWARM", "1", 1);
+  CHECK(resolve(c, reason) && c.eagerPrewarm);
+  setenv("D9MT_STATE_CACHE_EAGER_PREWARM", "0", 1);
+  CHECK(resolve(c, reason) && !c.eagerPrewarm);
+  unsetenv("D9MT_STATE_CACHE_EAGER_PREWARM");
 
   // A relative D9MT_STATE_CACHE is ignored (logged): the default location.
   setenv("D9MT_STATE_CACHE", "relative/dir", 1);
@@ -2083,7 +2097,12 @@ static void testSeedBad() {
   recordTo(dir, w, 60u);
   const auto userBytes = readFile(dir + "/test.d9mtstate");
 
+  std::string line;
   auto load = [&] (const std::string& seedFile) {
+    captureInfo = [&] (const std::string& m) {
+      if (m.find("STATECACHE seed ") == 0u)
+        line = m;
+    };
     MtlStateCacheConfig cfg = configFor(dir, 2u);
     cfg.seedFile = seedFile;
     FakeBackend be;
@@ -2092,6 +2111,7 @@ static void testSeedBad() {
     w.announceAll(sc.ptr());
     CHECK(sc->waitPrewarmIdle(10000u));
     sc->shutdown();
+    captureInfo = nullptr;
     CHECK(sc->stats().built == 40u + sc->stats().seeded);
     return sc->stats().seeded;
   };
@@ -2106,7 +2126,9 @@ static void testSeedBad() {
 
   CHECK(load(seedDir + "/none.d9mtstate") == 0u);
   CHECK(!exists(seedDir + "/none.d9mtstate"));
-  CHECK(load(seedDir) == 0u);   // a directory
+  CHECK(line.find(" status=missing ") != std::string::npos);
+  CHECK(load(seedDir) == 0u);
+  CHECK(line.find(" status=directory ") != std::string::npos);
   rejected({ });
   rejected(std::vector<uint8_t>(500u, 0x5au));
   rejected(std::vector<uint8_t>(good.begin(), good.begin() + 40));
@@ -2122,6 +2144,7 @@ static void testSeedBad() {
     writeFile(bad, good);
     CHECK(!::chmod(bad.c_str(), 0));
     CHECK(load(bad) == 0u);
+    CHECK(line.find(" status=unreadable ") != std::string::npos);
     CHECK(!::chmod(bad.c_str(), 0644));
   }
   CHECK(readFile(dir + "/test.d9mtstate") == userBytes);
@@ -2143,6 +2166,30 @@ static void testSeedBad() {
   writeFile(bad, bytes);
   CHECK(load(bad) == 57u);
   CHECK(readFile(bad) == bytes);
+}
+
+// A cache file from a newer d9mt: the seed isn't used, and nothing beside or in it changes.
+static void testSeedNewerCache() {
+  Workload w(4u, 20u, 60u, 31u);
+  const std::string seedDir = tempDir(), dir = tempDir();
+  recordTo(seedDir, w);
+  recordTo(dir, w, 30u);
+  MtlStateCacheConfig cfg = configFor(dir, 2u);
+  cfg.seedFile = seedDir + "/test.d9mtstate";
+  auto newer = readFile(cfg.file);
+  newer[8] = uint8_t(FormatVersion + 1u);
+  writeFile(cfg.file, newer);
+
+  FakeBackend be;
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  waitLoaded(sc.ptr());
+  w.announceAll(sc.ptr());
+  CHECK(sc->waitPrewarmIdle(10000u));
+  CHECK(sc->stats().seeded == 0u && sc->stats().built == 0u && sc->stats().entries == 0u);
+  w.render(sc.ptr(), be);
+  sc->shutdown();
+  CHECK(readFile(cfg.file) == newer && sc->stats().writes == 0u);
+  CHECK(!exists(cfg.file + ".journal") && !exists(cfg.file + ".seedskip"));
 }
 
 // The crash-loop guard: a seed entry in flight when the last session ended, or one that fails
@@ -2222,36 +2269,46 @@ static void testWorkerRules() {
       CHECK(renderWaitWorkers(cpus, threads) == expected[threads]);
   }
 
-  // A burst of three ready pipelines engages the second worker while the first is building.
-  // Another case: one ready pipeline takes one worker.
-  for (uint32_t burst : { 1u, 3u }) {
+  // The second worker joins at 33 ready pipelines, or at 2 with the eager prewarm. The first
+  // may have taken one by then, so exactly 33 (or 2) can go either way.
+  struct Burst { bool eager; uint32_t ready, workers; };
+  for (const Burst& b : { Burst { false, 3u, 1u }, Burst { false, 32u, 1u }, Burst { false, 34u, 2u },
+                          Burst { true, 1u, 1u }, Burst { true, 3u, 2u } }) {
+    const uint32_t burst = b.ready;
     Workload w(1u, 1u, burst, 27u);
     const std::string dir = tempDir();
     recordTo(dir, w);
     std::atomic<bool> gate = { false };
     FakeBackend be;
     be.gate = &gate;
-    Rc<MtlStateCache> sc = new MtlStateCache(&be, configFor(dir, 2u));
-    waitLoaded(sc.ptr());
+    MtlStateCacheConfig cfg = configFor(dir, 2u);
+    cfg.eagerPrewarm = b.eager;
+    // All ready before the first build.
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
     w.announceAll(sc.ptr());
-    CHECK(waitFor([&] { return be.created.load() == std::min(burst, 2u); }));
+    waitLoaded(sc.ptr());
+    CHECK(waitFor([&] { return be.created.load() == b.workers; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(be.created.load() == b.workers);
     gate = true;
     CHECK(sc->waitPrewarmIdle(10000u));
     CHECK(sc->stats().built == burst);
     sc->shutdown();
   }
 
-  // The render thread waits for a compile: nothing is built up to 8 cores; above, the first
-  // half of the workers carries on and each of the others holds at most one job.
+  // The render thread waits for a compile: nothing is built by default, or up to 8 cores.
+  // Eager above that: the first half of the workers carries on, and each of the others holds
+  // at most one job.
   Workload w(4u, 10u, 40u, 29u);
   const std::string dir = tempDir();
   recordTo(dir, w);
 
-  struct Case { uint32_t cpus, threads, running; };
-  for (const Case& c : { Case { 8u, 2u, 0u }, Case { 8u, 4u, 0u },
+  struct Case { uint32_t cpus, threads, running; bool eager = true; };
+  for (const Case& c : { Case { 8u, 2u, 0u }, Case { 8u, 4u, 0u }, Case { 10u, 2u, 0u, false }, Case { 18u, 4u, 0u, false },
                          Case { 10u, 1u, 1u }, Case { 10u, 2u, 1u }, Case { 10u, 4u, 2u } }) {
     MtlStateCacheConfig cfg = configFor(dir, c.threads);
     cfg.cpus = c.cpus;
+    cfg.eagerPrewarm = c.eager;
     FakeBackend be;
     auto wait = std::make_unique<compile_stats::RenderWaitScope>();
     Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
@@ -2274,6 +2331,7 @@ static void testWorkerRules() {
   for (uint32_t cpus : { 8u, 10u }) {
     MtlStateCacheConfig cfg = configFor(dir, 2u);
     cfg.cpus = cpus;
+    cfg.eagerPrewarm = true;
     FakeBackend be;
     be.urgent = 1u;
     compile_stats::RenderWaitScope wait;
@@ -2913,6 +2971,7 @@ int main(int argc, char** argv) {
   testSeedDatabase();
   testSeedMerge();
   testSeedBad();
+  testSeedNewerCache();
   testSeedGuard();
   testWorkerRules();
   testJournalFormat();

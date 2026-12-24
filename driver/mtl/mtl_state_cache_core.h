@@ -213,17 +213,16 @@ namespace dxvk::statecache {
 
   };
 
-  /// Ready pipelines that wake every prewarm worker but the first, which takes any: a game that
-  /// creates its shaders a few at a time readies only small bursts.
-  constexpr uint32_t ExtraWorkerMinReady = 2u;
+  /// Ready pipelines that wake every prewarm worker but the first, which takes any; the second
+  /// value with D9MT_STATE_CACHE_EAGER_PREWARM=1.
+  constexpr uint32_t ExtraWorkerMinReady      = 33u;
+  constexpr uint32_t EagerExtraWorkerMinReady = 2u;
 
-  /// Macs with more cores than this keep part of the prewarm running while the render thread
-  /// waits for a compile; the others pause all of it.
+  /// Eager prewarm pauses completely for a render-thread compile wait up to this many cores.
   constexpr uint32_t FullPauseMaxCpus = 8u;
 
-  /// How many of `threads` prewarm workers (the first ones) carry on during a render-thread
-  /// compile wait: none up to FullPauseMaxCpus cores (or if the count is unknown, 0), else half
-  /// of them, at least one.
+  /// Eager prewarm: how many of `threads` workers (the first ones) carry on during such a wait.
+  /// cpus 0 = unknown.
   constexpr uint32_t renderWaitWorkers(uint32_t cpus, uint32_t threads) {
     if (cpus <= FullPauseMaxCpus || !threads)
       return 0u;
