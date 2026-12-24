@@ -347,7 +347,7 @@ its own that a later push doesn't cancel. Its jobs:
 - `build` depends on `lint` and is skipped on docs-only pull requests (along
   with `metallib-load`; `lint` and `metal-probe` still run so required checks
   stay green). It runs on `xcode-27`, GitHub's macOS 27 image with Xcode 27,
-  restores and saves `ccache` (`~/.cache/d9mt/ccache`, 2 GB cap) across runs,
+  restores `ccache` (`~/.cache/d9mt/ccache`, 500 MB cap; only a push to `main` saves it),
   and builds LLVM 15.0.7 for x86_64 with `scripts/build-llvm-unixside.sh` (kept
   in the Actions cache, keyed by the recipe's hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
   `scripts/build-driver.sh` for x64 and x86, and fails if a build changes a tracked file or keeps
@@ -366,8 +366,11 @@ its own that a later push doesn't cancel. Its jobs:
   - `scripts/run-hash-tests.sh --build-only` builds every hash suite program and makes the
     runner's prefix; no program runs. `ci/gpu/run.sh probe` must end with exit status 3 there:
     the hosted runner has no Metal 4.
+  - `test-state-cache.sh`'s benchmark runs 20 rounds on a pull request and 200 elsewhere
+    (`BENCH_ROUNDS`).
   - `test-build-jobs.sh` runs as a step of its own, against `main`'s build scripts.
-  - `test-perf-abba.sh` runs too, as a step that doesn't block yet: its cases depend on the
+  - `test-perf-abba.sh` runs on `main`, at night, by hand, and on a pull request that changes it,
+    `perf-abba.sh` or `perf-compare.py`, as a step that doesn't block yet: its cases depend on the
     caller's environment, and 5 fail on a hosted runner. Two are the "two callers" cases (the
     caller's `OLDPWD` or `SHLVL` reaches the run). Three are the `RUN_WRAPPER` cases with
     `nice -n 3`: the runner's shell runs at nice -10, and the test expects a caller at nice 0.
