@@ -97,6 +97,16 @@ namespace foldtest {
     Rc<MtlTextureView> depthStencil;
   };
 
+  struct MtlShaderFunction {
+    enum class AbWordKind : uint8_t { Cbv = 0, Texture = 1, Sampler = 2 };
+    struct AbWord { AbWordKind kind; uint8_t reg; };
+    std::vector<AbWord> abWords;
+    static constexpr uint8_t NoTextureDim = 0xFFu;
+    std::array<uint8_t, 16> textureDim;
+    bool ffStageTextures = false;
+    MtlShaderFunction() { textureDim.fill(NoTextureDim); }
+  };
+
   static bool sameAttachment(const Rc<MtlTextureView>& a, const Rc<MtlTextureView>& b) {
     return a == b || (a && b && a->image == b->image);
   }
@@ -132,6 +142,7 @@ namespace foldtest {
       uint8_t  resolveDsFilter = 0u;
       HeldCopy resolveDsCopy;
       uint64_t epoch = 0u;
+      std::array<uint32_t, 2> sampledSlots = { };
       uint8_t  writtenMask = 0u, discardMask = 0u;
       bool     discardDs = false, hasReorderedVisits = false;
     };
@@ -143,8 +154,8 @@ namespace foldtest {
     bool m_visitPending = false, m_visitDrawing = false, m_completePending = false, m_argTablesBound = false;
     bool m_reorderShadowVisits = false, m_reorderFallback = false, m_clearVisitCarry = false;
     bool m_narrowBarrier = true, m_vtxCheck = false, m_prefixWork = false, m_attTraceOn = false;
-    const MtlTexture* m_dsResolveDst = nullptr;
-    uint64_t m_dsResolveDstEpoch = 0u, m_dsResolveUnboundEpoch = 0u;
+    static constexpr uint32_t kFfTextureStages = 8u;
+    Rc<MtlShaderFunction> m_vs { new MtlShaderFunction() }, m_fs { new MtlShaderFunction() };
     uint64_t m_attEpoch = 0u, m_currentSerial = 1u, m_vtxEpoch = 1u;
     uint32_t m_visitFeedback = 0u, m_passFeedbackLoop = 0u, m_visitClears = 0u, m_dirty = 0u, m_attFrame = 100u;
     uint32_t m_splitClears = 0u, m_splitXfers = 0u, m_attTraceBudget = 0u;
@@ -157,6 +168,7 @@ namespace foldtest {
     struct { void reset() { } uint32_t approxBytes() { return 0u; } } m_cmdChunk;
     static constexpr uint32_t kCmdChunkFlushBytes = 1u;
 
+    PassRules rules;
     std::vector<WMTRenderPassInfo> passes;
     std::vector<uint64_t>          passDraws;
 
@@ -186,6 +198,12 @@ namespace foldtest {
     void emitProducerBarrier(obj_handle_t, uint64_t, uint64_t = 0u) { }
     void completeCarry() { m_completePending = false; m_currentSerial++; g_foldLog += "S "; }
     obj_handle_t newRenderEncoder(obj_handle_t, WMTRenderPassInfo* info) {
+      if (!m_pass.active)
+        rules.sampled.clear();   // a resolve's own pass draws nothing
+      if (const char* error = rules.validateRenderPassInfo(*info, m_pass.presentResolve)) {
+        g_fail++;
+        std::printf("FAIL render pass %zu %s, events: %s\n", passes.size(), error, g_foldLog.c_str());
+      }
       passes.push_back(*info);
       passDraws.push_back(m_pass.active ? m_pass.encodedDraws : 0u);
       g_foldLog += "P ";
@@ -200,14 +218,22 @@ namespace foldtest {
       m_pass.encodedDraws = 0u;
       m_pass.writtenMask = m_pass.discardMask = 0u;
       m_pass.epoch = ++m_attEpoch;
+      m_pass.sampledSlots = { };
+      rules.sampled.clear();
     }
 
 #include "fold.inc"
 
+    bool writesStencil = true;
     void draw(bool usesDs = true) {
       prepareDraw();
+      noteShaderSlots(m_pass.targets.color[0]->image->info().sampleCount);
+      for (const auto& w : m_fs->abWords) {
+        if (w.kind == MtlShaderFunction::AbWordKind::Texture && m_bindings[1].textures[w.reg])
+          rules.sampled.insert(m_bindings[1].textures[w.reg]->image->texture.tex);
+      }
       m_pass.encodedDraws++;
-      m_pass.writtenMask |= uint8_t(1u | (usesDs ? (1u << kAttDepth) | (1u << kAttStencil) : 0u));
+      m_pass.writtenMask |= uint8_t(1u | (usesDs ? (1u << kAttDepth) | (writesStencil ? 1u << kAttStencil : 0u) : 0u));
       m_pass.dsUsed |= usesDs;
     }
   };
@@ -219,15 +245,16 @@ namespace foldtest {
   // An MSAA scene as the front end records it, and the 1x targets it resolves to. viaImage: the GPUs
   // that resolve through a resolve image and copy from there (MtlPfvImages::resolveViaImage).
   struct Scene {
-    enum Tex : obj_handle_t { Color = 1u, Ds, DstColor, DstDs, ImgColor, ImgDs, OtherDs, Other };
+    enum Tex : obj_handle_t { Color = 1u, Ds, DstColor, DstDs, ImgColor, ImgDs, OtherDs, Other,
+               Prepass, Shadow, ShadowDs };
     Context ctx;
     bool viaImage;
-    std::array<Rc<MtlTextureView>, 9> views;
+    std::array<Rc<MtlTextureView>, 12> views;
 
     Scene(bool fold, bool viaImage_) : viaImage(viaImage_) {
       ctx.m_foldDepthResolve = fold;
-      for (obj_handle_t t = Color; t <= Other; t++) {
-        const bool ds = t == Ds || t == DstDs || t == ImgDs || t == OtherDs;
+      for (obj_handle_t t = Color; t <= ShadowDs; t++) {
+        const bool ds = t == Ds || t == DstDs || t == ImgDs || t == OtherDs || t == ShadowDs;
         auto image = Rc<MtlTexture>(new MtlTexture());
         image->texture.tex   = t;
         image->format        = ds ? MtlFormat::Depth32Float_Stencil8 : MtlFormat::BGRA8Unorm;
@@ -239,10 +266,17 @@ namespace foldtest {
         views[t]->key.format = image->format;
         views[t]->owned.h    = t;
       }
-      frame();   // the first resolve only makes the destination known
+      readSlot(3u);
       reset();
     }
     const Rc<MtlTexture>& image(obj_handle_t t) const { return views[t]->image; }
+    // The slot the pixel shader of the next draws samples.
+    void readSlot(uint8_t slot) {
+      ctx.m_fs->abWords = { { MtlShaderFunction::AbWordKind::Sampler, 3u }, { MtlShaderFunction::AbWordKind::Texture, slot } };
+    }
+    void bind(obj_handle_t t, uint32_t slot = 3u) {
+      ctx.bindTexture(MtlStageFragment, slot, t ? Rc<MtlTextureView>(views[t]) : Rc<MtlTextureView>());
+    }
     void reset() { ctx.passes.clear(); ctx.passDraws.clear(); g_foldLog.clear(); }
 
     MtlRenderTargets targets(obj_handle_t color, obj_handle_t ds) const {
@@ -354,8 +388,8 @@ namespace foldtest {
         continue;
       FOLD_CHECK(Scene::resolvesDs(c.passes[0], s.dsTarget()));
       FOLD_CHECK(c.passDraws[0] == 2u && !c.passes[0].colors[0].resolve_texture);
-      FOLD_CHECK(c.passes[0].depth.store_action
-        == (after == ClearDs ? WMTStoreActionMultisampleResolve : WMTStoreActionStoreAndMultisampleResolve));
+      // (a cleared depth needn't be stored, but its stencil does)
+      FOLD_CHECK(c.passes[0].depth.store_action == WMTStoreActionStoreAndMultisampleResolve);
       FOLD_CHECK(g_foldLog.rfind(viaImage ? "P C6>4 " : "P ", 0u) == 0u);
       if (after == Draw) {
         // The later draw is in the colour result only.
@@ -370,16 +404,14 @@ namespace foldtest {
 
   // What the fold must leave to a pass of its own, as before.
   static void testDirect() {
-    enum Why { FirstSeen, Bound, BoundInPass, UnboundInPass, UnboundInVisit, UnboundBefore, NotThePass, SmallerColor, LargerDst, DebugOff, Encoded };
-    const char* names[] = { "first seen", "bound", "bound in the pass", "unbound in the pass", "unbound in a drawing visit inside the pass", "unbound before the pass",
+    enum Why { Bound, BoundInPass, UnboundInPass, UnboundInVisit, UnboundBefore, NotThePass, SmallerColor, LargerDst, DebugOff, Encoded };
+    const char* names[] = { "bound", "bound in the pass", "unbound in the pass", "unbound in a drawing visit inside the pass", "unbound before the pass",
       "another depth-stencil", "smaller colour target", "larger destination", "attachment optimization off", "encoder open" };
-    for (Why why : { FirstSeen, Bound, BoundInPass, UnboundInPass, UnboundInVisit, UnboundBefore, NotThePass, SmallerColor, LargerDst, DebugOff, Encoded }) {
+    for (Why why : { Bound, BoundInPass, UnboundInPass, UnboundInVisit, UnboundBefore, NotThePass, SmallerColor, LargerDst, DebugOff, Encoded }) {
       const char* what = names[why];
       Scene s(true, false);
       auto& c = s.ctx;
-      const auto bind = [&] (bool on) {
-        c.bindTexture(MtlStageFragment, 3u, on ? Rc<MtlTextureView>(s.views[Scene::DstDs]) : Rc<MtlTextureView>());
-      };
+      const auto bind = [&] (bool on) { s.bind(on ? Scene::DstDs : 0u); };
       if (why == Bound || why == UnboundInPass || why == UnboundInVisit || why == UnboundBefore) {
         c.bindRenderTargets(s.targets(Scene::Other, 0u), 0u);
         c.draw(false);
@@ -402,9 +434,8 @@ namespace foldtest {
       if (why == NotThePass)    s.image(Scene::OtherDs)->m_info.sampleCount = 4u;
       if (why == Encoded)       c.createPassEncoder(true);
       if (why == DebugOff)      d9mtdbg::g_flags = d9mtdbg::NoAttachOpt;
-      if (why == FirstSeen)       s.resolve(Scene::OtherDs, 0u, Scene::Ds);
-      else if (why == NotThePass) s.resolve(Scene::DstDs, 0u, Scene::OtherDs);
-      else                        s.resolveDs();
+      if (why == NotThePass) s.resolve(Scene::DstDs, 0u, Scene::OtherDs);
+      else                   s.resolveDs();
       d9mtdbg::g_flags = 0u;
       if (why == UnboundBefore) {
         FOLD_CHECK(c.m_pass.active && c.m_pass.resolveDs && c.passes.empty());
@@ -418,6 +449,129 @@ namespace foldtest {
     }
   }
 
+  // The scene with both resolves, single-sampled draws into their results, a composite over the MSAA
+  // colour that samples the resolved one, a second colour resolve into it, then more draws over the
+  // MSAA targets: PassRules holds whatever folds.
+  static void testComposite() {
+    enum Binding { StaysBound, UnboundInPass, Inherited };
+    const char* names[] = { "stays bound", "unbound in the pass", "inherited, unbound in the pass" };
+    for (bool viaImage : { false, true })
+    for (bool sceneEncoded : { false, true })
+    for (bool compositeEncoded : { false, true })
+    for (Binding binding : { StaysBound, UnboundInPass, Inherited }) {
+      const std::string name = str::format(names[binding], viaImage ? ", via resolve image" : ", direct",
+        sceneEncoded ? ", scene encoded early" : "", compositeEncoded ? ", composite encoded early" : "");
+      const char* what = name.c_str();
+      Scene s(true, viaImage);
+      auto& c = s.ctx;
+      c.writesStencil = false;
+      s.begin();
+      if (sceneEncoded) c.createPassEncoder(true);
+      s.resolveDs();
+      s.resolveColor();
+      c.bindRenderTargets(s.targets(Scene::DstColor, Scene::DstDs), 0u);
+      c.draw();
+      if (binding == Inherited) {
+        c.bindRenderTargets(s.targets(Scene::Other, 0u), 0u);
+        s.bind(Scene::DstColor);
+        c.draw(false);
+      }
+      c.bindRenderTargets(s.targets(Scene::Color, Scene::Ds), 0u);
+      if (binding != Inherited) s.bind(Scene::DstColor);
+      c.draw(false);
+      if (binding != StaysBound) s.bind(0u);
+      if (compositeEncoded) c.createPassEncoder(true);
+      const size_t composite = c.passes.size() - (compositeEncoded ? 1u : 0u);
+      s.resolveColor();
+      c.bindRenderTargets(s.targets(Scene::Color, Scene::Ds), 0u);
+      c.draw();
+      c.closePass();
+      FOLD_CHECK(c.passes[composite].colors[0].texture == Scene::Color);
+      FOLD_CHECK(c.passes[composite].colors[0].resolve_texture
+        == (viaImage && !compositeEncoded ? Scene::ImgColor : 0u));
+    }
+  }
+
+  // SWTOR's MSAA frame, its second time round: shadow map, depth prepass resolved to a texture,
+  // opaque geometry with both resolves, transparent geometry on their results, the composite that
+  // samples the resolved colour and is resolved into it again, then the UI over the MSAA targets,
+  // whose depth-stencil is discarded at Present. No draw writes stencil.
+  static void testFrame() {
+    for (bool viaImage : { false, true }) {
+      const char* what = viaImage ? "frame, via resolve image" : "frame, direct";
+      Scene s(true, viaImage);
+      auto& c = s.ctx;
+      c.writesStencil = false;
+      const MtlAspectMask depth = MtlAspectDepth, stencil = MtlAspectStencil;
+      for (int frame = 0; frame < 2; frame++) {
+        s.reset();
+        s.readSlot(0u);
+        c.bindRenderTargets(s.targets(Scene::Shadow, Scene::ShadowDs), 0u);
+        c.clearRenderTarget(s.views[Scene::ShadowDs], depth | stencil, MtlClearValue(), 0u);
+        c.draw();
+        c.bindRenderTargets(s.targets(Scene::Color, Scene::Ds), 0u);
+        c.clearRenderTarget(s.views[Scene::Color], MtlAspectColor, MtlClearValue(), 0u);
+        c.clearRenderTarget(s.views[Scene::Ds], depth | stencil, MtlClearValue(), 0u);
+        c.draw();
+        s.resolve(Scene::Prepass, Scene::ImgColor, Scene::Color);
+        c.clearRenderTarget(s.views[Scene::Color], MtlAspectColor, MtlClearValue(), 0u);
+        s.bind(0u, 3u);
+        c.draw();
+        s.bind(Scene::Prepass, 4u);   // and nothing binds slot 4 again until the next frame
+        s.readSlot(4u);
+        c.draw();
+        s.resolveDs();
+        s.resolveColor();
+        c.bindRenderTargets(s.targets(Scene::DstColor, Scene::DstDs), 0u);
+        c.draw();
+        c.bindRenderTargets(s.targets(Scene::Color, Scene::Ds), 0u);
+        s.bind(Scene::DstColor, 3u);
+        s.readSlot(3u);
+        c.draw(false);
+        s.resolveColor();
+        s.readSlot(0u);
+        c.draw();
+        c.discardImage(s.image(Scene::Ds));
+        c.closePass();
+      }
+      const auto& p = c.passes;
+      const size_t ui = viaImage ? 5u : 6u;
+      FOLD_CHECK(p.size() == ui + 1u);
+      if (p.size() != ui + 1u)
+        continue;
+      FOLD_CHECK(p[0].depth.texture == Scene::ShadowDs);
+      FOLD_CHECK(p[1].colors[0].resolve_texture == (viaImage ? Scene::ImgColor : Scene::Prepass));
+      FOLD_CHECK(p[1].depth.load_action == WMTLoadActionClear && p[1].depth.store_action == WMTStoreActionStore);
+      FOLD_CHECK(p[2].colors[0].resolve_texture == s.colorTarget() && Scene::resolvesDs(p[2], s.dsTarget()));
+      FOLD_CHECK(p[2].depth.load_action == WMTLoadActionLoad && p[2].stencil.load_action == WMTLoadActionClear);
+      FOLD_CHECK(p[2].depth.store_action == WMTStoreActionStoreAndMultisampleResolve);
+      FOLD_CHECK(p[2].stencil.store_action == WMTStoreActionStoreAndMultisampleResolve);
+      FOLD_CHECK(p[3].colors[0].texture == Scene::DstColor && p[3].depth.texture == Scene::DstDs);
+      FOLD_CHECK(p[4].colors[0].texture == Scene::Color && !p[4].depth.texture);
+      FOLD_CHECK(p[4].colors[0].resolve_texture == (viaImage ? Scene::ImgColor : 0u));
+      FOLD_CHECK(p[ui - 1u].colors[0].resolve_texture == s.colorTarget());
+      FOLD_CHECK(p[ui - 1u].colors[0].store_action == WMTStoreActionStoreAndMultisampleResolve);
+      FOLD_CHECK(p[ui].colors[0].load_action == WMTLoadActionLoad && p[ui].depth.load_action == WMTLoadActionLoad);
+      FOLD_CHECK(p[ui].depth.store_action == WMTStoreActionDontCare);
+    }
+  }
+
+  // A texture an earlier pass left in a slot this pass's shaders don't read doesn't stop the folds.
+  static void testStaleBinding() {
+    const char* what = "stale binding";
+    for (Scene::Tex dst : { Scene::DstColor, Scene::DstDs }) {
+      Scene s(true, false);
+      s.ctx.bindRenderTargets(s.targets(Scene::Other, 0u), 0u);
+      s.bind(dst);
+      s.ctx.draw(false);
+      s.ctx.closePass();
+      s.reset();
+      s.readSlot(4u);
+      s.frame();
+      FOLD_CHECK(s.ctx.passes.size() == 2u && s.msaaLoads() == 0u);
+    }
+  }
+
   static void testDetails() {
     const char* what = "carried flush";
     { // The held copy is part of the submission the carried flush completes.
@@ -427,6 +581,16 @@ namespace foldtest {
       s.resolveDs();
       s.resolveColor();
       FOLD_CHECK(g_foldLog == "P C6>4 S C5>3 ");
+    }
+    what = "stencil only cleared";   // the pass needn't store it, but does as the depth's
+    { Scene s(true, false);
+      s.ctx.writesStencil = false;
+      s.frame();
+      const auto& p = s.ctx.passes[0];
+      FOLD_CHECK(Scene::resolvesDs(p, Scene::DstDs));
+      FOLD_CHECK(p.depth.store_action == WMTStoreActionStoreAndMultisampleResolve);
+      FOLD_CHECK(p.stencil.store_action == WMTStoreActionStoreAndMultisampleResolve);
+      FOLD_CHECK(s.image(Scene::Ds)->attStencil.content == attopt::Content::Cleared);
     }
     what = "discarded after the resolve";
     { Scene s(true, false);
@@ -480,6 +644,9 @@ namespace foldtest {
       testSealed(viaImage);
     }
     testDirect();
+    testComposite();
+    testFrame();
+    testStaleBinding();
     testDetails();
     std::printf("resolve fold: %d checks\n", g_checks);
   }

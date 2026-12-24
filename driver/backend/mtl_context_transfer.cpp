@@ -189,6 +189,9 @@ namespace dxvk::backend {
     if (!passSamples)
       passSamples = m_msaa.sampleCount ? m_msaa.sampleCount : 1u;
     if (unlikely(passSamples > 1u)) {
+      m_pass.sampledSlots[0] |= shaderTextureSlots(*m_vs, 0u);
+      if (m_fs != nullptr)
+        m_pass.sampledSlots[1] |= shaderTextureSlots(*m_fs, 1u);
       static bool warned = false;
       if (!warned) {
         warned = true;
@@ -1397,6 +1400,8 @@ namespace dxvk::backend {
   bool MtlContextImpl::attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, bool present) {
     auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
+    if (!present && passSampled(d))
+      return false;
     for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
       const Rc<MtlTextureView>& v = m_pass.targets.color[i];
       if (v == nullptr || v->image.ptr() != src.ptr() || m_pass.resolveTo[i] != nullptr
@@ -1428,15 +1433,7 @@ namespace dxvk::backend {
       return false;
     auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
-
-    // The pass writes `dst` tile by tile while its draws run, so none of them may sample it. The
-    // bindings show that only for a pass that began after `dst` was first seen here. A drawing
-    // visit inside the pass has a later epoch than the pass.
-    if (m_dsResolveDst != d) {
-      m_dsResolveDst      = d;
-      m_dsResolveDstEpoch = m_attEpoch;
-    }
-    if (m_pass.epoch <= m_dsResolveDstEpoch || m_dsResolveUnboundEpoch >= m_pass.epoch || attSampled(d))
+    if (passSampled(d))
       return false;
 
     const Rc<MtlTextureView>& v = m_pass.targets.depthStencil;
@@ -1564,7 +1561,9 @@ namespace dxvk::backend {
     info.colors[0].load_action     = WMTLoadActionLoad;
     if (unlikely(prof::g_profEnabled) && region.present)
       m_rs[rstats::PresentFallback]++;
-    info.colors[0].store_action    = WMTStoreActionMultisampleResolve;
+    // The game may go on using the samples; only Present ends their life (a DISCARD swap chain).
+    info.colors[0].store_action    = region.present
+      ? WMTStoreActionMultisampleResolve : WMTStoreActionStoreAndMultisampleResolve;
     info.colors[0].level           = region.srcSubresource.mipLevel;
     info.colors[0].slice           = region.srcSubresource.baseLayer;
     info.colors[0].resolve_texture = d->texture.tex;
@@ -1637,7 +1636,7 @@ namespace dxvk::backend {
     if (hasDepth) {
       info.depth.texture          = s->texture.tex;
       info.depth.load_action      = WMTLoadActionLoad;
-      info.depth.store_action     = WMTStoreActionMultisampleResolve;
+      info.depth.store_action     = WMTStoreActionStoreAndMultisampleResolve;
       info.depth.level            = region.srcSubresource.mipLevel;
       info.depth.slice            = region.srcSubresource.baseLayer;
       info.ds_resolve.depth_texture = d->texture.tex;
@@ -1645,7 +1644,7 @@ namespace dxvk::backend {
     if (hasStencil) {
       info.stencil.texture        = s->texture.tex;
       info.stencil.load_action    = WMTLoadActionLoad;
-      info.stencil.store_action   = WMTStoreActionMultisampleResolve;
+      info.stencil.store_action   = WMTStoreActionStoreAndMultisampleResolve;
       info.stencil.level          = region.srcSubresource.mipLevel;
       info.stencil.slice          = region.srcSubresource.baseLayer;
       info.ds_resolve.stencil_texture = d->texture.tex;
