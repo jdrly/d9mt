@@ -5257,7 +5257,8 @@ namespace dxvk {
       Flags &= ~D3DLOCK_READONLY;
 
     bool renderable = desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL);
-    bool needsReadback = pResource->NeedsReadback(Subresource) || renderable;
+    bool needsReadback = pResource->NeedsReadback(Subresource)
+      || (renderable && !pResource->NeedsUpload(Subresource));
 
     needsReadback &= pResource->GetImage() != nullptr || !(Flags & D3DLOCK_DISCARD);
     pResource->SetNeedsReadback(Subresource, false);
@@ -5420,10 +5421,13 @@ namespace dxvk {
         hr = this->FlushImage(pResource, Subresource);
         // The CPU copy and the face's box stay until the next Unlock of this subresource or a draw
         // that samples the texture has uploaded them.
-        if (unlikely(FAILED(hr)))
+        if (unlikely(FAILED(hr))) {
           MarkTextureNeedsUpload(pResource, Subresource);
-        else
+          // Bound already, it has to go through BindFramebuffer again, which drops the upload.
+          m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
+        } else {
           pResource->SetNeedsUpload(Subresource, false);
+        }
 
         if (!pResource->IsAnySubresourceLocked() && !pResource->NeedsAnyUpload())
           pResource->ClearDirtyBoxes();
@@ -5831,6 +5835,7 @@ namespace dxvk {
     });
 
     pResource->DirtyRange().Clear();
+    pResource->SetUploadPending(false);
     TrackBufferMappingBufferSequenceNumber(pResource);
 
     UnmapTextures();
@@ -7181,6 +7186,7 @@ namespace dxvk {
         readOnly &= !m_state.depthStencil->GetCommonTexture()->HasBeenTransitionedToHazardLayout();
 
         attachments.depthStencil = depth->GetDepthStencilView(!readOnly);
+        m_state.depthStencil->GetCommonTexture()->DropPendingUpload(m_state.depthStencil->GetSubresource());
       }
     }
 
@@ -7217,6 +7223,7 @@ namespace dxvk {
         continue;
 
       attachments.color[i] = color->GetRenderTargetView(srgb);
+      m_state.renderTargets[i]->GetCommonTexture()->DropPendingUpload(m_state.renderTargets[i]->GetSubresource());
     }
 
     MtlAspectMask feedbackLoopAspects = 0u;
@@ -7899,8 +7906,6 @@ namespace dxvk {
     if (unlikely(m_textureSlotTracking.unresolvableHazardRT != 0 || m_textureSlotTracking.unresolvableHazardDS != 0))
       EmitFeedbackLoopBarriers();
 
-    // A failed upload ends the draw with every upload bit still set. What was uploaded before it is
-    // no longer dirty, so the next draw skips that and goes on with the rest.
     if (likely(UploadVBOs)) {
       const uint32_t usedBuffersMask = m_state.vertexDecl != nullptr ? m_state.vertexDecl->GetStreamMask() : ~0u;
       const uint32_t buffersToUpload = m_vbSlotTracking.needsUpload & usedBuffersMask;

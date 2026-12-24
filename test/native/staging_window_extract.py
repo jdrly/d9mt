@@ -10,8 +10,9 @@ Writes the driver's own definitions, unchanged, each with a #line back to its so
   device_inline.inc   EmitCs, EmitStagingCs, FlushCsChunk and FlushIfCarried (d3d9/d3d9_device.h)
   device.inc          AllocStagingBuffer, ThrottleAllocation, WaitStagingProfiled,
                       GetStagingMemoryStatistics, LockBuffer, UnlockBuffer, FlushBuffer, ConsiderFlush,
-                      ExecuteFlush and the texture upload path from UnlockImage and the draw's managed
+                      ExecuteFlush, BindFramebuffer and the texture upload path from UnlockImage and the draw's managed
                       uploads down to UpdateTextureFromBuffer (d3d9/d3d9_device.cpp)
+  lock_readback.inc   whether LockImage reads the image back (d3d9/d3d9_device.cpp)
   prepare_draw.inc    PrepareDraw's uploads, vertex buffers to index buffer (d3d9/d3d9_device.cpp)
   color_fill.inc      ColorFill's upload of a compressed fill (d3d9/d3d9_device.cpp)
   update_texture.inc  UpdateTexture's copies and what follows them (d3d9/d3d9_device.cpp)
@@ -100,6 +101,7 @@ def main():
         "HRESULT D3D9DeviceEx::UnlockBuffer(",
         "void D3D9DeviceEx::MarkBufferNeedsUpload(",
         "HRESULT D3D9DeviceEx::UnlockImage(",
+        "void D3D9DeviceEx::BindFramebuffer(",
         "HRESULT D3D9DeviceEx::FlushImage(",
         "HRESULT D3D9DeviceEx::UpdateTextureFromBuffer(",
         "HRESULT D3D9DeviceEx::EmitGenerateMips(",
@@ -113,11 +115,13 @@ def main():
         "void D3D9DeviceEx::ConsiderFlush(",
         "void D3D9DeviceEx::ExecuteFlush(")))
     for name, first, last in (
-            ("prepare_draw", "// A failed upload ends the draw", "if (unlikely(UploadIBO && ibo != nullptr"),
+            ("prepare_draw", "if (likely(UploadVBOs)) {", "if (unlikely(UploadIBO && ibo != nullptr"),
             ("color_fill", "ThrottleAllocation(stats::StagingUse::Fill);", "EmitStagingCs(stats::StagingUse::Fill,")):
         (out / f"{name}.inc").write_text(device.text(device.find(first), device.end(device.find(last))))
     (out / "update_texture.inc").write_text(device.text(
         device.find("for (uint32_t a = 0; a < arraySlices; a++) {"), device.find("MarkTextureMipsDirty(dstTexInfo);")))
+    (out / "lock_readback.inc").write_text(device.text(
+        device.find("bool renderable = desc.Usage"), device.find("pResource->SetNeedsReadback(Subresource, false);")))
     texture = Source(drv / "d3d9/d3d9_common_texture.cpp")
     (out / "preload.inc").write_text(
         Source(drv / "d3d9/d3d9_common_buffer.cpp").block("void D3D9CommonBuffer::PreLoad() {")
@@ -125,7 +129,7 @@ def main():
         + texture.block("void D3D9CommonTexture::PreLoadSubresource("))
     header = Source(drv / "d3d9/d3d9_common_texture.h")
     (out / "texture_state.inc").write_text("".join(header.block(a) for a in (
-        "void DestroyBuffer() {", "void SetNeedsReadback(", "void MarkAllNeedReadback() {",
+        "void DestroyBuffer() {", "void SetNeedsReadback(", "void DropPendingUpload(", "void MarkAllNeedReadback() {",
         "void AddDirtyBox(", "void ClearDirtyBoxes() {", "const D3DBOX& GetDirtyBox(")))
 
     buffer = Source(drv / "d3d9/d3d9_common_buffer.h")

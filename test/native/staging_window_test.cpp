@@ -38,6 +38,7 @@
 #include "../../driver/util/util_bit.h"
 #include "../../driver/mtl/mtl_types.h"
 #include "../../driver/util/util_fenced_pool.h"
+#include "../../driver/util/util_flags.h"
 #include "../../driver/util/util_flush.h"
 #include "../../driver/util/util_image_math.h"
 #include "../../driver/util/util_likely.h"
@@ -58,7 +59,10 @@ namespace dxvk {
   constexpr HRESULT D3D_OK = 0, D3DERR_OUTOFVIDEOMEMORY = -1, D3DERR_INVALIDCALL = -2, D3DERR_WASSTILLDRAWING = -3;
   constexpr DWORD D3DLOCK_READONLY = 0x10u, D3DLOCK_NOOVERWRITE = 0x1000u, D3DLOCK_DISCARD = 0x2000u,
                   D3DLOCK_DONOTWAIT = 0x4000u, D3DLOCK_NO_DIRTY_UPDATE = 0x8000u;
-  constexpr DWORD D3DUSAGE_WRITEONLY = 0x8u, D3DUSAGE_DYNAMIC = 0x200u;
+  constexpr DWORD D3DUSAGE_WRITEONLY = 0x8u, D3DUSAGE_DYNAMIC = 0x200u,
+                  D3DUSAGE_RENDERTARGET = 0x1u, D3DUSAGE_DEPTHSTENCIL = 0x2u;
+  enum : uint32_t { D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE, RenderStateCount };
+  constexpr uint32_t ColorWriteIndex(uint32_t) { return D3DRS_COLORWRITEENABLE; }
   enum D3DPOOL { D3DPOOL_DEFAULT, D3DPOOL_MANAGED };
   inline bool IsPoolManaged(D3DPOOL pool) { return pool == D3DPOOL_MANAGED; }
   struct D3DBOX { UINT Left, Top, Right, Bottom, Front, Back; };
@@ -207,8 +211,9 @@ namespace dxvk {
   }
 
   struct MtlTextureView { };
+  struct MtlRenderTargets { Rc<MtlTextureView> color[4], depthStencil; };
   struct MtlTexture {
-    struct Info { MtlFormat format; MtlExtent3D extent; uint32_t mipLevels, numLayers; } m_info;
+    struct Info { MtlFormat format; MtlExtent3D extent; uint32_t mipLevels, numLayers, sampleCount = 1u; } m_info;
     std::vector<std::vector<uint8_t>> mem;   // per layer and mip
     MtlTexture(const Info& i) : m_info(i), mem(i.numLayers * i.mipLevels) {
       for (size_t n = 0u; n < mem.size(); n++) {
@@ -220,6 +225,8 @@ namespace dxvk {
     const MtlFormatInfo* formatInfo() const { return lookupFormatInfo(m_info.format); }
     MtlExtent3D mipLevelExtent(uint32_t mip) const { return util::computeMipLevelExtent(m_info.extent, mip); }
   };
+
+  using MtlImageInfo = MtlTexture::Info;
 
   struct Sim;
   namespace sync {
@@ -242,6 +249,7 @@ namespace dxvk {
                              MtlExtent3D extent, const Rc<MtlBuffer>& src, MtlDeviceSize srcOffset,
                              uint32_t, uint32_t, MtlFormat);
     void generateMipmaps(const Rc<MtlTextureView>&, int);
+    void bindRenderTargets(MtlRenderTargets&&, MtlAspectMask) { }
     void draw(const Rc<MtlBuffer>& buffer, size_t offset, const std::vector<uint8_t>& expected);
     void draw(const Rc<MtlTexture>& image, uint32_t subresource, const std::vector<uint8_t>& expected);
   };
@@ -479,12 +487,12 @@ namespace dxvk {
   enum D3D9_COMMON_TEXTURE_MAP_MODE { D3D9_COMMON_TEXTURE_MAP_MODE_BACKED };
 
   // Even widths, so that a row's pitch is its texels. All subresources are in one CPU buffer.
-  struct D3D9_COMMON_TEXTURE_DESC { UINT Width, Height, Depth, MipLevels, ArraySize; D3DPOOL Pool; int Format; };
+  struct D3D9_COMMON_TEXTURE_DESC { UINT Width, Height, Depth, MipLevels, ArraySize; D3DPOOL Pool; int Format; DWORD Usage; };
   class D3D9CommonTexture {
   public:
     D3D9CommonTexture(D3D9DeviceEx* device, UINT size, UINT mips, UINT faces, D3DPOOL pool,
-                      bool autogen = false, bool convert = false)
-    : m_device(device), m_desc { size, size, 1u, mips, faces, pool, 0 }, m_autogen(autogen), m_convert(convert) {
+                      bool autogen = false, bool convert = false, DWORD usage = 0u)
+    : m_device(device), m_desc { size, size, 1u, mips, faces, pool, 0, usage }, m_autogen(autogen), m_convert(convert) {
       const MtlFormat format = convert ? MtlFormat::RGBA8Unorm : MtlFormat::R16Unorm;
       m_image = std::make_shared<MtlTexture>(MtlTexture::Info { format, GetExtent(), mips, faces });
       for (UINT i = 0u; i < CountSubresources(); i++) {
@@ -517,6 +525,8 @@ namespace dxvk {
     D3DRESOURCETYPE GetType() const { return m_desc.ArraySize > 1u ? D3DRTYPE_CUBETEXTURE : D3DRTYPE_TEXTURE; }
     D3D9_COMMON_TEXTURE_MAP_MODE GetMapMode() const { return D3D9_COMMON_TEXTURE_MAP_MODE_BACKED; }
     bool IsManaged() const { return IsPoolManaged(m_desc.Pool); }
+    bool IsNull() const { return false; }
+    bool HasBeenTransitionedToHazardLayout() const { return false; }
     bool IsDynamic() const { return false; }
     bool IsAutomaticMip() const { return m_autogen; }
     Rc<MtlTextureView> GetSampleView(bool) const { return nullptr; }
@@ -554,6 +564,21 @@ namespace dxvk {
   };
 
   inline D3D9CommonTexture* GetCommonTexture(D3D9CommonTexture* texture) { return texture; }
+
+  using IDirect3DBaseTexture9 = D3D9CommonTexture;
+  struct D3D9Surface {
+    D3D9CommonTexture* texture;
+    UINT               subresource;
+    D3D9CommonTexture* GetCommonTexture() const { return texture; }
+    D3D9CommonTexture* GetBaseTexture() const { return texture; }
+    UINT GetSubresource() const { return subresource; }
+    UINT GetMipLevel() const { return subresource % texture->Desc()->MipLevels; }
+    Rc<MtlTextureView> GetRenderTargetView(bool) const { return nullptr; }
+    Rc<MtlTextureView> GetDepthStencilView(bool) const { return nullptr; }
+  };
+  inline D3D9CommonTexture* GetCommonTexture(D3D9Surface* s) { return s ? s->texture : nullptr; }
+
+  enum class D3D9DeviceDirtyFlag { Framebuffer };
 
   enum class D3D9CmdType { None };
   enum class D3D9DeviceLostState { Ok };
@@ -681,19 +706,49 @@ namespace dxvk {
       MarkBufferNeedsUpload(&b);
     }
 
-    // What LockImage leaves behind: the box, the bits and the bytes.
-    void lockTexture(D3D9CommonTexture& t, UINT face, UINT mip) {
+    // What LockImage leaves behind: the box, the bits and the bytes, read back where the driver does.
+    void lockTexture(D3D9CommonTexture& t, UINT face, UINT mip, size_t rows = ~size_t(0u)) {
       const UINT i = t.CalcSubresource(face, mip);
       CHECK(!t.GetLocked(i));
       t.CreateBuffer();
-      t.SetNeedsReadback(i, false);
+      if (readsBack(&t, i)) {
+        FlushCsChunk();
+        while (sim.runCs()) { }
+        sim.submit();
+        sim.drain();
+        std::memcpy(t.GetData(i), t.GetImage()->mem[i].data(), t.GetImage()->mem[i].size());
+      }
       t.SetLocked(i, true);
       t.AddDirtyBox(nullptr, face);
       t.IsManaged() ? MarkTextureNeedsUpload(&t, i) : t.SetNeedsUpload(i, false);
-      const size_t size = size_t(t.GetExtentMip(i).width) * t.GetExtentMip(i).height * 2u;
+      const size_t size = size_t(t.GetExtentMip(i).width) * std::min<size_t>(t.GetExtentMip(i).height, rows) * 2u;
       for (size_t n = 0u; n < size; n++)
         static_cast<uint8_t*>(t.GetData(i))[n] = t.app[t.offset(i) + n] = uint8_t(rng());
     }
+    bool readsBack(D3D9CommonTexture* pResource, UINT Subresource) {
+      const auto& desc = *pResource->Desc();
+      const DWORD Flags = 0u;
+#include "lock_readback.inc"
+      return needsReadback;
+    }
+
+    void bindTarget(D3D9Surface* s, bool depth) {
+      m_state.renderTargets[0].surface = depth ? nullptr : s;
+      m_state.depthStencil.surface     = depth ? s : nullptr;
+      m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
+    }
+    // A draw or a Clear that covers the bound target.
+    void render(const D3D9Surface& s, uint8_t value) {
+      if (m_dirty.test(D3D9DeviceDirtyFlag::Framebuffer))
+        BindFramebuffer();
+      auto& t = *s.texture;
+      const MtlExtent3D e = t.GetExtentMip(s.subresource);
+      std::fill_n(t.app.begin() + t.offset(s.subresource), e.width * e.height * 2u, value);
+      EmitCs([cImage = t.GetImage(), i = s.subresource, value] (MtlContext* ctx) {
+        ctx->sim->open.work.push_back([=] { std::fill(cImage->mem[i].begin(), cImage->mem[i].end(), value); });
+      });
+    }
+
     HRESULT unlockTexture(D3D9CommonTexture& t, UINT face, UINT mip) { return balanced(UnlockImage(&t, face, mip)); }
 
     HRESULT updateTexture(D3D9CommonTexture* dstTexInfo, D3D9CommonTexture* srcTexInfo) {
@@ -814,7 +869,7 @@ namespace dxvk {
     HRESULT balanced(HRESULT hr) { CHECK(!m_mapped); return hr; }
     void TrackTextureMappingBufferSequenceNumber(D3D9CommonTexture*, UINT) { }
     bool IsTextureBoundAsAttachment(D3D9CommonTexture*) const { return false; }
-    struct Masks { uint32_t samplerMask = ~0u; };
+    struct Masks { uint32_t samplerMask = ~0u, rtMask = 1u; };
     Masks PSShaderMasks() const { return { }; }
     Masks VSShaderMasks() const { return { }; }
     HRESULT PrepareDraw(bool UploadVBOs, bool UploadIBO) {
@@ -822,6 +877,9 @@ namespace dxvk {
       return D3D_OK;
     }
     HRESULT UnlockImage(D3D9CommonTexture* pResource, UINT Face, UINT MipLevel);
+    void BindFramebuffer();
+    D3D9Surface* SceneSurface(D3D9Surface* s) const { return s; }
+    bool HasRenderTargetBound(uint32_t i) const { return m_state.renderTargets[i] != nullptr; }
     HRESULT UpdateTextureFromBuffer(D3D9CommonTexture* pDestTexture, D3D9CommonTexture* pSrcTexture,
       UINT DestSubresource, UINT SrcSubresource, MtlOrigin SrcOffset, MtlExtent3D SrcExtent, MtlOrigin DestOffset);
     HRESULT UploadManagedTextures(uint32_t mask);
@@ -870,15 +928,27 @@ namespace dxvk {
     struct { bool allowDiscard = true, ignoreDefaultBufferLockRange = false; uint32_t writeOnlyDemoteLocks = 0u;
              bool forceDrawTimeBufferUpload = false; } m_d3d9Options;
     struct Decl { uint32_t GetStreamMask() const { return ~0u; } } m_decl;
+    struct Target {
+      D3D9Surface* surface = nullptr;
+      D3D9Surface* ptr() const { return surface; }
+      D3D9Surface* operator -> () const { return surface; }
+      bool operator == (std::nullptr_t) const { return surface == nullptr; }
+      bool operator != (std::nullptr_t) const { return surface != nullptr; }
+    };
     struct {
+      std::array<Target, 4> renderTargets;
+      Target             depthStencil;
+      uint32_t           renderStates[RenderStateCount] = { 1u, 1u, 15u, 0u };
       struct { D3D9CommonBuffer* vertexBuffer = nullptr; } vertexBuffers[16];
       D3D9CommonBuffer*  indices = nullptr;
       D3D9CommonTexture* textures[16] = { };
       Decl*              vertexDecl = nullptr;
     } m_state;
-    struct { uint32_t bound = 0u, needsUpload = 0u, needsMipGen = 0u, textureDirty = 0u; } m_textureSlotTracking;
+    struct { uint32_t bound = 0u, needsUpload = 0u, needsMipGen = 0u, textureDirty = 0u,
+             hazardRT = 0u, hazardDS = 0u, unresolvableHazardRT = 0u, unresolvableHazardDS = 0u; } m_textureSlotTracking;
     struct { uint32_t bound = 0u, needsUpload = 0u; } m_vbSlotTracking;
     struct { uint32_t demoted = 0u; } m_lockWaits;
+    Flags<D3D9DeviceDirtyFlag> m_dirty;
     D3D9DeviceLostState       m_deviceLostState = D3D9DeviceLostState::Ok;
     bool                      m_memStats = false;
 
@@ -1274,6 +1344,20 @@ static void failedUnlockBuffer() {
   a.fixMapping();
   CHECK(dev.UnlockBuffer(&a) == D3D_OK && dev.charged() == 13u * K);
 
+  // A draw's upload ends the pending state too: what a refused Lock then marks isn't uploaded.
+  dev.bindVertexBuffer(3u, &a);
+  dev.upload(filler, 0u, 4u * K);
+  dev.writeDirty(a, 0u, 1u * K);
+  a.IncrementLockCount();
+  dev.failBlocks(Fail::Metal);
+  CHECK(dev.UnlockBuffer(&a) == D3DERR_OUTOFVIDEOMEMORY && a.NeedsUpload());
+  dev.failBlocks(Fail::None);
+  CHECK(dev.prepareDraw() == D3D_OK && a.DirtyRange().IsDegenerate());
+  dev.writeDirty(a, 0u, 1u * K);
+  CHECK(!a.NeedsUpload());
+  a.IncrementLockCount();
+  CHECK(dev.UnlockBuffer(&a) == D3D_OK);
+
   for (bool index : { false, true }) {
     D3D9CommonBuffer b(4u * K, false);
     index ? dev.bindIndexBuffer(&b) : dev.bindVertexBuffer(3u, &b);
@@ -1461,6 +1545,43 @@ static void failedUnlockTexture(uint32_t retry, bool convert, bool cube) {
   dev.finish();
 }
 
+// A lockable render target or depth-stencil whose Unlock failed. A partial Lock keeps the pending bytes, which
+// the image doesn't have; rendering to it, bound before or after the failure, replaces them.
+static void failedUnlockTarget(bool depth, bool boundBefore, bool rendered) {
+  D3D9DeviceEx dev(67u);
+  D3D9CommonTexture t(&dev, 16u, 2u, 1u, D3DPOOL_DEFAULT, false, false,
+    depth ? D3DUSAGE_DEPTHSTENCIL : D3DUSAGE_RENDERTARGET);
+  D3D9CommonBuffer filler(4u * K, false);
+  D3D9Surface target = { &t, 1u };
+  for (UINT mip = 0u; mip < 2u; mip++) {
+    dev.lockTexture(t, 0u, mip);
+    CHECK(dev.unlockTexture(t, 0u, mip) == D3D_OK);
+  }
+  dev.bindTexture(0u, &t);
+  if (boundBefore) {
+    dev.bindTarget(&target, depth);
+    dev.render(target, 0x11u);
+  }
+  dev.upload(filler, 0u, 4u * K);
+  dev.failBlocks(Fail::Metal);
+  for (UINT mip = 0u; mip < 2u; mip++) {
+    dev.lockTexture(t, 0u, mip);
+    CHECK(dev.unlockTexture(t, 0u, mip) == D3DERR_OUTOFVIDEOMEMORY && t.NeedsUpload(mip));
+  }
+  dev.failBlocks(Fail::None);
+  if (rendered) {
+    if (!boundBefore)
+      dev.bindTarget(&target, depth);
+    dev.render(target, 0x22u);
+    CHECK(!t.NeedsUpload(1u) && t.NeedsUpload(0u));
+    CHECK(dev.unlockTexture(t, 0u, 1u) == D3D_OK);   // nothing to unlock
+  }
+  dev.lockTexture(t, 0u, 1u, 2u);
+  CHECK(dev.unlockTexture(t, 0u, 1u) == D3D_OK);
+  CHECK(dev.drawBound() == D3D_OK && !t.NeedsAnyUpload());
+  dev.finish();
+}
+
 // UpdateTexture fails at the second face or mip: the source keeps every box, the destination counts as written
 // only where it is, and no mipmaps are generated. Another call copies everything.
 static void failedUpdateTexture(bool cube, bool convert, bool autogen) {
@@ -1619,6 +1740,8 @@ int main() {
     failedColorFill(fail);
   }
   failedUnlockBuffer();
+  for (uint32_t i = 0u; i < 8u; i++)
+    failedUnlockTarget(i & 1u, i & 2u, i & 4u);
   failedPreLoad();
   for (bool convert : { false, true }) {
     failedManagedTexture(false, convert, false);

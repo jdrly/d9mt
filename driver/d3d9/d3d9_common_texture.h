@@ -230,6 +230,12 @@ namespace dxvk {
         m_needsUpload.set(Subresource, false);
     }
 
+    // Rendering doesn't mark the readback: a renderable texture's Lock always reads back.
+    void DropPendingUpload(UINT Subresource) {
+      if (unlikely(NeedsUpload(Subresource)))
+        SetNeedsReadback(Subresource, true);
+    }
+
     bool NeedsReadback(UINT Subresource) const { return m_needsReadback.get(Subresource); }
 
     void MarkAllNeedReadback() { m_needsReadback.setAll(); m_needsUpload.clearAll(); }
