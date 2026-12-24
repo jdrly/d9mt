@@ -18,6 +18,11 @@ exceptions:
   requiring identical frames (#117, [gpu-4k.md](gpu-4k.md) §8). Its own runner is
   `scripts/run-hang-test.sh`.
 
+`code_msaa_resolve_fold` resolves MSAA depth and colour at 4x and 2x and then goes on using the
+samples. Only the `swtor` app profile folds the depth resolve into the pass that drew it, so a
+change to the resolves runs it with `VARIANT=appswtor` as well, and with
+`D9MT_APP_PROFILE=swtor VARIANT=debug` for Metal's validation of the folded store actions.
+
 The suite also runs with `MTL_DEBUG_LAYER=1`,
 `D9MT_NO_ATTACHMENT_OPT=1` and `d3d9.reproducibleCommandStream=True`, with
 `D9MT_EARLY_COMMIT=always` for a change to the submission path, and `D9MT_LIFETIME_CHECK=1`
@@ -348,7 +353,12 @@ its own that a later push doesn't cancel. Its jobs:
   `scripts/run-test-scripts.sh build-jobs` (`test-build-jobs.sh`, against `main`'s build scripts).
   DXVK's native headers come from DXVK v3.0.2.
   - `test-layout-cmp.py` runs `scripts/layout_cmp.py`: every struct of the bridge's headers has one
-    layout on x86_64 and ARM64EC Windows and on x86_64 and arm64 macOS.
+    layout on x86_64 and ARM64EC Windows and on x86_64 and arm64 macOS. It reads C++ headers too
+    (`.hpp`, or `-x c++`).
+  - `test-check-arm64ec.py` runs `scripts/check-arm64ec.py` on small made-up DLLs, one per fault it
+    must find in `d3d9.dll` or in `d9mtmetal.dll`.
+  - `test-cache-paths.py` checks the AIR cache's and the PSO archives' default paths for x86_64 and
+    for arm64, and that `D9MT_AIR_CACHE` and `D9MT_PSO_ARCHIVE_DIR` win on both.
   - `test-arm64ec-parity.sh` builds the driver's SSE and NEON paths for x86_64 and arm64 (the latter
     runs under qemu) and requires the same results.
   - `scripts/run-test-scripts.sh` has a table that puts every `scripts/test-*` in one lane:

@@ -50,6 +50,7 @@
 #include "pso_health.h"
 #include "metal_cache.h"
 #include "air_cache_lineage.h"
+#include "cache_paths.h"
 
 #if DXMT_APITRACE_METAL
 #include "apitrace/metal_capi.h"
@@ -6383,7 +6384,8 @@ _MTLDevice_newArgumentTable(void *obj) {
  *    <UUID>.metallib next to the URL (macOS 27, #191; Metal's own temporary
  *    by its name, not traced), so a start removes .metallib files older than
  *    600 s with d9mt's own .tmp files.
- * Archives live under <user cache dir>/d9mt/pso/os-<build>-<gpu>-c<identity>-t<T>/:
+ * Archives live under <user cache dir>/d9mt/pso/os-<build>-<gpu>-c<identity>-t<T>/
+ * (pso-arm64/ for an arm64 bridge, cache_paths.h):
  * the OS build, the GPU, the effective AIR identity's first 8 bytes
  * (d9mt_air_effective_identity: the codegen id or its lineage's identity) and
  * the AIR target term T (d9mtair_air_target), so a new AIR codegen or another
@@ -6674,7 +6676,7 @@ pso_archive_init(id<MTLDevice> device) {
     char buf[PATH_MAX];
     if (!confstr(_CS_DARWIN_USER_CACHE_DIR, buf, sizeof(buf)))
       return;
-    base = [[NSString stringWithUTF8String:buf] stringByAppendingPathComponent:@"d9mt/pso"];
+    base = [[NSString stringWithUTF8String:buf] stringByAppendingPathComponent:@D9MT_PSO_ARCHIVE_DEFAULT];
   }
   if (!base)
     return;

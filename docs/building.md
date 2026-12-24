@@ -97,6 +97,10 @@ ARCH=arm64 scripts/build-bridge.sh    # macOS: d9mtmetal.so, and d9mtmetal.dll a
   `ucrt` archive for your host), which the mingw-w64 packages can't replace: GCC has no ARM64EC
   target. Give its directory in `LLVM_MINGW` instead of putting it on `PATH`, where its x86_64
   compiler would replace mingw-w64's.
+- An arm64 bridge keeps its AIR cache and PSO archives apart from an x86_64 one's by default
+  (`air-cache-arm64.sqlite3` and `pso-arm64/`, [configuration.md](configuration.md#environment-variables)):
+  each would remove the other's entries. `D9MT_AIR_CACHE` and `D9MT_PSO_ARCHIVE_DIR` name one place
+  for both.
 - ARM64EC images carry x86_64's machine number. `scripts/check-arm64ec.py` tells them apart by
   their CHPE metadata, and checks that the driver imports `d9mtmetal.dll`.
 - These builds use `-ffp-contract=off`: clang fuses `a*b+c` into one rounding on ARM, and the x86

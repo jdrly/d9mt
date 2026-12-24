@@ -16,6 +16,8 @@ Local changes:
     AIR codegen id (docs/adr/0006-air-cache-keyed-on-codegen.md). unix/cache.c
     (DXMT's sqlite store) gains d9mt_cache_prepare: one transaction that adopts a
     lineage's predecessor table and drops every other cache_<n> table.
+  - unix/cache_paths.h (d9mt's own): the default paths of the AIR cache and the PSO
+    archives, separate for an arm64 bridge.
   - winecrt0_compat.c, wineunixlib.h: on ARM64EC the thunks reach the unix side
     through ntdll's exported __wine_unix_call_dispatcher, as an arm64 Wine's own
     winecrt0 does. That build is named d9mtmetal, not winemetal.
