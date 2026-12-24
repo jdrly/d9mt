@@ -257,12 +257,11 @@ namespace dxvk {
   class MtlStagingBuffer : public RcObject {
   public:
     MtlStagingBuffer() = default;
-    MtlStagingBuffer(Rc<MtlBuffer> buffer, MtlDeviceSize size)
-    : m_buffer(std::move(buffer)), m_size(size) { }
-
     MtlStagingBuffer(const Rc<MtlDevice>& device, MtlDeviceSize size);
 
-    void reinit(const Rc<MtlDevice>& device, MtlDeviceSize size);
+    // False when no block the CPU can write is available: it is then empty, and alloc() hands out
+    // and charges nothing.
+    bool reinit(const Rc<MtlDevice>& device, MtlDeviceSize size);
 
     MtlBufferSlice alloc(MtlDeviceSize size, MtlDeviceSize align = 256u) {
       MtlDeviceSize offset = (m_offset + align - 1u) & ~(align - 1u);

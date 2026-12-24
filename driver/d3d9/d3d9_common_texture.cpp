@@ -538,8 +538,8 @@ namespace dxvk {
       return;
 
     auto lock = m_device->LockDevice();
-    m_device->UploadManagedTexture(this);
-    m_device->MarkTextureUploaded(this);
+    if (SUCCEEDED(m_device->UploadManagedTexture(this)))
+      m_device->MarkTextureUploaded(this);
   }
 
 
@@ -547,8 +547,7 @@ namespace dxvk {
     if (IsManaged()) {
       auto lock = m_device->LockDevice();
 
-      if (NeedsUpload(Subresource)) {
-        m_device->FlushImage(this, Subresource);
+      if (NeedsUpload(Subresource) && SUCCEEDED(m_device->FlushImage(this, Subresource))) {
         SetNeedsUpload(Subresource, false);
 
         if (!NeedsAnyUpload())

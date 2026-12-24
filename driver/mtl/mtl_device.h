@@ -240,16 +240,19 @@ namespace dxvk {
     reinit(device, size);
   }
 
-  inline void MtlStagingBuffer::reinit(const Rc<MtlDevice>& device, MtlDeviceSize size) {
+  inline bool MtlStagingBuffer::reinit(const Rc<MtlDevice>& device, MtlDeviceSize size) {
     MtlBufferCreateInfo info = { };
     info.size      = size;
     info.usage     = MtlUsage::Staging;
     info.cpuAccess = MtlCpuAccess::Write;
     info.category  = MtlMemCategory::Staging;
     m_buffer = device ? device->createBuffer(info) : nullptr;
-    m_size   = size;
+    if (unlikely(m_buffer != nullptr && (!m_buffer->handle || m_buffer->mapPtr(0) == nullptr)))
+      m_buffer = nullptr;
+    m_size   = m_buffer != nullptr ? size : 0u;
     m_offset = 0u;
     m_stats  = { };
+    return m_buffer != nullptr;
   }
 
   class MtlAdapter : public RcObject {

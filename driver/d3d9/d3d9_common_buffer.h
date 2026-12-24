@@ -165,7 +165,10 @@ namespace dxvk {
     }
     inline uint32_t GetLockCount() const { return m_lockCount; }
 
-    inline bool NeedsUpload() const { return (m_desc.Pool != D3DPOOL_DEFAULT || m_uploadAtDraw) && m_mapMode != D3D9_COMMON_BUFFER_MAP_MODE_DIRECT && !m_dirtyRange.IsDegenerate(); }
+    // The upload of the last Unlock failed: a draw does it, unless a new Lock's Unlock will.
+    inline void SetUploadPending(bool state) { m_uploadPending = state; }
+
+    inline bool NeedsUpload() const { return (m_desc.Pool != D3DPOOL_DEFAULT || m_uploadAtDraw || (m_uploadPending && !m_lockCount)) && m_mapMode != D3D9_COMMON_BUFFER_MAP_MODE_DIRECT && !m_dirtyRange.IsDegenerate(); }
 
     void PreLoad();
 
@@ -235,6 +238,7 @@ namespace dxvk {
     bool                        m_needsReadback = false;
     D3D9_COMMON_BUFFER_MAP_MODE m_mapMode;
     bool                        m_uploadAtDraw = false;
+    bool                        m_uploadPending = false;
 
     Rc<MtlBuffer>              m_buffer;
     Rc<MtlBuffer>              m_stagingBuffer;

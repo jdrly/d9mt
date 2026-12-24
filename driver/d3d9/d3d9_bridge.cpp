@@ -70,11 +70,13 @@ namespace dxvk {
                             pDestPoint->y,
                             0 };
 
-    m_device->UpdateTextureFromBuffer(
+    HRESULT hr = m_device->UpdateTextureFromBuffer(
       srcTextureInfo, dstTextureInfo,
       src->GetSubresource(), dst->GetSubresource(),
       srcOffset, extent, dstOffset
     );
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     dstTextureInfo->SetNeedsReadback(dst->GetSubresource(), true);
 

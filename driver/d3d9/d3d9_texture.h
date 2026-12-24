@@ -100,8 +100,8 @@ namespace dxvk {
 
       auto lock = this->m_parent->LockDevice();
 
-      this->m_parent->MarkTextureMipsUnDirty(&m_texture);
-      this->m_parent->EmitGenerateMips(&m_texture);
+      if (SUCCEEDED(this->m_parent->EmitGenerateMips(&m_texture)))
+        this->m_parent->MarkTextureMipsUnDirty(&m_texture);
     }
 
     void STDMETHODCALLTYPE PreLoad() final {
