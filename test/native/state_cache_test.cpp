@@ -3057,6 +3057,11 @@ static void testShaderStoreFormat() {
 
   CHECK(storeOf({ }, &r).empty() && r.status == ParseStatus::Empty);
 
+  // No options at all: an empty vector has no data to compare (UBSan).
+  StoredShader none = in[0];
+  none.optionBytes = 0u;
+  CHECK(none.hasOptions({ }) && !none.hasOptions(StoreOptions) && !in[0].hasOptions({ }));
+
   // One damaged record is skipped, the ones around it are read.
   Bytes f = good;
   f[ShaderStoreHeaderSize + sizeof(ShaderRecordHead) + codes[0].size() + sizeof(ShaderRecordHead) + 9u] ^= 1u;
@@ -3151,6 +3156,20 @@ static void testShaderStoreSessions() {
   CHECK(r.stats.storedShaders == all && r.stats.shadersPrewarmed == all);
   CHECK(!r.stats.shadersWritten && readFile(store) == first);   // nothing new: not rewritten
   CHECK(!exists(cfg.file + ".prewarm"));
+
+  // The game was first with some of them: only the others are created for it.
+  {
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    Modules game(sc.ptr());
+    game.create(MtlShaderStage::Vertex, 100u);
+    game.create(MtlShaderStage::Fragment, 500u);
+    sc->setShaderFactory(game.factory());
+    CHECK(waitFor([&] { return sc->stats().shadersPrewarmed == all - 2u; }));
+    CHECK(sc->waitPrewarmIdle(10000u));
+    CHECK(game.byFactory == all - 2u && sc->stats().built == Modules::DrawCount);
+    sc->shutdown();
+  }
 
   // Without prewarm threads there is nothing to create them for.
   r = storeSession(storeConfig(cfg.file.substr(0u, cfg.file.rfind('/')), 0u));
@@ -3284,6 +3303,32 @@ static void testShaderStoreNewer() {
   r = storeSession(cfg);
   CHECK(!r.byFactory && r.stats.entries == Modules::DrawCount && r.stats.writes);
   CHECK(readFile(store) == newer);
+
+  // Not even when the crash-loop guard gives up on the cache file.
+  const std::string six = "d9mt-prewarm 1\ntrips 5\n";
+  writeFile(cfg.file + ".prewarm", Bytes(six.begin(), six.end()));
+  r = storeSession(cfg, 0u, 5u);
+  CHECK(r.stats.fileDropped && !r.byFactory && readFile(store) == newer);
+
+  // A newer d9mt takes over the cache file during the session: the next write notices, and no
+  // more bytecode is kept for a store that won't be written.
+  MtlStateCacheConfig live = storeConfig(tempDir());
+  live.writeDebounceMs = 0u;
+  FakeBackend be;
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, live);
+  waitLoaded(sc.ptr());
+  Modules game(sc.ptr());
+  game.render(be, 0u, 5u);
+  CHECK(waitFor([&] { return sc->stats().shadersWritten != 0u; }));
+  Bytes taken = readFile(live.file);
+  taken[8] = uint8_t(FormatVersion + 1u);
+  const Bytes before = readFile(live.file + ".shaders");
+  writeFile(live.file, taken);
+  CHECK(sc->storesShaders());
+  game.render(be, 5u, 10u);
+  CHECK(waitFor([&] { return !sc->storesShaders(); }));
+  sc->shutdown();
+  CHECK(readFile(live.file) == taken && readFile(live.file + ".shaders") == before);
 }
 
 // The crash-loop guard covers the creation of stored shaders, before any pipeline is in flight.

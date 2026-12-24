@@ -96,6 +96,7 @@ namespace dxvk {
     bool        shaderStore  = false; // D9MT_STATE_CACHE_SHADER_STORE=1 (docs/state-cache.md §3)
     std::vector<uint8_t> shaderOptions; // hashed after the bytecode into this session's shader SHA-1s
     uint32_t    shaderStoreBytes = statecache::DefaultShaderStoreBytes;
+    uint32_t    writeDebounceMs = 20'000u; // quiet time before a write; shorter in tests
     bool        noValidate   = false; // tests of the crash guard only (test builds: D9MT_STATE_CACHE_TEST_NO_VALIDATE=1)
   };
 

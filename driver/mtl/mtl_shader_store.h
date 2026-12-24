@@ -53,7 +53,7 @@ namespace dxvk::statecache {
     uint32_t       codeBytes   = 0u;
 
     bool hasOptions(const std::vector<uint8_t>& o) const {
-      return o.size() == optionBytes && !std::memcmp(o.data(), options, optionBytes);
+      return o.size() == optionBytes && std::equal(o.begin(), o.end(), options);
     }
   };
 

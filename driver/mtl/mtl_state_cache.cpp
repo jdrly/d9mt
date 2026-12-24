@@ -33,7 +33,6 @@ namespace dxvk {
 
   namespace {
 
-    constexpr auto     WriteDebounce     = std::chrono::seconds(20);
     constexpr auto     WriteMaxInterval  = std::chrono::seconds(300);
     constexpr auto     LogInterval       = std::chrono::seconds(60);
     constexpr size_t   MaxFileBytes      = 64u << 20;    // anything bigger is not ours
@@ -1182,7 +1181,7 @@ namespace dxvk {
       const auto now = Clock::now();
 
       if (m_dirty && !m_readOnly
-       && (now - m_lastChange >= WriteDebounce || now - m_lastWrite >= WriteMaxInterval))
+       && (now - m_lastChange >= std::chrono::milliseconds(m_config.writeDebounceMs) || now - m_lastWrite >= WriteMaxInterval))
         write();
 
       if (now - m_lastLog >= LogInterval)
@@ -1482,16 +1481,21 @@ namespace dxvk {
     const std::string path = shaderStorePath();
     removeStaleTemps(path);
 
-    // The guard gave up on the cache file. Creating these shaders may be what ended the
-    // sessions, so they go with it.
-    if (m_fileDropped.load())
-      removeFile(path);
-
     std::vector<uint8_t> data;
     readAll(path, data);
 
     std::vector<StoredShader> shaders;
-    const ShaderParseResult r = parseShaders(data, shaders);
+    ShaderParseResult r = parseShaders(data, shaders);
+
+    // The guard gave up on the cache file. Creating these shaders may be what ended the
+    // sessions, so they go with it. Not a newer d9mt's: this one never created those.
+    if (m_fileDropped.load() && r.status != ParseStatus::NewerVersion) {
+      removeFile(path);
+      shaders.clear();
+      data.clear();
+      r = ShaderParseResult();
+    }
+
     const size_t records = shaders.size();
 
     if (r.status == ParseStatus::NewerVersion) {
@@ -1545,6 +1549,10 @@ namespace dxvk {
         return stored.count(ref) || m_shaders.count(ref);
       });
 
+      // Those the game has created already need nothing more.
+      refs.erase(std::remove_if(refs.begin(), refs.end(),
+        [this] (const ShaderRef& ref) { return m_shaders.count(ref) != 0u; }), refs.end());
+
       // Counts as a prewarm job until every shader exists, so the queue isn't drained before.
       m_activeJobs++;
     }
@@ -1563,14 +1571,11 @@ namespace dxvk {
       if (m_stop.load())
         break;
 
-      auto s = stored.find(ref);
-      if (s == stored.end())
-        continue;   // the game created it already
-
+      const StoredShader* s = stored.at(ref);
       bool ok = false;
       try {
         ok = factory(ref.stage ? MtlShaderStage::Fragment : MtlShaderStage::Vertex,
-          s->second->code, s->second->codeBytes);
+          s->code, s->codeBytes);
       } catch (const std::exception& e) {
         Logger::warn(str::format("STATECACHE stored shader: ", e.what()));
       }
@@ -1831,6 +1836,8 @@ namespace dxvk {
       if (r.status == ParseStatus::NewerVersion) {
         m_readOnly = true;
         m_journalOn = false;
+        if (m_config.shaderStore)
+          stopShaderStore();   // never written again: keep no more bytecode
         Logger::info("STATECACHE write skipped: the file was written by a newer d9mt");
         return false;
       }

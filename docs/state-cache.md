@@ -525,7 +525,7 @@ index, ring; plain C++, unit-tested natively).
 - The crash-loop guard (§3) covers it. The marker is on disk before the first
   shader is created, with no pipeline named, so a session that dies there
   counts as a trip. A session without prewarm creates none, and when the guard
-  drops the cache file, the store goes with it.
+  drops the cache file, the store goes with it, unless a newer d9mt wrote it.
 - `shutdown()` joins the thread: it waits for at most the one shader being
   created.
 
@@ -733,7 +733,7 @@ STATECACHE shaders write shaders=230 new=18 capped=0 notKept=0 bytes=912344 ms=5
 - `shaders`: good records. `usable`: those with this session's shader options.
   `mismatched`: the bytecode doesn't have its SHA-1.
 - `created`: stored shaders created ahead of the game. `skipped`: no
-  prewarmable pipeline needs them, or lacks another shader.
+  prewarmable pipeline needs them, or lacks another shader, or the game was first.
 - `capped`: left out by the file's size cap. `notKept`: larger than one
   record may be, or no room in memory.
 - `status`: `ok`, `new` (no file), `bad-header`, `older-version`,

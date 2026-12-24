@@ -18,16 +18,18 @@ NATIVE="${DXVK_NATIVE:-$V2/DXVK-3.0-uptsream/include/native}"
 OUT="$(mktemp -d /tmp/d9mt-statecache-test.XXXXXX)"
 SRC=("$V2/test/native/state_cache_test.cpp" "$V2/driver/mtl/mtl_state_cache_core.cpp"
      "$V2/driver/mtl/mtl_state_cache.cpp")
-clang++ -x c -O2 -c "$V2/driver/util/sha1/sha1.c" -o "$OUT/sha1.o"   # the shader store's SHA-1
-SRC+=("$V2/driver/util/sha1/sha1_util.cpp" "$OUT/sha1.o")
+# The shader store's SHA-1, instrumented like the build it goes into.
+SRC+=("$V2/driver/util/sha1/sha1_util.cpp")
+clang++ -x c -O2 -c "$V2/driver/util/sha1/sha1.c" -o "$OUT/sha1.o"
+clang++ -x c -O1 -g -fsanitize=thread -c "$V2/driver/util/sha1/sha1.c" -o "$OUT/sha1-tsan.o"
 INC=(-I"$V2/driver" -I"$NATIVE/windows" -I"$NATIVE/directx")
 
 echo "[state-cache] plain -O2"
-clang++ -std=c++17 -O2 -g -Wall -Wno-unused-function "${INC[@]}" "${SRC[@]}" -o "$OUT/sct"
+clang++ -std=c++17 -O2 -g -Wall -Wno-unused-function "${INC[@]}" "${SRC[@]}" "$OUT/sha1.o" -o "$OUT/sct"
 "$OUT/sct"
 
 echo "[state-cache] ThreadSanitizer"
-clang++ -std=c++17 -O1 -g -fsanitize=thread "${INC[@]}" "${SRC[@]}" -o "$OUT/sct-tsan"
+clang++ -std=c++17 -O1 -g -fsanitize=thread "${INC[@]}" "${SRC[@]}" "$OUT/sha1-tsan.o" -o "$OUT/sct-tsan"
 TSAN_OPTIONS="halt_on_error=1" "$OUT/sct-tsan"
 
 echo "[state-cache] render-thread cost of recording"
