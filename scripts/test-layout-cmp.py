@@ -37,6 +37,8 @@ CXX_CASES = [
     ('C++: a base class, a template and a namespace', 0,
      '#include <stdint.h>\nnamespace n { struct b { uint32_t a; }; template<class T> struct v { T x; }; }\n'
      'struct s : n::b { n::v<uint64_t> c; enum class e : uint8_t { x } d; };'),
+    ('C++: a template of size_t', 0,
+     '#include <stddef.h>\ntemplate<class T> struct v { T x; }; struct s { v<size_t> a; };'),
     ('C++: a long in a base class', 1, 'struct b { long a; }; struct s : b { int c; };'),
     ('C++: a long in a template', 1, 'template<class T> struct v { T x; }; struct s { v<long> a; int b; };'),
 ]
@@ -46,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
         h.write_text(text + '\n')
         check(name, want, h)
     h = pathlib.Path(tmp) / 'cxx.h'
-    h.write_text(CXX_CASES[1][2] + '\n')
-    check(f'{CXX_CASES[1][0]}, in a .h with -x c++', 1, '-x', 'c++', h)
+    h.write_text(CXX_CASES[-1][2] + '\n')
+    check(f'{CXX_CASES[-1][0]}, in a .h with -x c++', 1, '-x', 'c++', h)
 print(f'[layout-cmp] {fails} failure(s)')
 sys.exit(1 if fails else 0)

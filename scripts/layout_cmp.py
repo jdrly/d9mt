@@ -39,11 +39,13 @@ def layouts(target, header, lang):
     res = {}
     for block in p.stdout.split('*** Dumping AST Record Layout')[1:]:
         block = block.strip('\n')
+        if TARGETS[target]:  # before the name is read: a template's has its arguments
+            block = re.sub(r'\blong( long)?\b', 'long long', block)
         name = re.match(r'\s*0 \| (.*)', block)[1]
         if re.search('__va_list|__NSConstantString|__stddef_max_align_t', name):  # clang's own
             continue
         # an unnamed record's name holds its header's path and line, which are the same everywhere
-        res[name] = re.sub(r'\blong( long)?\b', 'long long', block) if TARGETS[target] else block
+        res[name] = block
     return res
 
 
