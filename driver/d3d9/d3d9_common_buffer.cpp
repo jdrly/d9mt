@@ -8,14 +8,30 @@
 
 namespace dxvk {
 
+  // A GPU-only buffer has no CPU mapping.
+  static bool HasBacking(const Rc<MtlBuffer>& buffer, bool cpuVisible) {
+    return buffer != nullptr && buffer->handle
+      && (!cpuVisible || buffer->mapPtr(0) != nullptr);
+  }
+
+
   D3D9CommonBuffer::D3D9CommonBuffer(
           D3D9DeviceEx*      pDevice,
     const D3D9_BUFFER_DESC*  pDesc)
     : m_parent ( pDevice ), m_desc ( *pDesc ),
       m_mapMode(DetermineMapMode(pDevice->GetOptions())) {
+    // Throwing here skips the destructor, which would take a DEFAULT buffer off the losable
+    // counter it isn't on yet. The members release what was already created.
+    const bool staged = m_mapMode == D3D9_COMMON_BUFFER_MAP_MODE_BUFFER;
     m_buffer = CreateBuffer();
-    if (m_mapMode == D3D9_COMMON_BUFFER_MAP_MODE_BUFFER)
+    if (unlikely(!HasBacking(m_buffer, !staged)))
+      throw D3D9BufferAllocationError(str::format("D3D9: No memory for a buffer of ", m_desc.Size, " bytes"));
+
+    if (staged) {
       m_stagingBuffer = CreateStagingBuffer();
+      if (unlikely(!HasBacking(m_stagingBuffer, true)))
+        throw D3D9BufferAllocationError(str::format("D3D9: No memory for a staging buffer of ", m_desc.Size, " bytes"));
+    }
 
     m_allocation = GetMapBuffer()->storage();
 
@@ -134,6 +150,7 @@ namespace dxvk {
     info.size      = m_desc.Size;
     info.usage     = MtlUsage::None;
     info.cpuAccess = MtlCpuAccess::None;
+    info.requireHostMemory = true;
 
     if (m_desc.Type == D3DRTYPE_VERTEXBUFFER) {
       info.usage = info.usage | MtlUsage::VertexBuffer;
@@ -169,6 +186,7 @@ namespace dxvk {
     info.usage     = MtlUsage::Staging;
     info.cpuAccess = MtlCpuAccess::Write;
     info.category  = MtlMemCategory::VbIbStaging;
+    info.requireHostMemory = true;
 
     if (!(m_desc.Usage & D3DUSAGE_WRITEONLY))
       info.cpuAccess = MtlCpuAccess::Read;

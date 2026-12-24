@@ -264,6 +264,11 @@ that failure: who owns the host memory. `test/code_staging_window.c` is its coun
 on the GPU: dynamic vertex and index rings with managed uploads in between, past the window in every
 frame, each draw's pixel checked.
 
+`buffer_create_test` (in `run-native-tests.sh`, plain and under ASan/UBSan) runs the driver's own creation of
+vertex and index buffers, from the factories down to the backend (`test/native/buffer_create_extract.py` cuts it
+out), and fails each allocation in turn: the create returns `D3DERR_OUTOFVIDEOMEMORY`, leaves nothing behind and
+doesn't stop a later Reset, and the next create works.
+
 `fps_limiter_test` (in `run-native-tests.sh`, under ASan/UBSan and TSan) runs the DXVK limiter and its
 sleep, compiled as for Windows, on a fake clock and a fake `NtDelayExecution`: `PACE`'s limiter fields
 add up, the sleep is `wait` and the busy-wait stays in `d9mtBusy`, and with profiling the limiter reads
