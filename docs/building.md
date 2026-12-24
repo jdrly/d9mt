@@ -83,7 +83,8 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
 
 An arm64 Wine runs x64 games with an ARM64EC `d3d9.dll`. That driver uses a bridge of its own name,
 `d9mtmetal.dll` with `d9mtmetal.so`, so it can sit beside the x86_64 `winemetal` pair. The x86 and
-x64 builds don't change, and releases don't include this one yet.
+x64 builds don't change, and releases don't include this one yet; `main`'s builds are
+[published](#published-arm64-builds) on their own.
 
 ```bash
 export LLVM_MINGW=<llvm-mingw directory>
@@ -108,6 +109,24 @@ ARCH=arm64 scripts/build-bridge.sh    # macOS: d9mtmetal.so, and d9mtmetal.dll a
 - ARM64EC code sees `__x86_64__` defined next to `__arm64ec__`. Test `DXVK_ARCH_X86` or
   `DXVK_ARCH_ARM64` (`driver/util/util_bit.h`), never `__x86_64__` alone.
 - `PROFILE_INSTRUMENT=1` needs `rdtsc` and GCC, so it doesn't work here.
+
+### Published arm64 builds
+
+Every push to `main` publishes `d9mt-arm64-<commit>.tar.xz` and its `.sha256` on the pre-release
+[`arm64-builds`](https://github.com/jdrly/d9mt/releases/tag/arm64-builds)
+(`.github/workflows/arm64-builds.yml`). It is CI output to pin by commit and SHA-256, not a release:
+the 30 newest archives stay, and a published one is never replaced.
+
+- `aarch64-windows/d3d9.dll` (stripped) and `aarch64-windows/d9mtmetal.dll`, both ARM64EC, and
+  `aarch64-unix/d9mtmetal.so` for macOS 27 (stripped, signed ad hoc). Only the bridge carries Wine's
+  builtin marker.
+- `VERSION`: the commit, the Mach9 engine the bridge was checked against, the toolchain and the arm64
+  AIR codegen id, which isn't the x86_64 one.
+- The licenses a binary release must carry.
+
+A pull request builds and checks the same files and keeps them as artifacts for 7 days. The checks
+are `scripts/check-arm64ec.py` for the DLLs and `scripts/check-arm64-bridge.py` for `d9mtmetal.so`,
+which must find every Wine function it looks up in Mach9's `ntdll.so` and `winemac.so`.
 
 ## Release binaries
 

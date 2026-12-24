@@ -13,8 +13,9 @@ BASE = 0x1000  # the section's address
 fails = 0
 
 
-def dll(chpe=True, imports=None, exports=()):
-    """An x86_64 PE32+ image. imports: {dll: names}. chpe: does the load config have CHPE metadata?"""
+def dll(chpe=True, imports=None, exports=(), builtin=True):
+    """An x86_64 PE32+ image. imports: {dll: names}. chpe: does the load config have CHPE metadata?
+    builtin: does it carry Wine's marker?"""
     body = bytearray(0x140)  # the load config
     struct.pack_into('<I', body, 0, 0x140)
     struct.pack_into('<Q', body, 0xC8, 0x180001000 if chpe else 0)
@@ -38,7 +39,8 @@ def dll(chpe=True, imports=None, exports=()):
     struct.pack_into('<H', optional, 0, 0x20B)
     struct.pack_into('<I', optional, 108, 16)
     optional += b''.join(struct.pack('<II', *d) for d in directories)
-    header = b'MZ'.ljust(0x3C, b'\0') + struct.pack('<I', 0x40) + b'PE\0\0'
+    header = b'MZ'.ljust(0x3C, b'\0') + struct.pack('<I', 0x60)
+    header += (b'Wine builtin DLL' if builtin else b'').ljust(0x20, b'\0') + b'PE\0\0'
     header += struct.pack('<HHIIIHH', 0x8664, 1, 0, 0, 0, len(optional), 0x2022) + optional
     header += struct.pack('<8sIIIIIIHHI', b'.rdata', len(body), BASE, len(body), 0x400, 0, 0, 0, 0, 0)
     return header.ljust(0x400, b'\0') + bytes(body)
@@ -71,6 +73,8 @@ check('a bridge that imports winemetal.dll', 'd9mtmetal.dll: imports winemetal.d
       dll(imports={'winemetal.dll': ['a']}, exports=['a', 'b']))
 check('a DLL that imports nothing from the bridge', 'd3d9.dll: imports nothing', BRIDGE, BRIDGE)
 check('a bridge without an export the DLL needs', 'd9mtmetal.dll does not export b', DRIVER, dll(exports=['a']))
+check('a bridge without the builtin marker', 'd9mtmetal.dll: no Wine builtin marker', DRIVER,
+      dll(exports=['a', 'b'], builtin=False))
 check('a bridge that is no PE image', 'd9mtmetal.dll: not a PE image', DRIVER, b'MZ'.ljust(0x100, b'\0'))
 print(f'[check-arm64ec] {fails} failure(s)')
 sys.exit(1 if fails else 0)

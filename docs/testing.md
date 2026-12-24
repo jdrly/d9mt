@@ -356,7 +356,8 @@ its own that a later push doesn't cancel. Its jobs:
     layout on x86_64 and ARM64EC Windows and on x86_64 and arm64 macOS. It reads C++ headers too
     (`.hpp`, or `-x c++`).
   - `test-check-arm64ec.py` runs `scripts/check-arm64ec.py` on small made-up DLLs, one per fault it
-    must find in `d3d9.dll` or in `d9mtmetal.dll`.
+    must find in `d3d9.dll` or in `d9mtmetal.dll`. `test-check-arm64-bridge.py` does the same for
+    `scripts/check-arm64-bridge.py` and `d9mtmetal.so`.
   - `test-cache-paths.py` checks the AIR cache's and the PSO archives' default paths for x86_64 and
     for arm64, and that `D9MT_AIR_CACHE` and `D9MT_PSO_ARCHIVE_DIR` win on both.
   - `test-arm64ec-parity.sh` builds the driver's SSE and NEON paths for x86_64 and arm64 (the latter
@@ -369,8 +370,8 @@ its own that a later push doesn't cancel. Its jobs:
 - `driver-linux` builds `d3d9.dll` for x64 and x86 (one runner each) and `winemetal.dll` on
   `ubuntu-24.04` with Ubuntu's mingw-w64, and checks that each file is a PE image for its machine.
   A third runner builds the ARM64EC `d3d9.dll` and `d9mtmetal.dll` with llvm-mingw (pinned by
-  SHA-256) and checks them with `scripts/check-arm64ec.py`. Nothing in CI builds `d9mtmetal.so` or
-  runs an ARM64EC binary.
+  SHA-256) and checks them with `scripts/check-arm64ec.py`. Nothing in CI runs an
+  ARM64EC binary.
   It runs beside the macOS builds, which stay the reference: Ubuntu's GCC is older than
   Homebrew's.
 - `build` runs what needs macOS, on `xcode-27`, GitHub's macOS 27 image with Xcode 27. It restores
@@ -409,6 +410,18 @@ its own that a later push doesn't cancel. Its jobs:
 - `gate` always runs and passes only when every other job succeeded, so a ruleset can require it
   alone. A docs-only pull request skips `linux-tests`, `driver-linux`, `build` and
   `metallib-load`, and `gate` accepts that skip when `lint` says the pull request is one.
+
+The `arm64 builds` workflow (`.github/workflows/arm64-builds.yml`) runs beside it, on every pull
+request that changes more than documents and on every push to `main`:
+
+- `arm64-pe` builds the ARM64EC `d3d9.dll` and `d9mtmetal.dll` as `driver-linux` does, strips the
+  driver and checks both.
+- `arm64-bridge` builds the arm64 LLVM (cached) and `d9mtmetal.so` on `xcode-27`, and checks it with
+  `scripts/check-arm64-bridge.py` against Mach9's `ntdll.so` and `winemac.so`. It then compiles the
+  AIR corpus through that file for AIR target 27, and Metal must load every metallib
+  (`.github/metallib-load.sh`).
+- `publish-arm64` runs on a push to `main` alone and is the only job with write access. It
+  publishes the archive ([building.md](building.md#published-arm64-builds)).
 
 The hosted runners' GPU is the Apple Paravirtual device, which doesn't support Metal 4
 (`supportsFamily` is true for Mac2 only, and `newMTL4CommandQueue` returns nil). So nothing that
