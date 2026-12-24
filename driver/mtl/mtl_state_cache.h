@@ -84,9 +84,13 @@ namespace dxvk {
   struct MtlStateCacheConfig {
     std::string file;              // platform path of the cache file
     std::string displayPath;       // for log lines (the Unix path when known)
+    std::string seedFile;          // platform path of a read-only seed (D9MT_STATE_CACHE_SEED); empty = none
+    std::string seedDisplayPath;
     uint64_t    keySignature = 0u;
     uint32_t    threads      = 2u; // prewarm threads; 0 = record and load only
     uint32_t    maxEntries   = statecache::DefaultMaxEntries;
+    uint32_t    cpus         = 0u; // logical cores (statecache::renderWaitWorkers); 0 = unknown
+    bool        eagerPrewarm = false; // D9MT_STATE_CACHE_EAGER_PREWARM=1 (docs/state-cache.md §5)
     bool        noValidate   = false; // tests of the crash guard only (test builds: D9MT_STATE_CACHE_TEST_NO_VALIDATE=1)
   };
 
@@ -102,6 +106,7 @@ namespace dxvk {
    *  - one writer thread: load, record intake, merge and atomic writes
    *  - prewarm threads (lowest priority): function and PSO builds; they
    *    yield while urgent compiles are queued or the render thread waits
+   *    (with eagerPrewarm on more than 8 cores, only part of them for the latter)
    */
   class MtlStateCache : public RcObject {
 
@@ -164,6 +169,7 @@ namespace dxvk {
       bool     prewarmOff = false;     // GuardSkipTrips reached: no prewarm this session
       bool     fileDropped = false;    // GuardDropTrips reached: the file was dropped
       uint64_t journaled = 0u;         // records appended to the journal this session
+      uint64_t seeded = 0u;            // entries added from the seed at load
       uint64_t journalReplayed = 0u;   // journal records merged at load (a session that ended without writing)
     };
 
@@ -218,6 +224,7 @@ namespace dxvk {
     uint64_t                      m_loggedSum = 0u;
     uint32_t                      m_writeFailures = 0u;
     std::unordered_set<uint64_t>  m_dropped;   // identities of failed entries
+    std::unordered_set<uint64_t>  m_seedSkip;  // identities never taken from a seed again (seedSkipPath())
 
     // Journal (docs/state-cache-journal.md): every entry used this session, once, appended
     // after the intake that recorded it; folded into the main file and removed by write().
@@ -249,6 +256,7 @@ namespace dxvk {
     std::atomic<bool>     m_fileDropped = { false };
     std::atomic<uint32_t> m_loadTrips = { 0u };
     std::atomic<uint64_t> m_journalRecords = { 0u }, m_journalReplayed = { 0u };
+    std::atomic<uint64_t> m_seeded = { 0u };
 
     // Crash-loop guard: <file>.prewarm lists the entries whose prewarm jobs
     // are in flight (rewritten atomically at every job start, removed when
@@ -284,6 +292,8 @@ namespace dxvk {
 
     void writerMain();
     void load();
+    void mergeSeed(const std::unordered_set<uint64_t>& suspects);
+    void writeSeedSkip();
     void intake(bool final, MissProfile* profile);
     bool ingest(Record& r);
     bool write();
@@ -294,11 +304,12 @@ namespace dxvk {
     void prewarmMain(uint32_t index);
     bool prewarmOne(uint32_t index, const statecache::Entry& e, const ShaderSlot& vs, const ShaderSlot& ps);
     bool finishFunction(MtlShaderFunction* pFn);
-    bool yieldToRenderThread();
+    bool yieldToRenderThread(uint32_t index);
     void writeMarker();
     void clearMarkerIfDrained();
     std::string markerPath() const { return m_config.file + ".prewarm"; }
     std::string tripsPath() const { return m_config.file + ".trips"; }
+    std::string seedSkipPath() const { return m_config.file + ".seedskip"; }
 
     double seconds() const {
       return std::chrono::duration<double>(Clock::now() - m_t0).count();

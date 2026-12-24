@@ -306,8 +306,9 @@ Entry (fixed size, 384 bytes):
     lowered from 4096: every session's PSO archive captures every prewarmed
     pipeline (§12), and until the bridge keeps fewer archive sessions, the
     cap also bounds the archives.
-  - Over the cap, entries with the lowest `lastSession` are dropped first,
-    then the lowest `sessionsUsed`.
+  - Over the cap, seed entries no draw has used (`sessionsUsed` 0, below) are
+    dropped first, then entries with the lowest `lastSession`, then the
+    lowest `sessionsUsed`.
   - The cache keeps only a pointer to each announced shader, no reference:
     `RcObject` has no virtual destructor, so a type-erased `Rc` would be
     unsafe as the last owner. The D3D9 shader module set keeps every module
@@ -318,6 +319,38 @@ Entry (fixed size, 384 bytes):
     not meant to resist tampering, since nothing in the file is executed or
     trusted: a forged entry can only cause a wasted background build.
   - Entries whose build failed in the current d9mt are dropped.
+- **Read-only seed** (`D9MT_STATE_CACHE_SEED=<path>`, off by default): a
+  second `.d9mtstate` file, for example one shipped with a launcher, so that a
+  player's first session already has something to prewarm. It is the same
+  metadata as the player's own file (shader SHA-1s and `RenderPsoKey` bytes, no
+  shader code), and d9mt never writes to it.
+  - The writer thread reads it once, at load, after the player's file and
+    journal and after their cap. Nothing on the render thread knows about it.
+  - It passes the same checks: magic, version, `headerCheck`,
+    `keySignature`, every entry's `check`, `entryValid` and `psoStateValid`.
+    A missing, unreadable or rejected seed adds nothing, and a damaged or cut
+    one adds its good entries. Both log a warning, and the player's cache
+    works as without a seed.
+  - If the player's file is from a newer d9mt, the seed isn't read: that
+    session leaves the file alone and has no cache of its own to add to.
+  - Only entries the player's cache doesn't have are added, the seed's most
+    recently used first, while there is room under `D9MT_STATE_CACHE_MAX`. An
+    entry the player has keeps its counters.
+  - An added entry gets `sessionsUsed` 0 and the previous session as its
+    `lastSession`. So it is prewarmed for the next 32 sessions like any other,
+    counts as used only once a draw needs it, and is the first to go when
+    the cap is reached: a seed entry never pushes out one of the player's.
+  - Added entries are saved with the player's file at its next write.
+  - The crash-loop guard covers them. A read-only file would bring a bad
+    entry back at every launch, so `<file>.seedskip` (text, one identity
+    hash per line) names the entries never to take from a seed again: those in
+    flight when a session ended, those whose build failed before any draw
+    used them, and the whole seed when the guard drops the cache file. A draw
+    still records such a pipeline as usual. Deleting the file gives the seed
+    another chance.
+  - Every seeded pipeline goes into the session's PSO archive (§12), needed
+    or not, so a seed should hold what most players use rather than
+    everything ever seen.
 
 ## 4. Location
 
@@ -457,6 +490,18 @@ index, ring; plain C++, unit-tested natively).
   - At most one build in flight per prewarm thread.
   - Default 2 threads. The second only takes work while more than 32
     entries are ready. `D9MT_STATE_CACHE_THREADS` (0–4) overrides the count.
+- **Eager prewarm** (`D9MT_STATE_CACHE_EAGER_PREWARM=1`, off by default): an
+  experiment for games that create their shaders a few at a time, which
+  rarely have 32 pipelines ready. It changes two of the rules above:
+  - every worker takes work while at least 2 entries are ready;
+  - while the render thread waits for a compile, Macs with more than 8 cores
+    keep the first half of the workers (at least one) building
+    (`renderWaitWorkers`). Up to 8 cores they all pause, and a queued urgent
+    compile pauses them all on any Mac.
+
+  It stays off until it is measured on M1 to M5, including fanless Macs: the
+  core count is its only criterion, and there are fanless Macs with 10
+  cores. §12's numbers are from the default rules.
 
 ### Render thread (`RenderPsoCache::get`)
 - Unchanged on every hit path (`m_last`, the PSO MRU in `resolvePso`,
@@ -569,6 +614,9 @@ index, ring; plain C++, unit-tested natively).
 - `D9MT_STATE_CACHE_THREADS=<0..4>`: prewarm threads. `0` loads and records
   but never prewarms; this is the A/B switch.
 - `D9MT_STATE_CACHE_MAX=<64..16384>`: the entry cap (default 1024).
+- `D9MT_STATE_CACHE_SEED=<unix or Windows path>`: a read-only seed file
+  (§3). A relative path is ignored with a warning.
+- `D9MT_STATE_CACHE_EAGER_PREWARM=1`: the eager prewarm (§5).
 - A relative `D9MT_STATE_CACHE` (neither `/…` nor `X:\…` / `\\…`) is
   ignored with a warning, and the default location is used. Values of
   `_THREADS` and `_MAX` that aren't plain numbers leave the default.
@@ -584,6 +632,7 @@ Log lines (info level, so they show with Debug Logging; a few per session):
 
 ```
 STATECACHE load path=<unix path> status=ok entries=40 session=2 prewarmable=40 readyAtLoad=0 corrupt=0 truncated=0 invalid=1 (first: layout stride) capped=0 max=1024 threads=2 ms=3.8
+STATECACHE seed path=<unix path> status=ok entries=400 added=360 present=40 over=0 skipped=0 invalid=0 corrupt=0 truncated=0 ms=1.9
 STATECACHE the last session ended while prewarm builds were running (crash, kill, or exit without releasing the device; 1 in a row): dropped 2 in-flight entries, kept the rest
 STATECACHE prewarm t=0.83s built=399 dup=1 failed=0 skipped=0 buildMs=991 pausedMs=201
 STATECACHE write entries=400 bytes=153664 ms=1.7
@@ -593,6 +642,11 @@ STATECACHE use t=5s hits=399 late=0 misses=1 recorded=0 unrecorded=0 ringDrops=0
 - `status`: `ok`, `new` (no file), `bad-header`, `older-version`,
   `newer-version` (left alone, never written), `key-changed` (the
   `RenderPsoKey` layout or mapping changed; entries dropped).
+- The `seed` line comes only with `D9MT_STATE_CACHE_SEED`, as a warning when
+  something is wrong. `status` is one of the above except `new`, or
+  `missing`, `directory`, `unreadable`, `empty`. `present`: the player's cache has them
+  already. `over`: past the cap, or twice in the seed. `skipped`: named in
+  `<file>.seedskip`.
 - `prewarmable`: entries used within the last 32 sessions.
 - `invalid`: entries dropped at load by content validation (§3).
 - `boosts`: prewarm threads raised to normal priority for a late hit.
@@ -620,7 +674,7 @@ The writer compares against the database before inserting the miss. Only
 successful builds have been learned from earlier draws. Among keys with the
 same shader origins, both SHA-1s and link flag, it minimizes changed groups,
 then changed bytes, then key bytes in lexical order. The selected key's
-`source` is `loaded` if present at initial load (including journal replay)
+`source` is `loaded` if present at initial load (including journal replay and the seed)
 or `session` if learned later, including merges from other processes.
 
 Each class is `new-pair` (no candidate), `exact-existing` (no byte changed)
@@ -800,6 +854,11 @@ Other Metal layers:
   - the cap on the database, and on a file 300 entries above the default
     1024 (loaded capped, rewritten capped, the most recently used kept); a
     configured larger cap keeps them all;
+  - the read-only seed: into an empty and an existing cache, against the cap,
+    every kind of bad file, the crash-loop guard, and never a byte written to it;
+  - the prewarm workers, with the eager prewarm off and on: the burst that
+    engages the second one, and what a render wait and a queued urgent
+    compile pause at 8 and at 10 cores;
   - the location and limits from the environment: explicit dir or file,
     `=0`, an empty value, the cache dir next to the AIR cache, the
     `~/Library/Caches` fallback, neither (off), and the

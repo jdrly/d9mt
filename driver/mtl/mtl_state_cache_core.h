@@ -189,9 +189,17 @@ namespace dxvk::statecache {
     /// which proves it fine). True if erased.
     bool eraseUnlessUsedIn(const Entry& e, uint32_t session);
 
-    /// Drops the least recently used entries (lastSession, then
-    /// sessionsUsed) above `max`. Returns how many were dropped.
+    /// Drops entries above `max`: seed entries no draw has used first
+    /// (sessionsUsed 0), then the least recently used (lastSession, then
+    /// sessionsUsed). Returns how many were dropped.
     uint32_t applyCap(uint32_t max);
+
+    /// Adds seed entries (docs/state-cache.md §3) whose identity is missing, up to `max`
+    /// entries in all: the seed's most recently used first. Existing entries keep their place
+    /// and their counters. An added one gets sessionsUsed 0 (no draw here used it) and the
+    /// session before `session`, so the prewarm takes it and nothing mistakes it for a use in
+    /// this session. Returns how many were added.
+    uint32_t seed(std::vector<Entry> candidates, uint32_t session, uint32_t max);
 
     void clear() { m_entries.clear(); m_index.clear(); }
 
@@ -204,6 +212,22 @@ namespace dxvk::statecache {
     void    rebuildIndex();
 
   };
+
+  /// Ready pipelines that wake every prewarm worker but the first, which takes any; the second
+  /// value with D9MT_STATE_CACHE_EAGER_PREWARM=1.
+  constexpr uint32_t ExtraWorkerMinReady      = 33u;
+  constexpr uint32_t EagerExtraWorkerMinReady = 2u;
+
+  /// Eager prewarm pauses completely for a render-thread compile wait up to this many cores.
+  constexpr uint32_t FullPauseMaxCpus = 8u;
+
+  /// Eager prewarm: how many of `threads` workers (the first ones) carry on during such a wait.
+  /// cpus 0 = unknown.
+  constexpr uint32_t renderWaitWorkers(uint32_t cpus, uint32_t threads) {
+    if (cpus <= FullPauseMaxCpus || !threads)
+      return 0u;
+    return threads < 4u ? 1u : threads / 2u;
+  }
 
   /// A shader a pipeline needs: stage (0 = VS, 1 = PS), origin, SHA-1.
   struct ShaderRef {

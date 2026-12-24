@@ -197,6 +197,10 @@ The state cache's background rebuild, on `d9mt-prewarm` threads at the lowest pr
 `<file>.journal`: an append-only file of the records since the last write of the state cache, so
 they survive a kill or `ExitProcess` (`docs/state-cache-journal.md`).
 
+**State cache seed**
+A read-only state cache file (`D9MT_STATE_CACHE_SEED`) whose pipelines are added to the player's own
+cache at load, where it doesn't have them (`docs/state-cache.md` §3).
+
 **Key signature**
 The state cache file's hash of `RenderPsoKey`'s layout and a mapping version; a mismatch drops the
 file's entries, so a bump resets every player's state cache (`docs/state-cache.md` §2).
