@@ -316,13 +316,15 @@ jobs:
           python3 -I scripts/check-switches.py
 
       # The shipped library loads on macOS 27, and its arm64 code generator writes metallibs that
-      # Metal takes: checks.yml's AIR corpus step, for the arm64 bridge.
+      # Metal takes: checks.yml's AIR corpus step, for the arm64 bridge. Mach9's ntdll.so is in the
+      # process first, as in Wine, because the bridge looks up NtSetEvent when it loads.
       - name: AIR corpus through d9mtmetal.so
         run: |
           out="$RUNNER_TEMP/air-metallibs"
           mkdir -p "$out/t27"
           for bin in air/tests/bin/*.bin; do
-            if ! D9MT_AIR_MACOS=27 build/airlib-arm64/airlib_loopback dist/aarch64-unix/d9mtmetal.so \
+            if ! DYLD_INSERT_LIBRARIES="$PWD/toolchains/mach9/ntdll.so" D9MT_AIR_MACOS=27 \
+                   build/airlib-arm64/airlib_loopback dist/aarch64-unix/d9mtmetal.so \
                    "$bin" "$out/t27/$(basename "$bin" .bin).metallib" > "$RUNNER_TEMP/loopback.txt" 2>&1; then
               echo "::error::airlib_loopback failed on $bin"
               cat "$RUNNER_TEMP/loopback.txt"
@@ -366,7 +368,7 @@ jobs:
           grep -qx "commit: $COMMIT" dist/VERSION
           committed="$(sed -n 's/^committed: //p' dist/VERSION)"
           # an artifact keeps no modes
-          chmod -R u=rwX,go=rX dist
+          chmod -R a-x,u=rwX,go=rX dist
           chmod 755 dist/aarch64-unix/d9mtmetal.so
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$committed" -C dist -cJf "$NAME" \
             aarch64-windows/d3d9.dll aarch64-windows/d9mtmetal.dll aarch64-unix/d9mtmetal.so \
@@ -402,12 +404,13 @@ jobs:
           gh release upload "$RELEASE" "$NAME" --clobber
           gh release upload "$RELEASE" "$NAME.sha256"
 
-          # The 30 newest archives stay, each with its .sha256.
+          # The 30 newest archives stay, each with its .sha256. That one is deleted first: an archive
+          # left alone is found again by the next run, a .sha256 isn't.
           list
           { grep -E $'\td9mt-arm64-[0-9a-f]{40}\\.tar\\.xz$' "$RUNNER_TEMP/assets" || true; } |
             sort -r | tail -n +31 | cut -f3 > "$RUNNER_TEMP/old"
           awk -F '\t' 'NR == FNR { old[$1]; old[$1 ".sha256"]; next } $3 in old { print $2, $3 }' \
-            "$RUNNER_TEMP/old" "$RUNNER_TEMP/assets" |
+            "$RUNNER_TEMP/old" "$RUNNER_TEMP/assets" | sort -r -k2 |
             while read -r asset name; do
               echo "deleting $name"
               if ! gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset" &&
