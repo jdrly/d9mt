@@ -48,7 +48,10 @@ sed -E -n '/^  MtlAllocationImpl::~MtlAllocationImpl/,/^  }$/p; /^  Rc<.*> MtlDe
 TRACKER=(-I"$OUT" "$V2/test/native/residency_pso_test.cpp" "$SRC/driver/backend/mtl_residency.cpp")
 CACHE=("$V2/test/native/pso_residency_test.cpp" "$SRC/driver/backend/mtl_pso_cache.cpp"
        "$SRC/driver/backend/mtl_residency.cpp" "$SRC/driver/mtl/mtl_state_cache.cpp"
-       "$SRC/driver/mtl/mtl_state_cache_core.cpp")
+       "$SRC/driver/mtl/mtl_state_cache_core.cpp" "$SRC/driver/util/sha1/sha1_util.cpp")
+ASAN=("-fsanitize=address,undefined" -fno-sanitize-recover=undefined) TSAN=(-fsanitize=thread)
+sha1() { clang++ -x c -O1 -g "${@:2}" -c "$SRC/driver/util/sha1/sha1.c" -o "$OUT/$1.o"; }   # for CACHE
+sha1 sha1; sha1 sha1_asan "${ASAN[@]}"; sha1 sha1_tsan "${TSAN[@]}"
 fails=0
 names=() pids=()
 variant() { # <name> <compiler args...>: builds and runs one variant; its result goes to <name>.result
@@ -74,11 +77,11 @@ for t in TRACKER CACHE; do
   if [ $t = TRACKER ] && ! grep -q 'pipelineCreated' "$SRC/driver/backend/mtl_residency.h"; then
     echo "$n: skipped ($SRC has no MtlResidencyTracker::pipelineCreated)"; continue
   fi
-  if [ $t = TRACKER ]; then srcs=("${INC[@]}" "${TRACKER[@]}"); else srcs=("${INC[@]}" "${CACHE[@]}"); fi
-  start "$n" "${srcs[@]}"
+  if [ $t = TRACKER ]; then srcs=("${INC[@]}" "${TRACKER[@]}"); s=(); else srcs=("${INC[@]}" "${CACHE[@]}"); s=("$OUT/sha1"); fi
+  start "$n" "${srcs[@]}" "${s[@]/%/.o}"
   [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && continue
-  start "${n}_asan" -fsanitize=address,undefined -fno-sanitize-recover=undefined "${srcs[@]}"
-  start "${n}_tsan" -fsanitize=thread "${srcs[@]}"
+  start "${n}_asan" "${ASAN[@]}" "${srcs[@]}" "${s[@]/%/_asan.o}"
+  start "${n}_tsan" "${TSAN[@]}" "${srcs[@]}" "${s[@]/%/_tsan.o}"
 done
 # submission_abandon_test: the tracker's abandonment (it calls #63's API: not on a tree without it)
 n=submission_abandon_test

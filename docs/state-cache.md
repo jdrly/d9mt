@@ -90,7 +90,9 @@ Findings:
   - So **"rebuild when the matching shaders appear" is early enough**: the
     shaders exist 8 s before the first character-select PSO and ≥ 20 s
     before the world.
-  - No need to store shader copies, and no need for a debug counter.
+  - No need to store shader copies, and no need for a debug counter. That
+    holds for a game that creates its shaders up front. For one that creates
+    them during play, the shader store (§3) is an opt-in experiment.
 
 ### 1.3 What a state cache saves, per scenario
 
@@ -351,6 +353,57 @@ Entry (fixed size, 384 bytes):
   - Every seeded pipeline goes into the session's PSO archive (§12), needed
     or not, so a seed should hold what most players use rather than
     everything ever seen.
+- **Shader store** (`D9MT_STATE_CACHE_SHADER_STORE=1`, off by default):
+  `<file>.shaders`, the bytecode of the shaders the recorded pipelines use. A
+  game that creates its shaders during play, just before their first draw,
+  gives the prewarm no lead time: a pipeline can't be built until both its
+  shaders exist. With the store, the next launch creates them itself (§5).
+  - **It is local only.** The bytecode comes from the player's own copy of the
+    game. d9mt writes it on that Mac, reads it on that Mac and never sends it
+    anywhere. It must never be redistributed, not in a launcher, not as a
+    seed and not in a bug report. A seed holds SHA-1s and no shader code.
+  - Without the switch, d9mt neither reads nor writes nor deletes the file
+    and keeps no bytecode in memory.
+  - Format (`driver/mtl/mtl_shader_store.h`), little-endian:
+
+    ```
+    Header, 32 bytes:
+      char     magic[8]        "D9MTSHS\0"
+      uint32   version         1
+      uint32   headerSize      32
+      uint32   recordCount
+      uint32   reserved
+      uint64   headerCheck     64-bit FNV-1a of header bytes 0..23
+
+    Record, 48 bytes and then the bytecode:
+      uint64   check           64-bit FNV-1a of the rest of the record
+      uint8    stage           0 = VS, 1 = PS
+      uint8    optionBytes
+      uint8    reserved[2]
+      uint32   codeBytes       a multiple of 4, at most 256 KiB
+      uint8    sha[20]         SHA-1(bytecode, then options), as in the entries
+      uint8    options[12]     the D3D9ShaderOptions it was created with
+    ```
+  - A record is used only if its check matches **and** the SHA-1 computed
+    again from its bytecode and options is the one it is filed under. A bad
+    record is skipped and counted, a cut file keeps the records before the
+    cut, a bad header drops the file. None of that touches the state cache.
+  - A shader is written once a recorded pipeline names it, so shaders the game
+    only creates stay out of the file. It is written after the state cache
+    file, by the same atomic rename, and only when there is a new shader. The
+    write merges what is on disk, with the same small window between two
+    processes as the state cache file.
+  - Capped at 16 MiB, and the bytecode a session holds in memory until it is
+    written has the same cap. Over it, the shaders of the most recently used
+    pipelines stay. The default 1024 pipelines name at most 2048 shaders of a
+    few KB each.
+  - There is no journal for it: a game that exits without releasing its device
+    loses the shaders since the last write, and the next session stores them.
+  - A state cache file from a newer d9mt turns the store off for the session,
+    and nothing beside it is touched. So does a newer store alone, with
+    the state cache working as usual.
+  - Records with other shader options (another kind of vertex processing, say)
+    have identities the session can't produce. They stay in the file, unused.
 
 ## 4. Location
 
@@ -447,6 +500,34 @@ index, ring; plain C++, unit-tested natively).
 - The fixed-function module set announces its two ubershader functions.
 - Cost: one lookup per new shader (SWTOR: 1925 at startup), nothing per
   frame.
+
+### Stored shaders (`D9MT_STATE_CACHE_SHADER_STORE=1` only)
+- The writer thread reads the store after the load above, so it never delays
+  it, and waits for `setShaderFactory`. `D3D9DeviceEx`'s constructor calls that
+  last, because the thread starts in the middle of it. A constructor that
+  throws never gets there.
+- It then creates the stored shaders of every prewarmable entry whose shaders
+  are all in the store or created already, in the prewarm's order. An entry
+  that lacks one doesn't bring in the other.
+- The factory is `CreateShaderModule`, the function behind the game's own
+  create calls. The module goes into `D3D9ShaderModuleSet` under the same key
+  (stage and SHA-1), whoever comes first, under the set's lock. So the game's
+  later call finds that module and gets the same `D3D9ShaderProgram`:
+  - nothing is compiled twice, and there is one owner, the set, as for any
+    other shader;
+  - its functions are the ones the prewarm used, with the same library
+    handles, so a draw's `RenderPsoKey` is the prewarmed one and hits.
+- Its Phase A and functions run where a created shader's always do: on the
+  compile workers as prefetch work, or on the prewarm thread that needs them
+  first. Draws' urgent work goes before both.
+- With `D9MT_STATE_CACHE_THREADS=0` nothing is created; the store is still
+  kept up to date.
+- The crash-loop guard (§3) covers it. The marker is on disk before the first
+  shader is created, with no pipeline named, so a session that dies there
+  counts as a trip. A session without prewarm creates none, and when the guard
+  drops the cache file, the store goes with it, unless a newer d9mt wrote it.
+- `shutdown()` joins the thread: it waits for at most the one shader being
+  created.
 
 ### Prewarm (`d9mt-prewarm` threads, `ThreadPriority::Lowest`)
 - Ready entries come out ordered by first use in earlier sessions
@@ -573,7 +654,7 @@ index, ring; plain C++, unit-tested natively).
 | CS (render) | per PSO miss: registry adopt/insert, ring push | registry mutex, only on a miss |
 | Compile workers | unchanged (plus an atomic urgent count) | |
 | `d9mt-prewarm` × 2 | functions + PSO builds, lowest priority, yielding | state cache mutex to pop; registry |
-| `d9mt-statecache` | load, intake, merge, atomic writes, stats | file IO only here |
+| `d9mt-statecache` | load, intake, merge, atomic writes, stats; with the shader store, creating stored shaders | file IO only here; the module set's mutex per stored shader |
 
 ## 6. Interaction with the AIR cache and PSO archives
 
@@ -617,6 +698,8 @@ index, ring; plain C++, unit-tested natively).
 - `D9MT_STATE_CACHE_SEED=<unix or Windows path>`: a read-only seed file
   (§3). A relative path is ignored with a warning.
 - `D9MT_STATE_CACHE_EAGER_PREWARM=1`: the eager prewarm (§5).
+- `D9MT_STATE_CACHE_SHADER_STORE=1`: the local shader store (§3, §5). It stays
+  off until it is measured on M1 to M5.
 - A relative `D9MT_STATE_CACHE` (neither `/…` nor `X:\…` / `\\…`) is
   ignored with a warning, and the default location is used. Values of
   `_THREADS` and `_MAX` that aren't plain numbers leave the default.
@@ -639,6 +722,20 @@ STATECACHE write entries=400 bytes=153664 ms=1.7
 STATECACHE use t=5s hits=399 late=0 misses=1 recorded=0 unrecorded=0 ringDrops=0 hitBuildMs=991 | prewarm built=399 dup=1 failed=0 skipped=0 buildMs=991 pausedMs=201 boosts=0 ready=0 | entries=400 invalid=0 (final)
 ```
 
+With `D9MT_STATE_CACHE_SHADER_STORE=1` also (the numbers are made up):
+
+```
+STATECACHE shaders load path=<unix path>.shaders status=ok shaders=212 usable=212 corrupt=0 mismatched=0 truncated=0 ms=4.1
+STATECACHE shaders prewarm t=0.31s created=208 failed=0 skipped=4 ms=6.0
+STATECACHE shaders write shaders=230 new=18 capped=0 notKept=0 bytes=912344 ms=5.2
+```
+
+- `shaders`: good records. `usable`: those with this session's shader options.
+  `mismatched`: the bytecode doesn't have its SHA-1.
+- `created`: stored shaders created ahead of the game. `skipped`: no
+  prewarmable pipeline needs them, or lacks another shader, or the game was first.
+- `capped`: left out by the file's size cap. `notKept`: larger than one
+  record may be, or no room in memory.
 - `status`: `ok`, `new` (no file), `bad-header`, `older-version`,
   `newer-version` (left alone, never written), `key-changed` (the
   `RenderPsoKey` layout or mapping changed; entries dropped).
@@ -699,6 +796,7 @@ d3d9.dll only:
 | File | Change |
 |---|---|
 | `driver/mtl/mtl_state_cache_core.{h,cpp}` (new) | file format, parse/serialize, database (merge, use, cap), prewarm index, SPSC ring |
+| `driver/mtl/mtl_shader_store.h` (added later) | the shader store's file format |
 | `driver/mtl/mtl_state_cache.{h,cpp}` (new) | `MtlStateCache`: path resolution, threads, record, prewarm, Win32/POSIX file IO, stats |
 | `driver/mtl/mtl_types.h` | `MtlShaderStateId` |
 | `driver/mtl/mtl_context.h` | `MtlShaderFunction::stateId` (set once at creation, not copied when functions share a library) |

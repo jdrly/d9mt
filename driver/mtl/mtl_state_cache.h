@@ -2,11 +2,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "mtl_shader_store.h"
 #include "mtl_state_cache_core.h"
 #include "mtl_compile.h"
 #include "mtl_types.h"
@@ -91,6 +93,10 @@ namespace dxvk {
     uint32_t    maxEntries   = statecache::DefaultMaxEntries;
     uint32_t    cpus         = 0u; // logical cores (statecache::renderWaitWorkers); 0 = unknown
     bool        eagerPrewarm = false; // D9MT_STATE_CACHE_EAGER_PREWARM=1 (docs/state-cache.md §5)
+    bool        shaderStore  = false; // D9MT_STATE_CACHE_SHADER_STORE=1 (docs/state-cache.md §3)
+    std::vector<uint8_t> shaderOptions; // hashed after the bytecode into this session's shader SHA-1s
+    uint32_t    shaderStoreBytes = statecache::DefaultShaderStoreBytes;
+    uint32_t    writeDebounceMs = 20'000u; // quiet time before a write; shorter in tests
     bool        noValidate   = false; // tests of the crash guard only (test builds: D9MT_STATE_CACHE_TEST_NO_VALIDATE=1)
   };
 
@@ -127,6 +133,25 @@ namespace dxvk {
             MtlShaderStage        stage,
       const MtlShaderStateId&     id,
             MtlStateCacheShader*  pShader);
+
+    /// Creates a stored shader as the game's own create call would, so that
+    /// call finds it later, and announces it. False if it can't.
+    using ShaderFactory = std::function<bool(MtlShaderStage stage, const void* pCode, size_t size)>;
+
+    /// D9MT_STATE_CACHE_SHADER_STORE=1, and the store is usable.
+    bool storesShaders() const { return m_storeOn.load(std::memory_order_relaxed); }
+
+    /// Keeps a copy of a shader the game created, for the store. Any thread.
+    void storeShader(
+            MtlShaderStage        stage,
+      const MtlShaderStateId&     id,
+      const void*                 pCode,
+            size_t                size);
+
+    /// From now on the writer thread may create stored shaders that recorded
+    /// pipelines need. The factory runs on that thread until shutdown(), so
+    /// call this once everything it uses exists. No-op without the store.
+    void setShaderFactory(ShaderFactory factory);
 
     /// Render thread, once per miss of its PSO cache. pState: the PSO
     /// key bytes after the two library cookies (statecache::KeyBytes).
@@ -170,6 +195,10 @@ namespace dxvk {
       bool     fileDropped = false;    // GuardDropTrips reached: the file was dropped
       uint64_t journaled = 0u;         // records appended to the journal this session
       uint64_t seeded = 0u;            // entries added from the seed at load
+      bool     storeLoaded = false;    // the shader store was read (or there is none)
+      uint64_t storedShaders = 0u;     // good records in it at load
+      uint64_t shadersPrewarmed = 0u;  // stored shaders created ahead of the game
+      uint64_t shadersWritten = 0u;    // records in the store's last write
       uint64_t journalReplayed = 0u;   // journal records merged at load (a session that ended without writing)
     };
 
@@ -234,6 +263,19 @@ namespace dxvk {
     std::vector<statecache::Entry> m_journalPending;
     std::unordered_set<uint64_t>   m_journaled;              // identities journaled this session
 
+    // Shader store (docs/state-cache.md §3), <file>.shaders; nothing here is used without it.
+    std::atomic<bool>             m_storeOn = { false };
+    dxvk::mutex                   m_storeMutex;
+    // m_storeMutex. Only the writer thread removes elements, so it may read one it found
+    // without the lock.
+    std::unordered_map<statecache::ShaderRef, std::vector<uint8_t>, statecache::ShaderRefHash> m_newShaders;
+    size_t                        m_newShaderBytes = 0u;
+    std::unordered_set<statecache::ShaderRef, statecache::ShaderRefHash> m_knownShaders;   // on disk
+    // Writer thread only: the file at load, until its shaders are created.
+    std::vector<uint8_t>          m_storeData;
+    std::vector<statecache::StoredShader> m_storedShaders;
+    ShaderFactory                 m_shaderFactory;        // m_writerMutex
+
     dxvk::mutex                   m_writerMutex;
     dxvk::condition_variable      m_writerCond;
     bool                          m_stopWriter = false;   // m_writerMutex
@@ -257,6 +299,9 @@ namespace dxvk {
     std::atomic<uint32_t> m_loadTrips = { 0u };
     std::atomic<uint64_t> m_journalRecords = { 0u }, m_journalReplayed = { 0u };
     std::atomic<uint64_t> m_seeded = { 0u };
+    std::atomic<bool>     m_storeLoaded = { false };
+    std::atomic<uint64_t> m_storeRecords = { 0u }, m_shadersPrewarmed = { 0u }, m_shadersWritten = { 0u };
+    std::atomic<uint64_t> m_shadersNotKept = { 0u };   // too large, or no room in memory
 
     // Crash-loop guard: <file>.prewarm lists the entries whose prewarm jobs
     // are in flight (rewritten atomically at every job start, removed when
@@ -294,6 +339,10 @@ namespace dxvk {
     void load();
     void mergeSeed(const std::unordered_set<uint64_t>& suspects);
     void writeSeedSkip();
+    void loadShaderStore();
+    void prewarmStoredShaders(const ShaderFactory& factory);
+    void writeShaderStore();
+    void stopShaderStore();
     void intake(bool final, MissProfile* profile);
     bool ingest(Record& r);
     bool write();
@@ -306,10 +355,12 @@ namespace dxvk {
     bool finishFunction(MtlShaderFunction* pFn);
     bool yieldToRenderThread(uint32_t index);
     void writeMarker();
+    void writeMarkerLocked();   // m_markerMutex held
     void clearMarkerIfDrained();
     std::string markerPath() const { return m_config.file + ".prewarm"; }
     std::string tripsPath() const { return m_config.file + ".trips"; }
     std::string seedSkipPath() const { return m_config.file + ".seedskip"; }
+    std::string shaderStorePath() const { return m_config.file + ".shaders"; }
 
     double seconds() const {
       return std::chrono::duration<double>(Clock::now() - m_t0).count();

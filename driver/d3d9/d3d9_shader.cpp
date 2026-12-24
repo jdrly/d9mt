@@ -321,8 +321,12 @@ namespace dxvk {
     if (pShader)
       *pShader = result.first->second;
 
-    if (MtlStateCache* stateCache = pDevice->GetDXVKDevice()->stateCache())
+    if (MtlStateCache* stateCache = pDevice->GetDXVKDevice()->stateCache()) {
+      if (unlikely(stateCache->storesShaders()))
+        result.first->second.StoreBytecode(stateCache, pShaderBytecode);
+
       result.first->second.AnnounceToStateCache(stateCache);
+    }
 
     return D3D_OK;
   }

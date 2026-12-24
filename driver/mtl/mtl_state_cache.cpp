@@ -33,7 +33,6 @@ namespace dxvk {
 
   namespace {
 
-    constexpr auto     WriteDebounce     = std::chrono::seconds(20);
     constexpr auto     WriteMaxInterval  = std::chrono::seconds(300);
     constexpr auto     LogInterval       = std::chrono::seconds(60);
     constexpr size_t   MaxFileBytes      = 64u << 20;    // anything bigger is not ours
@@ -675,6 +674,14 @@ namespace dxvk {
       return ok ? statecache::JournalAppend::Ok : statecache::JournalAppend::Failed;
     }
 
+    ShaderRef shaderRef(MtlShaderStage stage, const MtlShaderStateId& id) {
+      ShaderRef ref;
+      ref.stage  = stage == MtlShaderStage::Vertex ? 0u : 1u;
+      ref.origin = id.origin;
+      std::memcpy(ref.sha, id.sha, sizeof(ref.sha));
+      return ref;
+    }
+
     const char* statusName(ParseStatus s) {
       switch (s) {
         case ParseStatus::Ok:           return "ok";
@@ -737,6 +744,7 @@ namespace dxvk {
 
     config.cpus = dxvk::thread::hardware_concurrency();
     config.eagerPrewarm = getEnv("D9MT_STATE_CACHE_EAGER_PREWARM") == "1";
+    config.shaderStore  = getEnv("D9MT_STATE_CACHE_SHADER_STORE") == "1";
 
     const std::string seed = getEnv("D9MT_STATE_CACHE_SEED");
 
@@ -806,6 +814,7 @@ namespace dxvk {
   MtlStateCache::MtlStateCache(MtlStateCacheBackend* pBackend, const MtlStateCacheConfig& config)
   : m_backend(pBackend), m_config(config) {
     m_config.threads = std::min(m_config.threads, MaxPrewarmThreads);
+    m_storeOn.store(m_config.shaderStore && m_config.shaderOptions.size() <= MaxShaderOptionBytes);
 
     m_writer = dxvk::thread([this] { writerMain(); });
     m_writer.set_priority(ThreadPriority::Lowest);
@@ -852,11 +861,7 @@ namespace dxvk {
     if (!id.origin || !pShader || m_stopped.load(std::memory_order_relaxed))
       return;
 
-    ShaderRef ref;
-    ref.stage  = stage == MtlShaderStage::Vertex ? 0u : 1u;
-    ref.origin = id.origin;
-    std::memcpy(ref.sha, id.sha, sizeof(ref.sha));
-
+    const ShaderRef ref = shaderRef(stage, id);
     uint32_t ready = 0u;
 
     { std::lock_guard lock(m_mutex);
@@ -875,6 +880,44 @@ namespace dxvk {
 
     if (ready)
       m_prewarmCond.notify_all();
+  }
+
+
+  void MtlStateCache::storeShader(
+          MtlShaderStage        stage,
+    const MtlShaderStateId&     id,
+    const void*                 pCode,
+          size_t                size) {
+    if (!storesShaders() || id.origin != uint8_t(Origin::D3D9) || m_stopped.load(std::memory_order_relaxed))
+      return;
+
+    const ShaderRef ref = shaderRef(stage, id);
+    const uint8_t* code = static_cast<const uint8_t*>(pCode);
+
+    std::lock_guard lock(m_storeMutex);
+
+    // Checked again: stopShaderStore() clears m_newShaders under this lock.
+    if (!storesShaders() || m_knownShaders.count(ref) || m_newShaders.count(ref))
+      return;
+
+    if (!storableSize(size) || m_newShaderBytes + size > m_config.shaderStoreBytes) {
+      m_shadersNotKept.fetch_add(1u, std::memory_order_relaxed);
+      return;
+    }
+
+    m_newShaders.emplace(ref, std::vector<uint8_t>(code, code + size));
+    m_newShaderBytes += size;
+  }
+
+
+  void MtlStateCache::setShaderFactory(ShaderFactory factory) {
+    if (!storesShaders())
+      return;
+
+    { std::lock_guard lock(m_writerMutex);
+      m_shaderFactory = std::move(factory);
+    }
+    m_writerCond.notify_all();
   }
 
 
@@ -977,6 +1020,11 @@ namespace dxvk {
 
     m_pendingRecords.clear();
 
+    if (m_config.shaderStore) {
+      stopShaderStore();
+      m_shaderFactory = nullptr;
+    }
+
     std::lock_guard lock(m_mutex);
     m_shaders.clear();
     m_index = PrewarmIndex();
@@ -1023,6 +1071,10 @@ namespace dxvk {
     s.journaled       = m_journalRecords.load();
     s.journalReplayed = m_journalReplayed.load();
     s.seeded          = m_seeded.load();
+    s.storeLoaded      = m_storeLoaded.load();
+    s.storedShaders    = m_storeRecords.load();
+    s.shadersPrewarmed = m_shadersPrewarmed.load();
+    s.shadersWritten   = m_shadersWritten.load();
     return s;
   }
 
@@ -1094,6 +1146,9 @@ namespace dxvk {
     nameThread("d9mt-statecache");
     load();
 
+    if (m_config.shaderStore)
+      loadShaderStore();
+
     std::unique_ptr<MissProfile> profile;
     if (dxvk::profileEnabled()) {
       profile = std::make_unique<MissProfile>();
@@ -1101,22 +1156,32 @@ namespace dxvk {
     }
 
     while (true) {
+      ShaderFactory factory;
+
       { std::unique_lock lock(m_writerMutex);
         // 250 ms normally; 20 ms right after a big intake, so a burst of
         // misses doesn't overflow the record ring.
         const auto poll = std::chrono::milliseconds(m_lastIntake >= 256u ? 20 : 250);
-        m_writerCond.wait_for(lock, poll, [this] { return m_stopWriter; });
+        m_writerCond.wait_for(lock, poll, [this] {
+          return m_stopWriter || (!m_storedShaders.empty() && m_shaderFactory);
+        });
 
         if (m_stopWriter)
           break;
+
+        if (!m_storedShaders.empty())
+          factory = m_shaderFactory;
       }
+
+      if (factory)
+        prewarmStoredShaders(factory);
 
       intake(false, profile.get());
 
       const auto now = Clock::now();
 
       if (m_dirty && !m_readOnly
-       && (now - m_lastChange >= WriteDebounce || now - m_lastWrite >= WriteMaxInterval))
+       && (now - m_lastChange >= std::chrono::milliseconds(m_config.writeDebounceMs) || now - m_lastWrite >= WriteMaxInterval))
         write();
 
       if (now - m_lastLog >= LogInterval)
@@ -1393,6 +1458,234 @@ namespace dxvk {
   }
 
 
+  void MtlStateCache::stopShaderStore() {
+    m_storeOn.store(false);
+
+    std::lock_guard lock(m_storeMutex);
+    m_newShaders.clear();
+    m_newShaderBytes = 0u;
+    m_knownShaders.clear();
+  }
+
+
+  void MtlStateCache::loadShaderStore() {
+    const auto t0 = Clock::now();
+
+    // A newer d9mt's cache: its files are left alone, the store included.
+    if (m_readOnly || !storesShaders()) {
+      stopShaderStore();
+      m_storeLoaded.store(true);
+      return;
+    }
+
+    const std::string path = shaderStorePath();
+    removeStaleTemps(path);
+
+    std::vector<uint8_t> data;
+    readAll(path, data);
+
+    std::vector<StoredShader> shaders;
+    ShaderParseResult r = parseShaders(data, shaders);
+
+    // The guard gave up on the cache file. Creating these shaders may be what ended the
+    // sessions, so they go with it. Not a newer d9mt's: this one never created those.
+    if (m_fileDropped.load() && r.status != ParseStatus::NewerVersion) {
+      removeFile(path);
+      shaders.clear();
+      data.clear();
+      r = ShaderParseResult();
+    }
+
+    const size_t records = shaders.size();
+
+    if (r.status == ParseStatus::NewerVersion) {
+      stopShaderStore();
+    } else {
+      // The game may have created some of them already.
+      std::lock_guard lock(m_storeMutex);
+      for (const StoredShader& s : shaders) {
+        m_knownShaders.insert(s.ref);
+        if (auto e = m_newShaders.find(s.ref); e != m_newShaders.end()) {
+          m_newShaderBytes -= e->second.size();
+          m_newShaders.erase(e);
+        }
+      }
+    }
+
+    // Shaders with other options have identities this session can't produce: kept, not created.
+    shaders.erase(std::remove_if(shaders.begin(), shaders.end(),
+      [this] (const StoredShader& s) { return !s.hasOptions(m_config.shaderOptions); }), shaders.end());
+    const size_t usable = shaders.size();
+
+    if (m_config.threads && !m_prewarmOff.load()) {
+      m_storeData     = std::move(data);   // the shaders point into its buffer, which moves along
+      m_storedShaders = std::move(shaders);
+    }
+
+    m_storeRecords.store(records);
+    m_storeLoaded.store(true);
+
+    const std::string line = str::format("STATECACHE shaders load path=", m_config.displayPath, ".shaders",
+      " status=", statusName(r.status), " shaders=", records, " usable=", usable,
+      " corrupt=", r.corrupt, " mismatched=", r.mismatched, " truncated=", r.truncated,
+      " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+
+    if (r.corrupt || r.mismatched || r.truncated || r.status == ParseStatus::BadHeader)
+      Logger::warn(line);
+    else
+      Logger::info(line);
+  }
+
+
+  void MtlStateCache::prewarmStoredShaders(const ShaderFactory& factory) {
+    const auto t0 = Clock::now();
+    std::unordered_map<ShaderRef, const StoredShader*, ShaderRefHash> stored;
+    for (const StoredShader& s : m_storedShaders)
+      stored.emplace(s.ref, &s);
+
+    std::vector<ShaderRef> refs;
+    { std::lock_guard lock(m_mutex);
+      refs = shadersToPrewarm(m_db.entries(), m_session, [&] (const ShaderRef& ref) {
+        return stored.count(ref) || m_shaders.count(ref);
+      });
+
+      // Those the game has created already need nothing more.
+      refs.erase(std::remove_if(refs.begin(), refs.end(),
+        [this] (const ShaderRef& ref) { return m_shaders.count(ref) != 0u; }), refs.end());
+
+      // Counts as a prewarm job until every shader exists, so the queue isn't drained before.
+      m_activeJobs++;
+    }
+
+    // The crash-loop guard: these compiles start before any prewarm job names a pipeline, so a
+    // session that ends in them counts as a trip without a suspect. Not after shutdown()
+    // removed the marker.
+    { std::lock_guard lock(m_markerMutex);
+      if (!refs.empty() && !m_stop.load())
+        writeMarkerLocked();
+    }
+
+    uint32_t created = 0u, failed = 0u;
+
+    for (const ShaderRef& ref : refs) {
+      if (m_stop.load())
+        break;
+
+      const StoredShader* s = stored.at(ref);
+      bool ok = false;
+      try {
+        ok = factory(ref.stage ? MtlShaderStage::Fragment : MtlShaderStage::Vertex,
+          s->code, s->codeBytes);
+      } catch (const std::exception& e) {
+        Logger::warn(str::format("STATECACHE stored shader: ", e.what()));
+      }
+
+      (ok ? created : failed)++;
+    }
+
+    const size_t usable = stored.size();
+    m_storedShaders = std::vector<StoredShader>();
+    m_storeData     = std::vector<uint8_t>();
+    m_shadersPrewarmed.store(created);
+
+    { std::lock_guard lock(m_mutex);
+      m_activeJobs--;
+    }
+    m_prewarmCond.notify_all();
+    clearMarkerIfDrained();
+
+    Logger::info(str::format("STATECACHE shaders prewarm t=", seconds(), "s created=", created,
+      " failed=", failed, " skipped=", usable - created - failed,
+      " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count()));
+  }
+
+
+  void MtlStateCache::writeShaderStore() {
+    const auto t0 = Clock::now();
+    const std::string path = shaderStorePath();
+
+    // Only shaders a recorded pipeline names are written; the others wait in memory.
+    const std::vector<ShaderRef> order = shadersByUse(m_db.entries());
+    std::unordered_map<ShaderRef, StoredShader, ShaderRefHash> shaders;
+
+    { std::lock_guard lock(m_storeMutex);
+      for (const ShaderRef& ref : order) {
+        auto e = m_newShaders.find(ref);
+        if (e == m_newShaders.end())
+          continue;
+
+        StoredShader s;
+        s.ref         = ref;
+        s.optionBytes = uint8_t(m_config.shaderOptions.size());
+        std::copy(m_config.shaderOptions.begin(), m_config.shaderOptions.end(), s.options);
+        s.code        = e->second.data();
+        s.codeBytes   = uint32_t(e->second.size());
+        shaders.emplace(ref, s);
+      }
+    }
+
+    if (shaders.empty())
+      return;
+
+    std::vector<ShaderRef> added;
+    for (const auto& s : shaders)
+      added.push_back(s.first);
+
+    // Merged with what is on disk now: other processes write it too.
+    std::vector<uint8_t> disk;
+    std::vector<StoredShader> onDisk;
+    readAll(path, disk);
+
+    if (parseShaders(disk, onDisk).status == ParseStatus::NewerVersion) {
+      stopShaderStore();
+      Logger::info("STATECACHE shaders write skipped: the store was written by a newer d9mt");
+      return;
+    }
+
+    for (const StoredShader& s : onDisk)
+      shaders.emplace(s.ref, s);
+
+    // The shaders of the most recently used pipelines first, then those no pipeline names, so
+    // the size cap drops the least useful ones.
+    std::vector<StoredShader> list;
+    list.reserve(shaders.size());
+    for (const ShaderRef& ref : order) {
+      if (auto s = shaders.find(ref); s != shaders.end()) {
+        list.push_back(s->second);
+        shaders.erase(s);
+      }
+    }
+    for (const StoredShader& s : onDisk) {
+      if (shaders.erase(s.ref))
+        list.push_back(s);
+    }
+
+    uint32_t written = 0u, capped = 0u;
+    const std::vector<uint8_t> bytes = serializeShaders(list, m_config.shaderStoreBytes, written, capped);
+
+    if (!writeAtomic(path, bytes)) {
+      stopShaderStore();
+      Logger::warn(str::format("STATECACHE shaders write failed: ", m_config.displayPath, ".shaders"));
+      return;
+    }
+
+    // Written, or less useful than everything that was: either way done with.
+    { std::lock_guard lock(m_storeMutex);
+      for (const ShaderRef& ref : added) {
+        auto e = m_newShaders.find(ref);
+        m_newShaderBytes -= e->second.size();
+        m_newShaders.erase(e);
+        m_knownShaders.insert(ref);
+      }
+    }
+
+    m_shadersWritten.store(written);
+    Logger::info(str::format("STATECACHE shaders write shaders=", written, " new=", added.size(),
+      " capped=", capped, " notKept=", m_shadersNotKept.load(), " bytes=", bytes.size(),
+      " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count()));
+  }
+
+
   bool MtlStateCache::ingest(Record& r) {
     if (!r.pso->isDone())
       return false;
@@ -1543,6 +1836,8 @@ namespace dxvk {
       if (r.status == ParseStatus::NewerVersion) {
         m_readOnly = true;
         m_journalOn = false;
+        if (m_config.shaderStore)
+          stopShaderStore();   // never written again: keep no more bytecode
         Logger::info("STATECACHE write skipped: the file was written by a newer d9mt");
         return false;
       }
@@ -1607,6 +1902,9 @@ namespace dxvk {
 
     Logger::info(str::format("STATECACHE write entries=", m_db.size(), " bytes=", bytes.size(),
       " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count()));
+
+    if (storesShaders())
+      writeShaderStore();
     return true;
   }
 
@@ -1778,6 +2076,11 @@ namespace dxvk {
     // on prewarm threads): it always names the jobs in flight, and comes
     // back if another process on the same file removed it.
     std::lock_guard lock(m_markerMutex);
+    writeMarkerLocked();
+  }
+
+
+  void MtlStateCache::writeMarkerLocked() {
     std::string text = str::format("d9mt-prewarm 1\ntrips ", m_trips, "\n");
 
     for (uint32_t i = 0u; i < m_config.threads; i++) {

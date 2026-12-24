@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -248,6 +249,18 @@ namespace dxvk::statecache {
 
   ShaderRef vsRef(const Entry& e);
   ShaderRef psRef(const Entry& e);
+
+  /// Valid and used within PrewarmSessions of `session`.
+  bool prewarmable(const Entry& e, uint32_t session);
+
+  /// For the shader store: the D3D9 shaders the entries name, each once, those
+  /// of the most recently used entries first (the cap's order).
+  std::vector<ShaderRef> shadersByUse(const std::vector<Entry>& entries);
+
+  /// For the shader store: the D3D9 shaders of the prewarmable entries whose
+  /// every shader is available, each once, in the prewarm's order.
+  std::vector<ShaderRef> shadersToPrewarm(const std::vector<Entry>& entries, uint32_t session,
+                                          const std::function<bool(const ShaderRef&)>& available);
 
   /// Which recorded pipelines have all their shaders. Shaders are announced
   /// as the game creates them; an entry becomes ready once every shader it
