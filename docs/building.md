@@ -44,6 +44,8 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
     is unset and `D9MT_NO_CCACHE` is not `1`. Only `-c` compiles are wrapped;
     `CCACHE_BASEDIR`, `CCACHE_NOHASHDIR=true` and `CCACHE_SLOPPINESS=time_macros`
     give cross-worktree direct hits without weakening header mtime checks.
+    `CCACHE_COMPILERCHECK=content` hashes the compiler itself, so an upgraded
+    compiler misses; for Apple's `clang` that needs ccache 4.13 or later.
   - Bare git mirror (`$D9MT_CACHE_DIR/mirrors/dxbc-spirv.git`): `fetch-deps.sh`
     seeds and locks a shared bare mirror for remote `DXBC_SPIRV_URL` clones
     (`--reference-if-able`), skips the mirror for local paths or

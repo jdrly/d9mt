@@ -72,6 +72,9 @@ d9mt_setup_ccache() {
     export CCACHE_BASEDIR="$basedir"
     export CCACHE_NOHASHDIR=true
     export CCACHE_SLOPPINESS=time_macros
+    # The default compares only size and mtime. On macOS, ccache 4.13 and later hash Xcode's
+    # compiler here, not the /usr/bin/clang shim.
+    export CCACHE_COMPILERCHECK=content
     D9MT_CCACHE=(ccache)
   fi
 }

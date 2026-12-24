@@ -59,7 +59,7 @@ if [ "$compile" = 1 ]; then
   : > "$REC/running/$$"
   n=$(ls "$REC/running" | wc -l | tr -d ' ')
   echo "$n|$name $(printf '%q ' "$@")" > "$(mktemp "$REC/cc/XXXXXX")"
-  sleep 0.2
+  sleep "$HOLD"
   rm -f "$REC/running/$$"
   # FAIL: the path suffix of the one source whose compile fails, like a compiler's error
   if [ -n "$FAIL" ] && [ "$src" != "${src%/"$FAIL"}" ]; then echo "$src:1:1: error: stand-in failure" >&2; exit 1; fi
@@ -110,11 +110,15 @@ variant() {  # <ref, or empty for this tree>: put its build scripts into the fix
 }
 
 # run <out> <script> [D9MT_JOBS value]: a fresh build/ and record; <out>/{rc,stdout,stderr,cc,seq,max,
-# flags}. FAIL (a source's path suffix) makes that compile fail.
+# flags}. FAIL (a source's path suffix) makes that compile fail. HOLD is how long a stand-in compile
+# lasts. A run at the default cap needs 0.2 s: one compile over a cap of 12 shows only when all 13
+# overlap, and at 0.02 s on 3 CPUs the first ends before the last starts. An explicit cap here is 1
+# or 2, where 0.02 s is enough.
 run() {
-  local out="$1" s="$2"; shift 2
+  local out="$1" s="$2" hold=0.02; shift 2
+  [ -n "${1-}" ] || hold=0.2
   rm -rf "$F/build" "$T/rec"; mkdir -p "$T/rec/running" "$T/rec/cc" "$out"; : > "$T/rec/seq"
-  env -i HOME="$HOME" PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" REC="$T/rec" FAIL="${FAIL:-}" ARCH=x64 SMOKE=0 \
+  env -i HOME="$HOME" PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" REC="$T/rec" FAIL="${FAIL:-}" HOLD="$hold" ARCH=x64 SMOKE=0 \
     LLVM_CONFIG="$T/bin/llvm-config" ${1+D9MT_JOBS="$1"} \
     "$BASH" "$F/scripts/$s" > "$out/stdout" 2> "$out/stderr"
   echo $? > "$out/rc"

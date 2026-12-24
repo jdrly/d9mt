@@ -43,6 +43,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      perf_abba: ${{ steps.scope.outputs.perf_abba }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,12 +58,12 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            printf '%s\n' docs_only=false perf_abba=true >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mapfile -t files < <(git diff --name-only "$BASE_SHA...$HEAD_SHA")
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            printf '%s\n' docs_only=false perf_abba=true >> "$GITHUB_OUTPUT"
             exit 0
           fi
           docs_only=true
@@ -72,8 +73,14 @@ jobs:
               *) docs_only=false; break ;;
             esac
           done
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "PR docs_only=$docs_only (${#files[@]} changed files)"
+          perf_abba=false
+          for f in "${files[@]}"; do
+            case "$f" in
+              scripts/perf-abba.sh|scripts/test-perf-abba.sh|scripts/perf-compare.py) perf_abba=true; break ;;
+            esac
+          done
+          printf '%s\n' "docs_only=$docs_only" "perf_abba=$perf_abba" >> "$GITHUB_OUTPUT"
+          echo "PR docs_only=$docs_only perf_abba=$perf_abba (${#files[@]} changed files)"
 
       # No shellcheck over scripts/ yet: the tree has 17 warnings under `shellcheck -S warning`
       # (0.11.0, 2026-11-12). actionlint runs shellcheck on the run blocks below.
@@ -98,7 +105,7 @@ jobs:
     # About 25 minutes with LLVM in the cache, about 50 when it has to build LLVM first.
     timeout-minutes: 90
     env:
-      CCACHE_MAXSIZE: 2G
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,9 +189,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/d9mt/ccache
-          key: ccache-xcode-27-v1-${{ github.sha }}
+          key: ccache-xcode-27-v2-${{ github.sha }}
           restore-keys: |
-            ccache-xcode-27-v1-
+            ccache-xcode-27-v2-
 
       - name: Fetch dxbc-spirv
         run: scripts/fetch-deps.sh
@@ -334,8 +341,11 @@ jobs:
           echo "DXVK_NATIVE=$RUNNER_TEMP/dxvk/include/native" >> "$GITHUB_ENV"
 
       # Every test script that needs no Wine and no GPU. All of them run, also after a failure;
-      # the step fails if any did.
+      # the step fails if any did. BENCH_ROUNDS is for test-state-cache.sh's benchmark, 0.3 s a round:
+      # it fails on a dropped or unrecorded record, never on its timing.
       - name: Test scripts
+        env:
+          BENCH_ROUNDS: ${{ github.event_name == 'pull_request' && '20' || '200' }}
         run: |
           tests=(
             scripts/test-air-versions.sh
@@ -483,8 +493,10 @@ jobs:
       # and wine): the caller's OLDPWD or SHLVL reaches the run. Three are the RUN_WRAPPER cases
       # with `nice -n 3`: the runner's shell runs at nice -10, so the runs show nice -10 without
       # the wrapper and -7 with it, and the test expects 0 and 3. The wrapper works there; the
-      # expectation doesn't. Not blocking until the test stops depending on its caller.
+      # expectation doesn't. Not blocking until the test stops depending on its caller, so a pull
+      # request runs it only when it changes the harness, the test or perf-compare.py.
       - name: test-perf-abba.sh (not blocking)
+        if: needs.lint.outputs.perf_abba == 'true'
         continue-on-error: true
         run: |
           if scripts/test-perf-abba.sh; then
@@ -504,8 +516,10 @@ jobs:
           D9MT_JOBS: 4
         run: scripts/test-build-deps.sh
 
+      # Only main saves: a pull request's cache is visible to that pull request alone, and pushes
+      # main's out of the repository's 10 GB.
       - name: Save ccache
-        if: steps.ccache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/d9mt/ccache
