@@ -49,7 +49,7 @@ TRACKER=(-I"$OUT" "$V2/test/native/residency_pso_test.cpp" "$SRC/driver/backend/
 CACHE=("$V2/test/native/pso_residency_test.cpp" "$SRC/driver/backend/mtl_pso_cache.cpp"
        "$SRC/driver/backend/mtl_residency.cpp" "$SRC/driver/mtl/mtl_state_cache.cpp"
        "$SRC/driver/mtl/mtl_state_cache_core.cpp" "$SRC/driver/util/sha1/sha1_util.cpp")
-ASAN=(-fsanitize=address,undefined -fno-sanitize-recover=undefined) TSAN=(-fsanitize=thread)
+ASAN=("-fsanitize=address,undefined" -fno-sanitize-recover=undefined) TSAN=(-fsanitize=thread)
 sha1() { clang++ -x c -O1 -g "${@:2}" -c "$SRC/driver/util/sha1/sha1.c" -o "$OUT/$1.o"; }   # for CACHE
 sha1 sha1; sha1 sha1_asan "${ASAN[@]}"; sha1 sha1_tsan "${TSAN[@]}"
 fails=0
