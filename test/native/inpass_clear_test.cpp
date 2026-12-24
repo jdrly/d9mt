@@ -57,6 +57,7 @@ namespace dxvk::backend {
     explicit Rc(std::shared_ptr<T> p) : m_p(std::move(p)) { }
     T* ptr() const { return m_p.get(); }
     T* operator->() const { return m_p.get(); }
+    T& operator*() const { return *ptr(); }
     bool operator==(std::nullptr_t) const { return m_p == nullptr; }
     bool operator!=(std::nullptr_t) const { return m_p != nullptr; }
     bool operator==(const Rc& o) const { return m_p == o.m_p; }

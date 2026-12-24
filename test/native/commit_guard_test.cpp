@@ -25,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -41,6 +42,48 @@
 #define unlikely(x) __builtin_expect(bool(x), 0)
 
 static int g_fail = 0;
+
+// Checks every render pass a fake context emits, in the order the GPU runs them.
+struct PassRules {
+  std::set<obj_handle_t> sampled;   // by the draws of the pass being emitted
+  std::set<std::pair<obj_handle_t, unsigned>> dropped;   // aspects (0 colour, 1 depth, 2 stencil) memory doesn't hold
+
+  const char* validateRenderPassInfo(const WMTRenderPassInfo& p, bool present) {
+    const auto resolves = [] (WMTStoreAction a) {
+      return a == WMTStoreActionMultisampleResolve || a == WMTStoreActionStoreAndMultisampleResolve;
+    };
+    // MTL_DEBUG_LAYER: "mixing MTLStoreActionStoreAndMultisampleResolve and
+    // MTLStoreActionMultisampleResolve store actions for the depth and stencil render pass
+    // attachments is not allowed". Without it the GPU corrupts whole blocks of samples.
+    if (p.depth.texture && p.stencil.texture && resolves(p.depth.store_action)
+     && resolves(p.stencil.store_action) && p.depth.store_action != p.stencil.store_action)
+      return "mixed depth and stencil resolve store actions";
+    if (!present) {
+      for (const auto& c : p.colors) {
+        if (c.resolve_texture && sampled.count(c.resolve_texture))
+          return "resolves colour into a texture its draws sample";
+      }
+      if (sampled.count(p.ds_resolve.depth_texture) || sampled.count(p.ds_resolve.stencil_texture))
+        return "resolves depth-stencil into a texture its draws sample";
+    }
+    const char* error = nullptr;
+    const auto use = [&] (const auto& a, unsigned aspect) {
+      if (!a.texture)
+        return;
+      if (a.load_action == WMTLoadActionLoad && dropped.count({ a.texture, aspect }))
+        error = "loads what an earlier pass dropped";
+      if (a.store_action == WMTStoreActionStore || a.store_action == WMTStoreActionStoreAndMultisampleResolve)
+        dropped.erase({ a.texture, aspect });
+      else
+        dropped.insert({ a.texture, aspect });
+    };
+    for (const auto& c : p.colors)
+      use(c, 0u);
+    use(p.depth, 1u);
+    use(p.stencil, 2u);
+    return error;
+  }
+};
 
 struct Counts {
   uint32_t timed = 0, fxRejects = 0;
@@ -605,7 +648,9 @@ static void testPresentFallback() {
       s.ctx.resolvePass(dst, src, region);
       const auto& color = s.ctx.encoded.colors[0];
       assert(color.texture == 1 && color.resolve_texture == 2);
-      assert(color.load_action == WMTLoadActionLoad && color.store_action == WMTStoreActionMultisampleResolve);
+      assert(color.load_action == WMTLoadActionLoad);
+      assert(color.store_action
+        == (present ? WMTStoreActionMultisampleResolve : WMTStoreActionStoreAndMultisampleResolve));
     }
   }
 }

@@ -10,6 +10,7 @@ import pathlib
 import sys
 
 METHODS = (
+    'shaderTextureSlots',
     'drawSamplesMatching',
     'drawSamplesTarget',
     'drawSamplesImage',

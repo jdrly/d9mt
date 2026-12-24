@@ -90,7 +90,8 @@ contents are a known clear value:
   the clear moves into the next pass's load action.
 - An MSAA color resolve (StretchRect) right after the pass that rendered the
   source becomes that pass's `StoreAndMultisampleResolve`, instead of a pass
-  of its own that loads every sample again.
+  of its own that loads every sample again. Not when the pass sampled the
+  destination: tiles would then read what other tiles already resolved.
 - With `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`, the pass still rendering into
   the auto depth-stencil at Present doesn't store it, and the next pass
   doesn't load it (wined3d discards it too). The `swtor` app profile does the

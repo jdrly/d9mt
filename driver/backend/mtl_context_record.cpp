@@ -1036,6 +1036,25 @@ namespace dxvk::backend {
     return false;
   }
 
+  uint32_t MtlContextImpl::shaderTextureSlots(const MtlShaderFunction& fn, uint32_t stage) const {
+    uint32_t slots = 0u;
+    if (!fn.abWords.empty()) {
+      for (const auto& e : fn.abWords) {
+        if (e.kind == MtlShaderFunction::AbWordKind::Texture && e.reg < 32u)
+          slots |= 1u << e.reg;
+      }
+    } else if (stage == 1u && fn.ffStageTextures) {
+      slots = (1u << kFfTextureStages) - 1u;
+    } else {
+      slots = ~0u;
+      for (uint32_t s = 0u; s < fn.textureDim.size(); s++) {
+        if (fn.textureDim[s] == MtlShaderFunction::NoTextureDim)
+          slots &= ~(1u << s);
+      }
+    }
+    return slots;
+  }
+
   bool MtlContextImpl::drawSamplesMatching(const PendingPass* scene, const MtlTexture* extraForbidden) const {
     auto forbidden = [&] (const MtlTexture* img) {
       if (img == nullptr)
@@ -1059,33 +1078,11 @@ namespace dxvk::backend {
       if (fn == nullptr)
         continue;
       const StageBindings& b = m_bindings[st];
-      if (!fn->ready()) {
-        // Conservative while shader reflection is still compiling.
-        for (const auto& t : b.textures) {
-          if (t != nullptr && forbidden(t->image.ptr()))
-            return true;
-        }
-        continue;
-      }
-      if (!fn->abWords.empty()) {
-        for (const auto& e : fn->abWords) {
-          if (e.kind == MtlShaderFunction::AbWordKind::Texture && e.reg < b.textures.size()
-           && b.textures[e.reg] != nullptr && forbidden(b.textures[e.reg]->image.ptr()))
-            return true;
-        }
-      } else if (st == 1u && fn->ffStageTextures) {
-        for (uint32_t s = 0u; s < kFfTextureStages; s++) {
-          if (b.textures[s] != nullptr && forbidden(b.textures[s]->image.ptr()))
-            return true;
-        }
-      } else {
-        for (uint32_t s = 0u; s < b.textures.size(); s++) {
-          if (!fn->textureDim.empty() && s < fn->textureDim.size()
-           && fn->textureDim[s] == MtlShaderFunction::NoTextureDim)
-            continue;
-          if (b.textures[s] != nullptr && forbidden(b.textures[s]->image.ptr()))
-            return true;
-        }
+      // Conservative while shader reflection is still compiling.
+      const uint32_t slots = fn->ready() ? shaderTextureSlots(*fn, st) : ~0u;
+      for (uint32_t s = 0u; s < b.textures.size(); s++) {
+        if (((slots >> s) & 1u) && b.textures[s] != nullptr && forbidden(b.textures[s]->image.ptr()))
+          return true;
       }
     }
     return false;
@@ -1888,6 +1885,7 @@ namespace dxvk::backend {
       m_pass.discardMask  = 0u;
       m_pass.hasReorderedVisits = false;
       m_pass.epoch        = ++m_attEpoch;
+      m_pass.sampledSlots = { };
       if (unlikely(prof::g_profEnabled)) {
         m_pass.openSerial = m_currentSerial;
         m_pass.openXfers  = m_splitXfers;
@@ -2586,6 +2584,12 @@ namespace dxvk::backend {
         AttSlot& b = decideSlot(kAttStencil, img, ss, eligible, m_pass.clearStencil);
         info.stencil.texture       = vimpl->owned.handle();
         info.stencil.load_action   = wmtLoad(b.d.load);
+        // Metal allows no mix of StoreAndMultisampleResolve and MultisampleResolve on depth and
+        // stencil: Apple GPUs then corrupt whole blocks of both the samples and the resolved depth.
+        if (resolve && a.d.store != b.d.store) {
+          a.d.store = b.d.store = attopt::Store::Store;
+          info.depth.store_action = dsStore(a);
+        }
         info.stencil.store_action  = dsStore(b);
         info.ds_resolve.stencil_texture = resolveTex;
         info.stencil.clear_stencil = b.d.loadFromState ? ss.value.stencil : m_pass.stencilClear;
@@ -2745,6 +2749,24 @@ namespace dxvk::backend {
     for (const auto& b : m_bindings) {
       for (const auto& t : b.textures) {
         if (t != nullptr && t->image.ptr() == img)
+          return true;
+      }
+    }
+    return false;
+  }
+
+
+  // Whether a draw of the open pass may have sampled `img`: such a pass can't resolve into it, since
+  // tiles are resolved while other tiles still draw. Unlike attSampled, a binding left over from an
+  // earlier pass counts only in a slot this pass's shaders read. A drawing visit inside the pass has
+  // a later epoch than the pass.
+  bool MtlContextImpl::passSampled(const MtlTexture* img) const {
+    if (static_cast<const MtlTextureImpl*>(img)->attSampledEpoch >= m_pass.epoch)
+      return true;
+    for (uint32_t st = 0u; st < 2u; st++) {
+      const auto& textures = m_bindings[st].textures;
+      for (uint32_t s = 0u; s < textures.size(); s++) {
+        if (((m_pass.sampledSlots[st] >> s) & 1u) && textures[s] != nullptr && textures[s]->image.ptr() == img)
           return true;
       }
     }
@@ -3118,10 +3140,9 @@ namespace dxvk::backend {
         const Rc<MtlTextureView>& bound = m_bindings[s].textures[slot];
         if (bound == view)
           continue;
-        // Unbound inside the open pass: attSampled can no longer tell that its draws sampled it.
-        if (unlikely(m_dsResolveDst != nullptr) && m_pass.active
-         && bound != nullptr && bound->image.ptr() == m_dsResolveDst)
-          m_dsResolveUnboundEpoch = m_pass.epoch;
+        // Unbound inside the open pass: the bindings no longer tell that its draws sampled it.
+        if (m_attOpt && m_pass.active && bound != nullptr && bound->image != nullptr)
+          static_cast<MtlTextureImpl*>(bound->image.ptr())->attSampledEpoch = m_pass.epoch;
         m_bindings[s].textures[slot] = view;
         m_bindings[s].dirtyTextures |= 1u << slot;
         changed = true;

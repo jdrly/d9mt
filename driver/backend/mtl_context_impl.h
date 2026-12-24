@@ -266,6 +266,7 @@ namespace dxvk::backend {
       uint8_t  resolveDsFilter = 0u;
       HeldCopy resolveDsCopy;
       uint64_t epoch = 0u;         // m_attEpoch when the pass started
+      std::array<uint32_t, 2> sampledSlots = { };  // MSAA pass: texture slots its draws' shaders read, per stage
       uint8_t  writtenMask = 0u;   // aspects (AttSlot index bits) a draw may have written
       bool     discardDs = false;  // the depth-stencil is discarded right after the pass
       uint8_t  discardMask = 0u;   // aspects (AttSlot index bits) a full clear overwrites right after the pass
@@ -604,11 +605,6 @@ namespace dxvk::backend {
     bool         m_shadowPoolWarned = false;    // logged once on shadow-map backing pool exhaustion
     uint32_t     m_shadowPoolSize = 12u;        // D9MT_SHADOW_POOL_SIZE (default 12)
     bool         m_foldDepthResolve = false;   // the app profile's foldDepthResolve, with the attachment optimization
-    // The last depth-stencil resolve's destination, never dereferenced: since m_dsResolveDstEpoch
-    // bindTexture notes the pass it was unbound in, so that a fold can rule out draws sampling it.
-    const MtlTexture* m_dsResolveDst = nullptr;
-    uint64_t     m_dsResolveDstEpoch = 0u;
-    uint64_t     m_dsResolveUnboundEpoch = 0u;
     bool         m_dropUnusedDs = false;       // the app profile's dropUnusedDepthAttachment, with the attachment optimization
     bool         m_clearDiscard = false;  // a clear that ends a pass discards what it clears (D9MT_CLEAR_DISCARD=0: off)
     uint64_t     m_attEpoch = 0u;
@@ -653,6 +649,8 @@ namespace dxvk::backend {
     void         attApplyAfter();
     uint8_t      attComputeWriteMask() const;
     bool         attSampled(const MtlTexture* img) const;
+    bool         passSampled(const MtlTexture* img) const;
+    uint32_t     shaderTextureSlots(const MtlShaderFunction& fn, uint32_t stage) const;
     // `why`: the operation that needs memory to hold the contents, for the
     // RESTORE attribution. `aspects`: the aspects it reads (sampling a
     // depth-stencil image reads depth only).

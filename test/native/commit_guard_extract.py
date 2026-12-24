@@ -99,12 +99,16 @@ def main():
             fold = ''.join(method(src, name) for name in (
                 'bindRenderTargets', 'realizeVisit', 'foldClear', 'clearRenderTarget', 'flushPendingClears',
                 'closePass', 'markVertexHazards', 'createPassEncoder', 'attApplyAfter', 'attSampled',
+                'shaderTextureSlots', 'passSampled',
                 'attBindSampled', 'discardImage', 'bindTexture', 'prepareDirectEncode'))
             fold += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')
             fold += method(src, 'clearDepthStencilInPass', 'return false;', '\n    return true;')
             fold += ''.join(method(transfer, name) for name in (
                 'copyTexture', 'passTargetsMatch', 'tryFoldPresentResolve', 'attachResolve',
                 'attachDepthResolve', 'resolveTexture', 'resolveDepthStencil'))
+            slots = method(transfer, 'resolvePso')
+            slots = slots[slots.index('    if (unlikely(passSamples > 1u)) {'):slots.index('      static bool warned')]
+            fold += '\n  void noteShaderSlots(uint32_t passSamples) {\n' + slots + '    }\n  }\n'
             (out / 'fold.inc').write_text(fold)
     ret = 'bool' if found[0].startswith('  bool') else 'void'
     (out / 'commit_path_sig.h').write_text(
