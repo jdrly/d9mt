@@ -12,6 +12,7 @@
 #           its builds. The harness (test/harness) is always this script's own, so a base
 #           commit from before the runner existed runs through the same runner as head.
 # DLL       the d3d9.dll under test (default SRC/build/driver-x64/d3d9.dll)
+# D9MT_JOBS how many test programs are compiled at once (default: the host's CPU count)
 # BRIDGE    build (the default when SRC/build/bridge/winemetal.so exists): that bridge goes
 #           into the engine clone. engine: keep the engine's own winemetal.
 # VARIANT   default | debug (MTL_DEBUG_LAYER=1) | noattach (D9MT_NO_ATTACHMENT_OPT=1) |
@@ -147,6 +148,9 @@ case "$VARIANT" in
     if grep -q 'AppProfileId::Swg' "$SRC/driver/mtl/mtl_app_profile.h" 2>/dev/null; then expected_app="swg"; fi ;;
 esac
 
+JOBS="${D9MT_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+[[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
+
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
   for f in "$SRC"/test/code_*.c; do
@@ -178,10 +182,21 @@ if [ "$BRIDGE" = build ]; then
   cp "$SRC/build/bridge/winemetal.so" "$ENG/lib/wine/x86_64-unix/winemetal.so"
 fi
 
+build_program() { # <name>: no $WORK/bin/<name>.exe when it doesn't build
+  x86_64-w64-mingw32-gcc -O1 "${HARNESS[@]}" -I "$SRC/test" "$SRC/test/$1.c" \
+    -o "$WORK/bin/$1.exe" -ld3d9 -lgdi32 -luser32 2> "$WORK/logs/$1.build.log" || rm -f "$WORK/bin/$1.exe"
+}
+pids=()
 for t in "${TESTS[@]}"; do
   [ -f "$SRC/test/$t.c" ] || { echo "FATAL: no test/$t.c in $SRC" >&2; exit 1; }
-  x86_64-w64-mingw32-gcc -O1 "${HARNESS[@]}" -I "$SRC/test" "$SRC/test/$t.c" \
-    -o "$WORK/bin/$t.exe" -ld3d9 -lgdi32 -luser32 2> "$WORK/logs/$t.build.log" \
+  n=${#pids[@]}
+  [ "$n" -lt "$JOBS" ] || wait "${pids[n - JOBS]}" || true
+  build_program "$t" &
+  pids+=($!)
+done
+wait
+for t in "${TESTS[@]}"; do
+  [ -f "$WORK/bin/$t.exe" ] \
     || { echo "FATAL: $t does not build, see $WORK/logs/$t.build.log" >&2; tail -5 "$WORK/logs/$t.build.log" >&2; exit 1; }
 done
 echo "[hash] ${#TESTS[@]} programs built" >&2

@@ -36,6 +36,11 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
   `D9MT_JOBS=1` compiles one file at a time and needs the least memory. The
   compiles and the link order are the same for any value
   (`scripts/test-build-jobs.sh`).
+  `run-hash-tests.sh`, `test-residency.sh` and `run-test-scripts.sh` read it too
+  (default host core count).
+- `build-bridge.sh` runs `build-bridge-pe.sh` for its PE half (`winemetal.dll`
+  for x86_64 and i686). That script needs only mingw-w64, so it runs on Linux
+  as well.
 - **Shared host cache (`scripts/cache-env.sh`).** Worktrees share one host cache
   at `D9MT_CACHE_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/d9mt`):
   - `ccache` (`$D9MT_CACHE_DIR/ccache`, `CCACHE_MAXSIZE=10G`): enabled

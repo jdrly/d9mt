@@ -21,6 +21,7 @@
 #   scripts/test-residency.sh [<driver tree>]   (default: this checkout's driver/; another tree's
 #                                                driver/ with this checkout's tests, for witnesses)
 # RESIDENCY_PLAIN_ONLY=1: the plain builds only; RESIDENCY_OUT=<dir>: where binaries and logs go.
+# D9MT_JOBS: how many variants build and run at once (default: the host's CPU count).
 # Every variant runs; exit status 1 if any of them fails or doesn't build.
 set -uo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,6 +29,11 @@ SRC="${1:-$V2}"
 NATIVE="${DXVK_NATIVE:-$V2/DXVK-3.0-uptsream/include/native}"
 [ -d "$NATIVE/windows" ] && [ -d "$NATIVE/directx" ] || {
   echo "[residency] no DXVK native headers at $NATIVE (set DXVK_NATIVE)" >&2; exit 2; }
+JOBS="${D9MT_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+[[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
+# The abandon, teardown and commit guard tests leak on purpose, as the driver does after a dropped
+# submit. Linux's ASan looks for leaks by default, macOS's doesn't.
+export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
 OUT="${RESIDENCY_OUT:-$V2/build/native-tests}"
 mkdir -p "$OUT"
 INC=(-I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx"
@@ -44,15 +50,23 @@ CACHE=("$V2/test/native/pso_residency_test.cpp" "$SRC/driver/backend/mtl_pso_cac
        "$SRC/driver/backend/mtl_residency.cpp" "$SRC/driver/mtl/mtl_state_cache.cpp"
        "$SRC/driver/mtl/mtl_state_cache_core.cpp")
 fails=0
-run() { # <name> <test: TRACKER|CACHE> <flags...>
-  local n=$1 t=$2; shift 2
-  local srcs
-  if [ "$t" = TRACKER ]; then srcs=("${TRACKER[@]}"); else srcs=("${CACHE[@]}"); fi
-  if ! clang++ -std=c++17 -O1 -g -Wall "$@" "${INC[@]}" "${srcs[@]}" -o "$OUT/$n" > "$OUT/$n.build.log" 2>&1; then
-    echo "$n: FAIL (build, $OUT/$n.build.log)"; fails=$((fails + 1)); return
+names=() pids=()
+variant() { # <name> <compiler args...>: builds and runs one variant; its result goes to <name>.result
+  local n=$1 detail=""; shift
+  if ! clang++ -std=c++17 -O1 -g -Wall "$@" -o "$OUT/$n" > "$OUT/$n.build.log" 2>&1; then
+    echo "$n: FAIL (build, $OUT/$n.build.log)" > "$OUT/$n.result"; return
   fi
-  if TSAN_OPTIONS=halt_on_error=1 "$OUT/$n" > "$OUT/$n.log" 2>&1; then echo "$n: ok ($(tail -1 "$OUT/$n.log"))"
-  else echo "$n: FAIL ($OUT/$n.log: $(grep -c '^FAIL' "$OUT/$n.log") failed checks)"; fails=$((fails + 1)); fi
+  if TSAN_OPTIONS=halt_on_error=1 "$OUT/$n" > "$OUT/$n.log" 2>&1; then
+    case "$n" in residency_pso_test*|pso_residency_test*) detail=" ($(tail -1 "$OUT/$n.log"))" ;; esac
+    echo "$n: ok$detail" > "$OUT/$n.result"
+  else echo "$n: FAIL ($OUT/$n.log: $(grep -c '^FAIL' "$OUT/$n.log") failed checks)" > "$OUT/$n.result"; fi
+}
+start() { # variant in the background, at most JOBS at once
+  local n=${#pids[@]}
+  [ "$n" -lt "$JOBS" ] || wait "${pids[n - JOBS]}"
+  rm -f "$OUT/$1.result"
+  variant "$@" &
+  pids+=($!) names+=("$1")
 }
 for t in TRACKER CACHE; do
   case $t in TRACKER) n=residency_pso_test ;; CACHE) n=pso_residency_test ;; esac
@@ -60,10 +74,11 @@ for t in TRACKER CACHE; do
   if [ $t = TRACKER ] && ! grep -q 'pipelineCreated' "$SRC/driver/backend/mtl_residency.h"; then
     echo "$n: skipped ($SRC has no MtlResidencyTracker::pipelineCreated)"; continue
   fi
-  run "$n" $t
+  if [ $t = TRACKER ]; then srcs=("${INC[@]}" "${TRACKER[@]}"); else srcs=("${INC[@]}" "${CACHE[@]}"); fi
+  start "$n" "${srcs[@]}"
   [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && continue
-  run "${n}_asan" $t -fsanitize=address,undefined -fno-sanitize-recover=undefined
-  run "${n}_tsan" $t -fsanitize=thread
+  start "${n}_asan" -fsanitize=address,undefined -fno-sanitize-recover=undefined "${srcs[@]}"
+  start "${n}_tsan" -fsanitize=thread "${srcs[@]}"
 done
 # submission_abandon_test: the tracker's abandonment (it calls #63's API: not on a tree without it)
 n=submission_abandon_test
@@ -72,13 +87,9 @@ if ! grep -q 'void abandon()' "$SRC/driver/backend/mtl_submission.h"; then
 else
   for v in plain asan; do
     f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
-    if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx" \
-         -include "$V2/test/native/stubs/win_submission.h" "$V2/test/native/submission_abandon_test.cpp" \
-         "$SRC/driver/backend/mtl_submission.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
-      echo "$nn: FAIL (build, $OUT/$nn.build.log)"; fails=$((fails + 1)); continue
-    fi
-    if "$OUT/$nn" > "$OUT/$nn.log" 2>&1; then echo "$nn: ok"
-    else echo "$nn: FAIL ($OUT/$nn.log: $(grep -c '^FAIL' "$OUT/$nn.log") failed checks)"; fails=$((fails + 1)); fi
+    start "$nn" "${f[@]}" -I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx" \
+      -include "$V2/test/native/stubs/win_submission.h" "$V2/test/native/submission_abandon_test.cpp" \
+      "$SRC/driver/backend/mtl_submission.cpp"
     [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
   done
 fi
@@ -90,11 +101,7 @@ if ! python3 -I "$V2/test/native/device_teardown_extract.py" "$SRC/driver/backen
 else
   for v in plain asan; do
     f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
-    if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
-      echo "$nn: FAIL (build, $OUT/$nn.build.log)"; fails=$((fails + 1)); continue
-    fi
-    if "$OUT/$nn" > "$OUT/$nn.log" 2>&1; then echo "$nn: ok"
-    else echo "$nn: FAIL ($OUT/$nn.log: $(grep -c '^FAIL' "$OUT/$nn.log") failed checks)"; fails=$((fails + 1)); fi
+    start "$nn" "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp"
     [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
   done
 fi
@@ -106,11 +113,7 @@ if ! python3 -I "$V2/test/native/commit_guard_extract.py" "$SRC/driver/backend/m
 else
   for v in plain asan; do
     f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
-    if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I "$OUT/$n.src" -I "$V2/test/native" "$V2/test/native/commit_guard_test.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
-      echo "$nn: FAIL (build, $OUT/$nn.build.log)"; fails=$((fails + 1)); continue
-    fi
-    if "$OUT/$nn" > "$OUT/$nn.log" 2>&1; then echo "$nn: ok"
-    else echo "$nn: FAIL ($OUT/$nn.log: $(grep -c '^FAIL' "$OUT/$nn.log") failed checks)"; fails=$((fails + 1)); fi
+    start "$nn" "${f[@]}" -I "$OUT/$n.src" -I "$V2/test/native" "$V2/test/native/commit_guard_test.cpp"
     [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
   done
 fi
@@ -128,12 +131,13 @@ else
     f=(); nn=$n
     [ "$v" = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
     [ "$v" = tsan ] && { f=(-fsanitize=thread); nn=${n}_tsan; }
-    if ! clang++ -std=c++17 -O1 -g -Wall "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/shadow_pool_test.cpp" -o "$OUT/$nn" > "$OUT/$nn.build.log" 2>&1; then
-      echo "$nn: FAIL (build, $OUT/$nn.build.log)"; fails=$((fails + 1)); continue
-    fi
-    if TSAN_OPTIONS=halt_on_error=1 "$OUT/$nn" > "$OUT/$nn.log" 2>&1; then echo "$nn: ok"
-    else echo "$nn: FAIL ($OUT/$nn.log: $(grep -c '^FAIL' "$OUT/$nn.log") failed checks)"; fails=$((fails + 1)); fi
+    start "$nn" "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/shadow_pool_test.cpp"
     [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
   done
 fi
+wait
+for n in "${names[@]}"; do
+  if [ -f "$OUT/$n.result" ]; then cat "$OUT/$n.result"; else echo "$n: FAIL (no result)"; fi
+  grep -q "^$n: ok" "$OUT/$n.result" || fails=$((fails + 1))
+done
 [ "$fails" -eq 0 ]

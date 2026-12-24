@@ -1,7 +1,7 @@
 # Checks every pull request and every push to main on GitHub's hosted runners: the workflow
 # lints clean, the bridge and the driver (x64 and x86) build from scratch, and every test that
-# needs no GPU passes, the two Wine console tests included. docs/testing.md § CI lists which
-# scripts run here and which can't. No secrets and read-only access (the run's own token is
+# needs no GPU passes, the two Wine console tests included. What needs no Apple tool runs on
+# Linux. docs/testing.md § CI lists which scripts run where and which can't run here. No secrets and read-only access (the run's own token is
 # used once, to download a public release asset).
 #
 # It also runs every night on main, so a changed runner image shows up as a red run of an
@@ -93,6 +93,133 @@ jobs:
           echo "$sha  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c --quiet
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+
+  # The tests that need no Apple tool, no Wine and no GPU. scripts/run-test-scripts.sh holds the
+  # table that puts every test script in one lane, and fails when a script is in none.
+  linux-tests:
+    needs: lint
+    if: needs.lint.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # run-native-tests.sh skips present_ring_test with g++
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # mingw is for test-cmp-hot-code.sh.
+      - name: Tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -qy --no-install-recommends \
+            clang libclang-rt-18-dev g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix
+          clang++ --version | head -1
+          x86_64-w64-mingw32-g++ --version | head -1
+          echo "$(nproc) CPUs"
+
+      - name: Fetch dxbc-spirv
+        run: scripts/fetch-deps.sh
+
+      # test-state-cache.sh, test-pso-key-hash.sh and test-residency.sh compile driver sources
+      # against DXVK's native Windows headers: v3.0.2 (driver/UPSTREAM), with the directx
+      # submodule at the commit that tree pins.
+      - name: DXVK's native headers
+        run: |
+          git init -q "$RUNNER_TEMP/dxvk"
+          git -C "$RUNNER_TEMP/dxvk" fetch -q --depth 1 https://github.com/doitsujin/dxvk \
+            6b20f622a77b87b2921fe5d2c1774d2f2ba3e9b7
+          git -C "$RUNNER_TEMP/dxvk" -c advice.detachedHead=false checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/dxvk" submodule update -q --init --depth 1 include/native/directx
+          echo "DXVK_NATIVE=$RUNNER_TEMP/dxvk/include/native" >> "$GITHUB_ENV"
+
+      # Before the scripts, not beside them: some of these tests measure time, and
+      # test-residency.sh writes to the same folder.
+      - name: Native tests
+        run: scripts/run-native-tests.sh
+
+      # BENCH_ROUNDS is for test-state-cache.sh's benchmark, 0.3 s a round: it fails on a dropped
+      # or unrecorded record, never on its timing. D9MT_JOBS=2: two scripts at once, one of which
+      # (test-residency.sh) runs two compiles.
+      - name: Test scripts
+        env:
+          BENCH_ROUNDS: ${{ github.event_name == 'pull_request' && '20' || '200' }}
+          D9MT_JOBS: 2
+        run: scripts/run-test-scripts.sh portable
+
+      # The script compares this tree's build scripts with main's, so it needs main's tip.
+      - name: test-build-jobs.sh
+        run: |
+          git fetch -q --no-tags --depth 1 origin +main:refs/remotes/origin/main
+          scripts/run-test-scripts.sh build-jobs
+
+  # The PE side (d3d9.dll and winemetal.dll) cross-built with Ubuntu's mingw-w64, beside the same
+  # builds in the build job. Those stay: Ubuntu's GCC is older than Homebrew's, which builds the
+  # releases, so a pass here says that the code compiles and links, not that the DLLs are equal.
+  driver-linux:
+    needs: lint
+    if: needs.lint.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+      CCACHE_MAXSIZE: 250M
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The posix thread model, as Homebrew's mingw-w64 has. build-bridge-pe.sh needs both targets.
+      - name: Tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -qy --no-install-recommends \
+            ccache g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix
+          for cxx in x86_64-w64-mingw32-g++ i686-w64-mingw32-g++; do
+            "$cxx" --version | head -1
+            "$cxx" -v 2>&1 | grep -x 'Thread model: posix'
+          done
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/d9mt/ccache
+          key: ccache-ubuntu-24.04-${{ matrix.arch }}-v1-${{ github.sha }}
+          restore-keys: |
+            ccache-ubuntu-24.04-${{ matrix.arch }}-v1-
+
+      - name: Fetch dxbc-spirv
+        run: scripts/fetch-deps.sh
+
+      - name: Build d3d9.dll
+        env:
+          D9MT_JOBS: 4
+        run: scripts/build-driver.sh
+
+      # build-driver.sh checks d3d9.dll's machine itself; the same function checks winemetal.dll.
+      - name: Build winemetal.dll
+        run: |
+          scripts/build-bridge-pe.sh
+          eval "$(sed -n '/^check_pe_arch() {/,/^}/p' scripts/build-driver.sh)"
+          check_pe_arch build/bridge/winemetal64.dll x64
+          check_pe_arch build/bridge/winemetal32.dll x86
+
+      - name: The builds leave tracked files as committed
+        run: git diff --exit-code
+
+      # Only main saves, as in the build job.
+      - name: Save ccache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/d9mt/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   build:
     needs: lint
@@ -312,85 +439,15 @@ jobs:
       - name: The builds leave tracked files as committed
         run: git diff --exit-code
 
-      # run-native-tests.sh names a failed test's log file and doesn't print it; the step after
-      # it does, so a failure can be read in the run.
-      - name: Native tests
-        run: scripts/run-native-tests.sh 2>&1 | tee "$RUNNER_TEMP/native-tests.txt"
+      # linux-tests runs the other native tests.
+      - name: Native tests (x86_64, under Rosetta)
+        run: scripts/run-native-tests.sh --macos-only
 
-      - name: Logs of the native tests that failed
-        if: failure()
-        run: |
-          [ -f "$RUNNER_TEMP/native-tests.txt" ] || exit 0
-          sed -n 's/^[A-Za-z0-9_]*: FAIL (\(.*\))$/\1/p' "$RUNNER_TEMP/native-tests.txt" | sed 's/^build, //' |
-            while IFS= read -r log; do
-              echo "::group::$log"
-              tail -n 100 "$log" || true
-              echo "::endgroup::"
-            done
-
-      # test-state-cache.sh, test-pso-key-hash.sh and test-residency.sh compile driver sources
-      # against DXVK's native Windows headers: v3.0.2 (driver/UPSTREAM), with the directx
-      # submodule at the commit that tree pins.
-      - name: DXVK's native headers
-        run: |
-          git init -q "$RUNNER_TEMP/dxvk"
-          git -C "$RUNNER_TEMP/dxvk" fetch -q --depth 1 https://github.com/doitsujin/dxvk \
-            6b20f622a77b87b2921fe5d2c1774d2f2ba3e9b7
-          git -C "$RUNNER_TEMP/dxvk" -c advice.detachedHead=false checkout -q FETCH_HEAD
-          git -C "$RUNNER_TEMP/dxvk" submodule update -q --init --depth 1 include/native/directx
-          echo "DXVK_NATIVE=$RUNNER_TEMP/dxvk/include/native" >> "$GITHUB_ENV"
-
-      # Every test script that needs no Wine and no GPU. All of them run, also after a failure;
-      # the step fails if any did. BENCH_ROUNDS is for test-state-cache.sh's benchmark, 0.3 s a round:
-      # it fails on a dropped or unrecorded record, never on its timing.
-      - name: Test scripts
+      # Three at once on the runner's three CPUs.
+      - name: AIR test scripts
         env:
-          BENCH_ROUNDS: ${{ github.event_name == 'pull_request' && '20' || '200' }}
-        run: |
-          tests=(
-            scripts/test-air-versions.sh
-            scripts/test-air-forms.sh
-            scripts/test-air-invariance.sh
-            scripts/test-air-cache-lineage.sh
-            scripts/test-build-args.sh
-            scripts/test-build-deps.sh
-            scripts/test-fetch-deps.sh
-            scripts/test-null-kind.sh
-            scripts/test-pass-barrier.sh
-            scripts/test-present-ring.sh
-            scripts/test-query-getdata.sh
-            scripts/test-pso-key-hash.sh
-            scripts/test-residency.sh
-            scripts/test-sampler-lod-bias.sh
-            scripts/test-state-cache.sh
-            scripts/test-upload-copy.sh
-            scripts/test-wait-resource.sh
-            scripts/test-perf-compare.py
-            scripts/test-cmp-hash-runs.py
-            scripts/test-bench-counters.py
-            scripts/test-cmp-hot-code.sh
-          )
-          {
-            echo "### Test scripts"
-            echo
-            echo "| Script | Result | Seconds |"
-            echo "|---|---|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
-          failed=0
-          for t in "${tests[@]}"; do
-            start=$SECONDS
-            echo "::group::$t"
-            rc=0
-            case "$t" in
-              *.py) python3 -I "$t" || rc=$? ;;
-              *) "$t" || rc=$? ;;
-            esac
-            echo "::endgroup::"
-            if [ "$rc" = 0 ]; then result=ok; else result="FAILED (exit $rc)"; failed=$((failed + 1)); fi
-            echo "$t: $result, $((SECONDS - start)) s"
-            echo "| \`$t\` | $result | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
-          done
-          [ "$failed" = 0 ]
+          D9MT_JOBS: 3
+        run: scripts/run-test-scripts.sh macos
 
       # The Wine engine the app installs (swtor-on-mac src/som.sh: ENGINE_URL, ENGINE_SHA256): an
       # x86_64 Wine that runs under Rosetta and needs no library path. Downloaded on every run,
@@ -431,7 +488,8 @@ jobs:
       # GPU. test-fatal-log.sh makes the prefix (wineboot, then ShowCrashDialog=0) and
       # test-cs-sync.sh runs in it; it needs the x64 driver build's libdriver_core.a. Both run,
       # also after a failure; the step fails if either did. The time limit is for a Wine process
-      # that never ends: it fails the step.
+      # that never ends: it fails the step. The prefix is new on every run, not cached: a cached
+      # one would skip wineboot, and a pull request that breaks it would pass.
       - name: Wine test scripts
         timeout-minutes: 15
         env:
@@ -466,6 +524,7 @@ jobs:
         timeout-minutes: 15
         env:
           WORK: ${{ runner.temp }}/hash-suite
+          D9MT_JOBS: 4
         run: ENGINE="$WINE_ENGINE" scripts/run-hash-tests.sh --build-only
 
       # ci/gpu/run.sh is the entry point of the gates that need a real Apple GPU. Its first act
@@ -481,12 +540,6 @@ jobs:
             echo "::error::ci/gpu/run.sh probe ended with exit status $rc on a runner without Metal 4 (expected 3, no verdict)"
             exit 1
           fi
-
-      # The script compares this tree's build scripts with main's, so it needs main's tip.
-      - name: test-build-jobs.sh
-        run: |
-          git fetch -q --no-tags --depth 1 origin +main:refs/remotes/origin/main
-          scripts/test-build-jobs.sh
 
       # Its cases depend on the caller's environment. On my Mac 2 failed in one job environment
       # and none in another. On a hosted runner 5 fail. Two are the "two callers" cases (native
@@ -584,3 +637,25 @@ jobs:
             done
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # One check that stands for all of them, so a ruleset can require it alone. It always runs and
+  # fails unless every job succeeded. The one exception: a docs-only pull request skips the jobs
+  # that build and test, and lint's own verdict says whether this is one.
+  gate:
+    needs: [lint, linux-tests, driver-linux, build, metallib-load, metal-probe]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e '
+            (.lint.result == "success" and .lint.outputs.docs_only == "true") as $docs
+            | ["linux-tests", "driver-linux", "build", "metallib-load"] as $skippable
+            | length == 6 and all(to_entries[];
+                .value.result == "success"
+                or ($docs and .value.result == "skipped" and (.key | IN($skippable[]))))
+          ' <<< "$NEEDS" > /dev/null || { echo "::error::a job failed, was cancelled or was skipped"; exit 1; }

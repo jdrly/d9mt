@@ -4,7 +4,9 @@
 # other test there gets a named skip with the script or environment that runs it; a test in neither
 # list fails, so the inventory can't drift.
 #
-#   scripts/run-native-tests.sh
+#   scripts/run-native-tests.sh [--macos-only]
+#
+# --macos-only: only the tests a Linux host skips (-arch x86_64); CI runs the others on Linux.
 #
 # Never starts Wine and never stops a wineserver: ENGINE and WINEPREFIX are not read. The mingw
 # tests run under Wine by hand (their source comments give the command); the dedicated scripts
@@ -12,12 +14,20 @@
 # Writes only under build/native-tests/. Exit status 1 if any test fails or doesn't build.
 set -uo pipefail
 shopt -s nullglob
+HOST_OS="$(uname -s)"
+MACOS_ONLY=0
+case "$#:${1:-}" in
+  0:) ;;
+  1:--macos-only)
+    [ "$HOST_OS" = Darwin ] || { echo "FATAL: --macos-only on $HOST_OS runs no test" >&2; exit 64; }
+    MACOS_ONLY=1 ;;
+  *) echo "usage: scripts/run-native-tests.sh [--macos-only]" >&2; exit 64 ;;
+esac
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$V2/build/native-tests"
 mkdir -p "$OUT"
 cd "$V2" || exit 1
 
-HOST_OS="$(uname -s)"
 if [ -n "${CXX:-}" ]; then
   HOST_CXX="$CXX"
 elif command -v clang++ >/dev/null 2>&1; then
@@ -109,7 +119,7 @@ build_dxbc_lib() {
   return 0
 }
 
-if build_dxbc_lib; then
+if [ "$MACOS_ONLY" = 0 ] && build_dxbc_lib; then
   DXBC_LIB_OK=1
 fi
 
@@ -222,6 +232,11 @@ host() { # <name> <compiler args...>
     return
   fi
   TEST_ORDER+=("$n")
+  if [ "$has_arch" = 0 ] && [ "$MACOS_ONLY" = 1 ]; then
+    printf '%s: skipped, run on Linux (--macos-only)\n' "$n" > "$OUT/$n.result"
+    printf '0\n' > "$OUT/$n.rc"
+    return
+  fi
   wait_slot
   run_host_job "$n" "$needs_dxbc" "$@" &
   RUNNING=$((RUNNING + 1))
@@ -284,6 +299,15 @@ host upload_ring_test -I test/native/stubs -I driver/backend test/native/upload_
 host texture_kind_test -I driver/backend test/native/texture_kind_test.cpp
 host xfer_stats_test -g -O1 -fsanitize=thread -I driver/d3d9 test/native/xfer_stats_test.cpp
 
+show_log() { # <name>: a failed test's log, which nobody can open on a CI runner
+  local log="$OUT/$1.log"
+  [ -n "${GITHUB_ACTIONS:-}" ] || return 0
+  [ -f "$log" ] || log="$OUT/$1.build.log"
+  echo "::group::$log"
+  tail -n 100 "$log"
+  echo "::endgroup::"
+}
+
 wait || true
 RUNNING=0
 for n in "${TEST_ORDER[@]}"; do
@@ -300,7 +324,7 @@ for n in "${TEST_ORDER[@]}"; do
   fi
   if [ -f "$OUT/$n.result" ]; then
     cat "$OUT/$n.result"
-    [ "$rc" = 0 ] || fails=$((fails + 1))
+    [ "$rc" = 0 ] || { fails=$((fails + 1)); show_log "$n"; }
   else
     echo "$n: FAIL (missing result)"
     fails=$((fails + 1))

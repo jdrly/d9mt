@@ -344,21 +344,28 @@ its own that a later push doesn't cancel. Its jobs:
   docs-only changes (`*.md`, `docs/`, `LICENSE*`, `THIRD_PARTY_NOTICES*`,
   `.gitignore`). `shellcheck` over `scripts/` isn't part of it yet: the tree
   has 17 warnings under `shellcheck -S warning`.
-- `build` depends on `lint` and is skipped on docs-only pull requests (along
-  with `metallib-load`; `lint` and `metal-probe` still run so required checks
-  stay green). It runs on `xcode-27`, GitHub's macOS 27 image with Xcode 27,
-  restores `ccache` (`~/.cache/d9mt/ccache`, 500 MB cap; only a push to `main` saves it),
-  and builds LLVM 15.0.7 for x86_64 with `scripts/build-llvm-unixside.sh` (kept
-  in the Actions cache, keyed by the recipe's hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
+- `linux-tests` runs on `ubuntu-24.04` everything that needs no Apple tool, no Wine and no GPU,
+  with clang: `scripts/run-native-tests.sh`, then `scripts/run-test-scripts.sh portable` and
+  `scripts/run-test-scripts.sh build-jobs` (`test-build-jobs.sh`, against `main`'s build scripts).
+  DXVK's native headers come from DXVK v3.0.2.
+  - `scripts/run-test-scripts.sh` has a table that puts every `scripts/test-*` in one lane:
+    `portable`, `build-jobs`, `macos`, `wine`, `advisory` or `by-hand`. It fails when a script of
+    the tree is in no lane or in two, so a new test script needs a line there.
+  - `test-state-cache.sh`'s benchmark runs 20 rounds on a pull request and 200 elsewhere
+    (`BENCH_ROUNDS`).
+- `driver-linux` builds `d3d9.dll` for x64 and x86 (one runner each) and `winemetal.dll` on
+  `ubuntu-24.04` with Ubuntu's mingw-w64, and checks that each file is a PE image for its machine.
+  It runs beside the macOS builds, which stay the reference: Ubuntu's GCC is older than
+  Homebrew's.
+- `build` runs what needs macOS, on `xcode-27`, GitHub's macOS 27 image with Xcode 27. It restores
+  `ccache` (`~/.cache/d9mt/ccache`, 500 MB cap; only a push to `main` saves it) and builds LLVM
+  15.0.7 for x86_64 with `scripts/build-llvm-unixside.sh` (kept in the Actions cache, keyed by the
+  recipe's hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
   `scripts/build-driver.sh` for x64 and x86, and fails if a build changes a tracked file or keeps
   a metallib header that is older than its shader sources. Then it runs
-  `scripts/run-native-tests.sh` and these scripts: `test-air-versions.sh`, `test-air-forms.sh`,
-  `test-air-invariance.sh`, `test-air-cache-lineage.sh`, `test-build-args.sh`, `test-build-deps.sh` (without
-  `BUILD=1`), `test-fetch-deps.sh`, `test-null-kind.sh`, `test-pass-barrier.sh`,
-  `test-present-ring.sh`, `test-query-getdata.sh`, `test-pso-key-hash.sh`, `test-residency.sh`, `test-sampler-lod-bias.sh`, `test-state-cache.sh`,
-  `test-upload-copy.sh`, `test-wait-resource.sh`, `test-perf-compare.py`, `test-cmp-hash-runs.py`, `test-bench-counters.py`
-  and `test-cmp-hot-code.sh`. DXVK's native headers
-  come from DXVK v3.0.2.
+  `scripts/run-native-tests.sh --macos-only` (the two x86_64 tests, under Rosetta) and
+  `scripts/run-test-scripts.sh macos`: `test-air-versions.sh`, `test-air-forms.sh`,
+  `test-air-invariance.sh` and `test-air-cache-lineage.sh`, three at once.
   - The two Wine scripts, `test-fatal-log.sh` and `test-cs-sync.sh`, run console programs with no
     window and no GPU. Their Wine is the engine the app installs (`cx-26.3.0-8` from
     `jdrly/wine-engine`, fetched with `gh release download` under the run's read-only token,
@@ -366,9 +373,6 @@ its own that a later push doesn't cancel. Its jobs:
   - `scripts/run-hash-tests.sh --build-only` builds every hash suite program and makes the
     runner's prefix; no program runs. `ci/gpu/run.sh probe` must end with exit status 3 there:
     the hosted runner has no Metal 4.
-  - `test-state-cache.sh`'s benchmark runs 20 rounds on a pull request and 200 elsewhere
-    (`BENCH_ROUNDS`).
-  - `test-build-jobs.sh` runs as a step of its own, against `main`'s build scripts.
   - `test-perf-abba.sh` runs on `main`, at night, by hand, and on a pull request that changes it,
     `perf-abba.sh` or `perf-compare.py`, as a step that doesn't block yet: its cases depend on the
     caller's environment, and 5 fail on a hosted runner. Two are the "two callers" cases (the
@@ -385,6 +389,9 @@ its own that a later push doesn't cancel. Its jobs:
   is read, so a pass doesn't say that anything was drawn.
 - `metal-probe` prints what the runner's Metal device can do into the job summary, on `macos-26`
   and `xcode-27`.
+- `gate` always runs and passes only when every other job succeeded, so a ruleset can require it
+  alone. A docs-only pull request skips `linux-tests`, `driver-linux`, `build` and
+  `metallib-load`, and `gate` accepts that skip when `lint` says the pull request is one.
 
 The hosted runners' GPU is the Apple Paravirtual device, which doesn't support Metal 4
 (`supportsFamily` is true for Mac2 only, and `newMTL4CommandQueue` returns nil). So nothing that
