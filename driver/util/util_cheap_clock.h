@@ -22,7 +22,8 @@
 #include <cstdlib>
 #include "util_profile.h"
 
-#if defined(__x86_64__) || defined(__i386__)
+// ARM64EC defines __x86_64__ too, and has no rdtsc.
+#if (defined(__x86_64__) && !defined(__arm64ec__)) || defined(__i386__)
 #include <x86intrin.h>
 #define D9MT_CHEAP_CLOCK_TSC 1
 #else

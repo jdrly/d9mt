@@ -19,6 +19,15 @@
 #include "../mtl/mtl_resource.h"
 #include "../util/sync/sync_signal.h"
 #include "../util/thread.h"
+#include "../util/util_bit.h"
+
+// After reading that the GPU is done, before reading what it wrote: x86 keeps loads in order,
+// ARM may satisfy the second load first.
+#if defined(DXVK_ARCH_ARM64)
+#define D9MT_GPU_ACQUIRE() __asm__ __volatile__("dmb ishld" ::: "memory")
+#else
+#define D9MT_GPU_ACQUIRE() __asm__ __volatile__("" ::: "memory")
+#endif
 
 namespace dxvk::backend {
 

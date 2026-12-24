@@ -16,6 +16,11 @@ Local changes:
     AIR codegen id (docs/adr/0006-air-cache-keyed-on-codegen.md). unix/cache.c
     (DXMT's sqlite store) gains d9mt_cache_prepare: one transaction that adopts a
     lineage's predecessor table and drops every other cache_<n> table.
+  - winecrt0_compat.c, wineunixlib.h: on ARM64EC the thunks reach the unix side
+    through ntdll's exported __wine_unix_call_dispatcher, as an arm64 Wine's own
+    winecrt0 does. That build is named d9mtmetal, not winemetal.
+  - unix/winemetal_unix.c, _CreateMetalViewFromHWND: no view for a window winemac
+    has no data for (upstream dereferences the NULL).
   - winemetal.h / winemetal_thunks.{c,h} / unix/winemetal_unix.c: additive
     ABI entries, appended to keep existing values stable:
       #1 vertex-descriptor-capable render PSO creation (unix call 153).

@@ -7,18 +7,30 @@
 #   PE side   : winemetal.dll (x86_64) + winemetal32.dll (i686), builtin-marked
 #   gate      : tests/bridge_smoke.cpp (vertex-descriptor PSO + AIR parity)
 #
+#   ARCH=arm64: for an arm64 Wine, under names of its own so both bridges can sit in one place:
+#   d9mtmetal.so (arm64) and d9mtmetal.dll (ARM64EC, llvm-mingw) in build/bridge-arm64. Needs
+#   scripts/build-llvm-arm64.sh's LLVM.
+#
 # Mirrors scripts/build-d9mtair.sh conventions; meson flags derived from
 # upstream bridge/meson.build + bridge/unix/meson.build.
 set -euo pipefail
 [ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1' (build-bridge.sh takes none)" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
+case "${ARCH:-}" in
+  ''|x86|x64|x86_64)
+    UNIX_ARCH=x86_64; NAME=winemetal; MACOS_MIN=26.0; ARCH_FLAGS=()
+    OUT="$V2/build/bridge"; AIRLIB_OUT="$V2/build/airlib" ;;
+  arm64)
+    # -ffp-contract=off: clang fuses a*b+c into one rounding on arm64, never on x86_64
+    UNIX_ARCH=arm64; NAME=d9mtmetal; MACOS_MIN=27.0; ARCH_FLAGS=(-ffp-contract=off)
+    OUT="$V2/build/bridge-arm64"; AIRLIB_OUT="$V2/build/airlib-arm64" ;;
+  *) echo "FATAL: ARCH must be unset, x86, x64 or arm64, not '$ARCH'" >&2; exit 64 ;;
+esac
 # Oldest macOS the unix side runs on (README: Requirements). Without it clang targets the
 # SDK's version, and dyld refuses the library on older systems.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$MACOS_MIN}"
 BR="$V2/bridge"
 DX="$V2/third_party/dxbc-spirv"
-OUT="$V2/build/bridge"
-AIRLIB_OUT="$V2/build/airlib"
 OBJ="$OUT/obj"
 mkdir -p "$OBJ"
 
@@ -33,13 +45,13 @@ if [ -f "$V2/scripts/cache-env.sh" ]; then
   # shellcheck source=scripts/cache-env.sh
   source "$V2/scripts/cache-env.sh"
   d9mt_setup_ccache "$V2"
-  LLVM="$(d9mt_find_llvm "$V2")"
+  LLVM="$(d9mt_find_llvm "$V2" "$UNIX_ARCH")"
 else
-  LLVM="${D9MT_LLVM:-$V2/toolchains/llvm-x86_64}"
+  LLVM="${D9MT_LLVM:-$V2/toolchains/llvm-$UNIX_ARCH}"
 fi
 export D9MT_LLVM="$LLVM"
 cd "$V2"
-[ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh first" >&2; exit 1; }
+[ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh (arm64: build-llvm-arm64.sh) first" >&2; exit 1; }
 
 # The airlib compile-core objects (AirBuilder + metallib writer + ir core).
 # Always run build-d9mtair.sh (incremental by mtime) so edits under air/ never
@@ -48,21 +60,23 @@ bash "$V2/scripts/build-d9mtair.sh"
 
 LLVM_MAP_FLAGS=()
 if [[ "$LLVM" != "$V2/"* ]]; then
-  LLVM_MAP_FLAGS=("-ffile-prefix-map=$LLVM=./toolchains/llvm-x86_64")
+  LLVM_MAP_FLAGS=("-ffile-prefix-map=$LLVM=./toolchains/llvm-$UNIX_ARCH")
 fi
 if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
-  CXXFLAGS_UNIX=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
+  CXXFLAGS_UNIX=(-std=c++17 -O2 -arch "$UNIX_ARCH" -fvisibility=hidden "-ffile-prefix-map=$V2=."
                  ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
                  -I./third_party/dxbc-spirv -I. -I"$(d9mt_relpath "$V2" "$LLVM/include")" -I./bridge -I./airlib
                  -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
-  CFLAGS_UNIX=(-ObjC -O2 -arch x86_64 "-ffile-prefix-map=$V2=." -I./bridge -I./bridge/unix -I./airlib)
+  CFLAGS_UNIX=(-ObjC -O2 -arch "$UNIX_ARCH" "-ffile-prefix-map=$V2=." -I./bridge -I./bridge/unix -I./airlib)
 else
-  CXXFLAGS_UNIX=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
+  CXXFLAGS_UNIX=(-std=c++17 -O2 -arch "$UNIX_ARCH" -fvisibility=hidden "-ffile-prefix-map=$V2=."
                  ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
                  -I"$DX" -I"$V2" -I"$LLVM/include" -I"$BR" -I"$V2/airlib"
                  -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
-  CFLAGS_UNIX=(-ObjC -O2 -arch x86_64 "-ffile-prefix-map=$V2=." -I"$BR" -I"$BR/unix" -I"$V2/airlib")
+  CFLAGS_UNIX=(-ObjC -O2 -arch "$UNIX_ARCH" "-ffile-prefix-map=$V2=." -I"$BR" -I"$BR/unix" -I"$V2/airlib")
 fi
+CXXFLAGS_UNIX+=(${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"})
+CFLAGS_UNIX+=(${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"})
 # byte_order <glob>: its matches, one per line, sorted by byte value. A glob sorts by the caller's
 # locale, and the order of the lists below is part of the AIR codegen id and of winemetal.so's
 # link line: macOS 27's en_US.UTF-8 puts ir_ir_builder before ir_ir.cpp and BitstreamReader
@@ -80,7 +94,7 @@ ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS_UNIX[@]}" \
   -D__wine_unix_call_wow64_funcs=d9mtair_private_wow64_funcs \
   -c "$UNIX_CPP_SRC" -o "$OBJ/airlib_unix_renamed.o"
 
-echo "[bridge] unix winemetal.so"
+echo "[bridge] unix $NAME.so"
 for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/dxso_stubs.c" \
            "$BR/unix/air_cache.c" "$BR/unix/air_cache_lineage.c"; do
   obj="$OBJ/$(basename "$src").o"
@@ -127,11 +141,11 @@ AIR_ID_SRC="$OBJ/air_codegen_id.c"
 [ "${#D9MT_CCACHE[@]}" -gt 0 ] && AIR_ID_SRC="$(d9mt_relpath "$V2" "$AIR_ID_SRC")"
 ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$AIR_ID_SRC" -o "$OBJ/air_codegen_id.c.o"
 
-clang++ -arch x86_64 -dynamiclib \
-  -o "$OUT/winemetal.so" \
+clang++ -arch "$UNIX_ARCH" -dynamiclib \
+  -o "$OUT/$NAME.so" \
   "$OBJ/winemetal_unix.c.o" "$OBJ/dxso_stubs.c.o" "$OBJ/air_cache_lineage.c.o" "$OBJ/air_codegen_id.c.o" \
   "${CODEGEN_OBJS[@]}" \
-  -install_name @rpath/winemetal.so \
+  -install_name "@rpath/$NAME.so" \
   -Wl,-exported_symbols_list,"$OUT/exports.list" \
   -Wl,-U,_NtSetEvent -Wl,-U,_macdrv_get_metal_layer \
   -undefined dynamic_lookup \
@@ -141,19 +155,19 @@ clang++ -arch x86_64 -dynamiclib \
   -framework MetalFX \
   -lsqlite3 -lm -lpthread
 # The id the library carries is the digest of what it links.
-[ "$(strings -a "$OUT/winemetal.so" | sed -n 's/^D9MT-AIR-CODEGEN-ID \([0-9a-f]\{64\}\)$/\1/p')" = "$AIR_ID" ] \
-  || { echo "FATAL: winemetal.so does not carry AIR codegen id $AIR_ID" >&2; exit 1; }
+[ "$(strings -a "$OUT/$NAME.so" | sed -n 's/^D9MT-AIR-CODEGEN-ID \([0-9a-f]\{64\}\)$/\1/p')" = "$AIR_ID" ] \
+  || { echo "FATAL: $NAME.so does not carry AIR codegen id $AIR_ID" >&2; exit 1; }
 if grep -q "\"$AIR_ID\"" "$BR/unix/air_cache_lineage.c"; then
   AIR_LINEAGE="lineage $(grep -A3 "\"$AIR_ID\"" "$BR/unix/air_cache_lineage.c" | sed -n 's/.*"\([^"]*\)" *},.*/\1/p' | head -1): players keep their AIR caches"
 else
   AIR_LINEAGE="no lineage: a new AIR codegen, every player's AIR cache recompiles once"
 fi
 echo "AIR codegen $AIR_ID ($AIR_LINEAGE)" | tee "$OUT/air-codegen-id.txt"
-echo "  -> $OUT/winemetal.so ($(wc -c < "$OUT/winemetal.so") bytes)"
+echo "  -> $OUT/$NAME.so ($(wc -c < "$OUT/$NAME.so") bytes)"
 
 bash "$V2/scripts/build-bridge-pe.sh"
 
-# Smoke test (x86_64 host, needs a Metal GPU): vertex-descriptor PSO, MTL4
+# Smoke test (runs as UNIX_ARCH, needs a Metal GPU): vertex-descriptor PSO, MTL4
 # path and AIR parity against reference metallibs from the host AIR compiler
 # (scripts/build-air-compiler.sh, which needs Homebrew llvm@15 + a
 # SPIRV-Cross checkout). Skipped when those references can't be built;
@@ -167,7 +181,7 @@ if [ "$SMOKE" != 0 ] && [ ! -f "$V2/build/air-compiler/vs.metallib" ]; then
   }
 fi
 if [ "$SMOKE" != 0 ]; then
-  echo "[bridge] smoke test (x86_64 host)"
+  echo "[bridge] smoke test ($UNIX_ARCH host)"
   mapfile -t SMOKE_DXBC < <(byte_order "$AIRLIB_OUT/obj/third_party_dxbc-spirv_*.o")
   clang++ "${CXXFLAGS_UNIX[@]}" \
     "$BR/tests/bridge_smoke.cpp" \
@@ -176,7 +190,7 @@ if [ "$SMOKE" != 0 ]; then
     "${LLVM_LIBS[@]}" -lm -lpthread \
     -o "$OUT/bridge_smoke"
   (cd "$V2" && "$OUT/bridge_smoke" \
-    "$OUT/winemetal.so" "$AIRLIB_OUT/d9mtair.so" \
+    "$OUT/$NAME.so" "$AIRLIB_OUT/d9mtair.so" \
     build/air-compiler/vs.metallib build/air-compiler/ps.metallib \
     air/tests/bin/vs_mvp.bin)
 fi

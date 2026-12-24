@@ -9,7 +9,7 @@ The scripts need bash ≥ 4.3 (`/bin/bash` 3.2 fails), so put Homebrew's first
 in `PATH`.
 
 LLVM and `winemetal.so` target macOS 26.0, whatever the SDK; set
-`MACOSX_DEPLOYMENT_TARGET` to change it. An LLVM built before this default
+`MACOSX_DEPLOYMENT_TARGET` to change it (the arm64 build's default is 27.0). An LLVM built before this default
 (with the SDK's version) gives linker warnings: rebuild it. The embedded
 metallibs come in two builds: the SDK's newest Metal language (MSL 4.1 with
 Xcode 27) and a Compat build for that minimum. The driver loads the newest
@@ -19,7 +19,8 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
 
 - No DXVK or DXMT checkout and no Wine engine are needed to build;
   `driver/` and `bridge/` contain everything.
-- `ARCH=x86` (default) or `ARCH=x64` picks the driver `build-driver.sh` builds.
+- `ARCH=x86` (default), `ARCH=x64` or `ARCH=arm64ec` ([below](#arm64-wine)) picks the driver
+  `build-driver.sh` builds.
   It exits 64 on any other value or any argument but `--help`, and fails if the linked
   `d3d9.dll` isn't a PE image for that machine.
 - `build-driver.sh` regenerates `driver/d3d9/d3d9_ff_metallib.h` and
@@ -58,7 +59,7 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
     and updates only files whose contents changed on patch re-apply.
   - Shared LLVM lookup: `build-bridge.sh` and `build-d9mtair.sh` resolve
     `D9MT_LLVM`, then `toolchains/llvm-x86_64`, then
-    `$D9MT_CACHE_DIR/toolchains/llvm-x86_64`.
+    `$D9MT_CACHE_DIR/toolchains/llvm-x86_64` (`llvm-arm64` with `ARCH=arm64`).
 - **Scoped verification (`scripts/verify.sh`).** Run
   `scripts/verify.sh --scope auto|<area>...|full [--base <ref>] [--dry-run]` to
   check only the areas touched relative to `origin/main` (`docs`, `scripts`,
@@ -77,6 +78,32 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
   don't name the build directory. Check it with `shasum -a 256` over those
   files of both builds (`build/driver-x64`, `build/driver`, `build/bridge`,
   `build/airlib`).
+
+## arm64 Wine
+
+An arm64 Wine runs x64 games with an ARM64EC `d3d9.dll`. That driver uses a bridge of its own name,
+`d9mtmetal.dll` with `d9mtmetal.so`, so it can sit beside the x86_64 `winemetal` pair. The x86 and
+x64 builds don't change, and releases don't include this one yet.
+
+```bash
+export LLVM_MINGW=<llvm-mingw directory>
+ARCH=arm64ec scripts/build-driver.sh  # build/driver-arm64ec/d3d9.dll
+ARCH=arm64ec scripts/build-bridge-pe.sh  # build/bridge-arm64/d9mtmetal.dll and libd9mtmetal.a
+scripts/build-llvm-arm64.sh           # macOS: LLVM 15.0.7 in toolchains/llvm-arm64; once, and slow
+ARCH=arm64 scripts/build-bridge.sh    # macOS: d9mtmetal.so, and d9mtmetal.dll as above
+```
+
+- The PE side needs [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) 20261117 (the
+  `ucrt` archive for your host), which the mingw-w64 packages can't replace: GCC has no ARM64EC
+  target. Give its directory in `LLVM_MINGW` instead of putting it on `PATH`, where its x86_64
+  compiler would replace mingw-w64's.
+- ARM64EC images carry x86_64's machine number. `scripts/check-arm64ec.py` tells them apart by
+  their CHPE metadata, and checks that the driver imports `d9mtmetal.dll`.
+- These builds use `-ffp-contract=off`: clang fuses `a*b+c` into one rounding on ARM, and the x86
+  builds never do.
+- ARM64EC code sees `__x86_64__` defined next to `__arm64ec__`. Test `DXVK_ARCH_X86` or
+  `DXVK_ARCH_ARM64` (`driver/util/util_bit.h`), never `__x86_64__` alone.
+- `PROFILE_INSTRUMENT=1` needs `rdtsc` and GCC, so it doesn't work here.
 
 ## Release binaries
 

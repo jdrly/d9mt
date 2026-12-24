@@ -28,6 +28,7 @@ portable   test-pso-key-hash.sh
 portable   test-fetch-deps.sh
 portable   test-present-ring.sh
 portable   test-perf-compare.py
+portable   test-arm64ec-parity.sh
 portable   test-upload-copy.sh
 portable   test-wait-resource.sh
 portable   test-sampler-lod-bias.sh
@@ -36,6 +37,7 @@ portable   test-null-kind.sh
 portable   test-pass-barrier.sh
 portable   test-bench-counters.py
 portable   test-check-switches.py
+portable   test-layout-cmp.py
 portable   test-build-args.sh
 portable   test-build-deps.sh
 build-jobs test-build-jobs.sh

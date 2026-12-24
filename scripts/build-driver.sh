@@ -10,15 +10,17 @@
 #   mtl/   (the MtlContext seam: types, resource, context stub, format stub)
 #   d3d9/  (the D3D9 frontend)   backend/ (the Metal 4 backend on the winemetal bridge)
 # This mirrors build-air-compiler.sh conventions: per-TU objects, rebuilt when a
-# source, header or flag changes, parallel, c++17; i686 mingw, or x86_64 with ARCH=x64.
+# source, header or flag changes, parallel, c++17; i686 mingw, x86_64 with ARCH=x64, or
+# llvm-mingw's arm64ec with ARCH=arm64ec.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-usage: [ARCH=x86|x64] scripts/build-driver.sh
-  ARCH=x86  32-bit d3d9.dll in build/driver (default)
-  ARCH=x64  64-bit d3d9.dll in build/driver-x64
+usage: [ARCH=x86|x64|arm64ec] scripts/build-driver.sh
+  ARCH=x86      32-bit d3d9.dll in build/driver (default)
+  ARCH=x64      64-bit d3d9.dll in build/driver-x64
+  ARCH=arm64ec  64-bit d3d9.dll for an arm64 Wine in build/driver-arm64ec (llvm-mingw)
 The script takes no arguments; docs/building.md lists the other variables.
 USAGE
 }
@@ -30,14 +32,19 @@ esac
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 DRV="$V2/driver"
 # ARCH=x64 -> 64-bit driver for 64-bit games; own build dir, x86_64 mingw.
+# ARCH=arm64ec -> the 64-bit driver for an arm64 Wine; it loads d9mtmetal.dll, not winemetal.dll.
 ARCH="${ARCH:-x86}"
 # IMAGE_BASE: fixed, because ld's automatic base hashes the -o path, which would make the DLL
 # depend on where the checkout is. Picked from ld's auto-base range, clear of Wine's fixed bases
 # and of DXMT's and the bridge's DLLs (build-bridge.sh, build-d9mtair.sh).
 case "$ARCH" in
   x64) BUILD="$V2/build/driver-x64"; MINGW_PREFIX=x86_64-w64-mingw32; IMAGE_BASE=0x3a0000000 ;;
+  arm64ec)
+    BUILD="$V2/build/driver-arm64ec"; MINGW_PREFIX=arm64ec-w64-mingw32; IMAGE_BASE=0x3a0000000
+    # Only this build may see llvm-mingw: it has an x86_64-w64-mingw32-g++ too.
+    [ -z "${LLVM_MINGW:-}" ] || PATH="$LLVM_MINGW/bin:$PATH" ;;
   x86) BUILD="$V2/build/driver"; MINGW_PREFIX=i686-w64-mingw32; IMAGE_BASE=0x61600000 ;;
-  *) echo "FATAL: ARCH must be x86 or x64, not '$ARCH'" >&2; usage >&2; exit 64 ;;
+  *) echo "FATAL: ARCH must be x86, x64 or arm64ec, not '$ARCH'" >&2; usage >&2; exit 64 ;;
 esac
 # D9MT_JOBS: the most compiles running at once (both batch loops below); 1 compiles one TU at a
 # time, for a build that must stay within a memory budget.
@@ -51,6 +58,8 @@ if [ -f "$V2/scripts/cache-env.sh" ]; then
   # shellcheck source=scripts/cache-env.sh
   source "$V2/scripts/cache-env.sh"
   d9mt_setup_ccache "$V2"
+  # llvm-mingw's compilers are one shell wrapper, the same in every release
+  [ "$ARCH" != arm64ec ] || export CCACHE_COMPILERTYPE=clang CCACHE_COMPILERCHECK="%compiler% --version"
 fi
 cd "$V2"
 OBJ="$BUILD/obj"
@@ -240,7 +249,15 @@ command -v "$MINGW" >/dev/null || { echo "FATAL: need $MINGW" >&2; exit 1; }
 # -fno-strict-aliasing: the PE<->unix boundary structs and wmtcmd stream do
 # type punning that -O2's aliasing assumptions would otherwise miscompile.
 # -ffile-prefix-map: no absolute build paths in __FILE__/asserts or debug info.
-FLAGS=(-std=c++17 -O2 -fno-strict-aliasing -g "-ffile-prefix-map=$V2=." -DDXVK_WSI_WIN32 -Wno-unused-parameter -msse -msse2 -mfpmath=sse)
+FLAGS=(-std=c++17 -O2 -fno-strict-aliasing -g "-ffile-prefix-map=$V2=." -DDXVK_WSI_WIN32 -Wno-unused-parameter)
+if [ "$ARCH" = arm64ec ]; then
+  # -ffp-contract=off: clang fuses a*b+c into one rounding on ARM, the x86 builds never do.
+  # -Wno-microsoft-exception-spec: llvm-mingw declares the COM methods nothrow, DXVK's overrides
+  # don't; GCC doesn't diagnose it.
+  FLAGS+=(-ffp-contract=off -Wno-microsoft-exception-spec)
+else
+  FLAGS+=(-msse -msse2 -mfpmath=sse)
+fi
 # STATE_CACHE_TESTING=1: a test build of the pipeline state cache (fault injection and
 # D9MT_STATE_CACHE_TEST_* switches, docs/state-cache.md); never for release.
 [ "${STATE_CACHE_TESTING:-0}" = 1 ] && FLAGS+=(-DD9MT_STATE_CACHE_TESTING) && echo "=== [driver] STATE_CACHE_TESTING=1: test build ==="
@@ -254,6 +271,8 @@ FLAGS=(-std=c++17 -O2 -fno-strict-aliasing -g "-ffile-prefix-map=$V2=." -DDXVK_W
 # flag is unset. Runtime is additionally gated on D9MT_PROFILE_INSTRUMENT=1 in
 # the environment (hooks return immediately otherwise).
 PROFILE_INSTRUMENT="${PROFILE_INSTRUMENT:-0}"
+[ "$PROFILE_INSTRUMENT" != 1 ] || [ "$ARCH" != arm64ec ] \
+  || { echo "FATAL: PROFILE_INSTRUMENT=1 needs rdtsc and GCC: x86 and x64 only" >&2; exit 1; }
 # INSTRUMENT_TUS: file names (no path) of the TUs to instrument, separated by spaces. The default
 # is the backend's CS-thread draw loop; a front-end build names e.g. d3d9_device.cpp
 # d3d9_constant_buffer.cpp d3d9_stateblock.cpp dxvk_cs.cpp (docs/configuration.md).
@@ -547,25 +566,31 @@ echo "  libdxbcsm3.a: $DXBCSM3_LIB ($(wc -c < "$DXBCSM3_LIB") bytes, ${#SM3_OBJS
 # winemetal import lib: the export list is generated from the bridge headers
 # (scripts/gen-bridge-def.sh, the same step build-bridge.sh runs), so the
 # driver links without building the bridge first.
-WMDEF="$BUILD/winemetal.def"
-bash "$V2/scripts/gen-bridge-def.sh" > "$WMDEF"
-WMIMP="$BUILD/libwinemetal.a"
+BRIDGE=winemetal
+[ "$ARCH" != arm64ec ] || BRIDGE=d9mtmetal
+WMDEF="$BUILD/$BRIDGE.def"
+bash "$V2/scripts/gen-bridge-def.sh" "$BRIDGE.dll" > "$WMDEF"
+WMIMP="$BUILD/lib$BRIDGE.a"
 # d3d9.def: DXVK's export list (zlib, committed; undecorated, fits x86 and x64).
 D3D9DEF="${D3D9DEF:-$DRV/d3d9/d3d9.def}"
 if command -v "$MINGW_PREFIX-dlltool" >/dev/null && [ -f "$WMDEF" ]; then
   # From inside $BUILD with relative names: dlltool names the import library's symbols after
   # its -l path, which would put the build directory into the DLL.
-  (cd "$BUILD" && "$MINGW_PREFIX-dlltool" --deterministic-libraries -d "${WMDEF##*/}" -l "${WMIMP##*/}" --dllname winemetal.dll) 2>/dev/null \
-    && echo "  winemetal import lib: $WMIMP ($(wc -c < "$WMIMP") bytes, from ${WMDEF#$V2/})"
+  DLLTOOL_FLAGS=(--deterministic-libraries)
+  [ "$ARCH" != arm64ec ] || DLLTOOL_FLAGS=(-m arm64ec)  # LLVM's: always deterministic
+  (cd "$BUILD" && "$MINGW_PREFIX-dlltool" "${DLLTOOL_FLAGS[@]}" -d "${WMDEF##*/}" -l "${WMIMP##*/}" --dllname "$BRIDGE.dll") 2>/dev/null \
+    && echo "  $BRIDGE import lib: $WMIMP ($(wc -c < "$WMIMP") bytes, from ${WMDEF#$V2/})"
 fi
-# check_pe_arch <file> <x64|x86>: the file is a PE image whose COFF header names that machine.
+# check_pe_arch <file> <x64|x86|arm64ec>: the file is a PE image whose COFF header names that
+# machine. ARM64EC images name x64's; their CHPE metadata tells them apart.
 check_pe_arch() {
   local want off got
-  case "$2" in x64) want=8664 ;; x86) want=014c ;; esac
+  case "$2" in x64|arm64ec) want=8664 ;; x86) want=014c ;; esac
   off="$(od -An -tu4 -j60 -N4 "$1" | tr -d '[:space:]')"   # e_lfanew
   got="$(od -An -tx2 -j"${off:-0}" -N6 "$1" | tr -d '[:space:]')"   # "PE\0\0", then Machine
   [ "$got" = "45500000$want" ] \
     || { echo "FATAL: $1 is not a PE image for $2 (signature and machine '$got', want '45500000$want')" >&2; return 1; }
+  [ "$2" != arm64ec ] || python3 -I "$V2/scripts/check-arm64ec.py" "$1"
 }
 LINK_LOG="$BUILD/d3d9-link.log"
 # Phase C-10: the link is now FATAL. The full CORE graph (device/swapchain/
@@ -576,8 +601,10 @@ if "$MINGW" -shared -static -static-libgcc -static-libstdc++ -o "$BUILD/d3d9.dll
       "$D3D9DEF" "${OBJS[@]}" "$DXBCSM3_LIB" "$WMIMP" \
       -lgdi32 -luser32 -lole32 -lsetupapi 2>"$LINK_LOG"; then
   echo "  d3d9.dll LINKED: $BUILD/d3d9.dll ($(wc -c < "$BUILD/d3d9.dll") bytes)"
-  nexp="$("$MINGW_PREFIX-objdump" -p "$BUILD/d3d9.dll" | grep -cE 'Export RVA' || true)"
-  echo "  d3d9.dll exports (Export Address Table RVA entries): $nexp"
+  if [ "$ARCH" != arm64ec ]; then  # check-arm64ec.py prints that build's
+    nexp="$("$MINGW_PREFIX-objdump" -p "$BUILD/d3d9.dll" | grep -cE 'Export RVA' || true)"
+    echo "  d3d9.dll exports (Export Address Table RVA entries): $nexp"
+  fi
 else
   undef="$( { grep -oE 'undefined reference to [`'"'"'"][^'"'"'\"\`]+' "$LINK_LOG" || true; } | sed 's/.*to .//' | sort -u)"
   noexp="$( { grep -oE 'cannot export [A-Za-z0-9_]+' "$LINK_LOG" || true; } | sed 's/cannot export //' | sort -u)"

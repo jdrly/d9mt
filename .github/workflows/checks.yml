@@ -1,5 +1,5 @@
 # Checks every pull request and every push to main on GitHub's hosted runners: the workflow
-# lints clean, the bridge and the driver (x64 and x86) build from scratch, and every test that
+# lints clean, the bridge and the driver (x64, x86, ARM64EC) build from scratch, and every test that
 # needs no GPU passes, the two Wine console tests included. What needs no Apple tool runs on
 # Linux. docs/testing.md § CI lists which scripts run where and which can't run here. No secrets and read-only access (the run's own token is
 # used once, to download a public release asset).
@@ -112,12 +112,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # mingw is for test-cmp-hot-code.sh.
+      # mingw is for test-cmp-hot-code.sh, the aarch64 compiler and qemu for test-arm64ec-parity.sh.
       - name: Tools
         run: |
           sudo apt-get -o Acquire::Retries=3 update -q
           sudo apt-get -o Acquire::Retries=3 install -qy --no-install-recommends \
-            clang libclang-rt-18-dev g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix
+            clang libclang-rt-18-dev g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix \
+            g++-aarch64-linux-gnu qemu-user
           clang++ --version | head -1
           x86_64-w64-mingw32-g++ --version | head -1
           echo "$(nproc) CPUs"
@@ -125,8 +126,8 @@ jobs:
       - name: Fetch dxbc-spirv
         run: scripts/fetch-deps.sh
 
-      # test-state-cache.sh, test-pso-key-hash.sh and test-residency.sh compile driver sources
-      # against DXVK's native Windows headers: v3.0.2 (driver/UPSTREAM), with the directx
+      # test-state-cache.sh, test-pso-key-hash.sh, test-residency.sh and test-arm64ec-parity.sh
+      # compile driver sources against DXVK's native Windows headers: v3.0.2 (driver/UPSTREAM), with the directx
       # submodule at the commit that tree pins.
       - name: DXVK's native headers
         run: |
@@ -160,18 +161,21 @@ jobs:
   # The PE side (d3d9.dll and winemetal.dll) cross-built with Ubuntu's mingw-w64, beside the same
   # builds in the build job. Those stay: Ubuntu's GCC is older than Homebrew's, which builds the
   # releases, so a pass here says that the code compiles and links, not that the DLLs are equal.
+  # arm64ec is d3d9.dll and d9mtmetal.dll for an arm64 Wine, built only here, with llvm-mingw.
   driver-linux:
     needs: lint
     if: needs.lint.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: [x64, x86, arm64ec]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       ARCH: ${{ matrix.arch }}
       CCACHE_MAXSIZE: 250M
+      LLVM_MINGW_RELEASE: "20261117"
+      LLVM_MINGW_SHA256: e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,12 +185,43 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get -o Acquire::Retries=3 update -q
+          if [ "$ARCH" = arm64ec ]; then
+            sudo apt-get -o Acquire::Retries=3 install -qy --no-install-recommends ccache
+            exit 0
+          fi
           sudo apt-get -o Acquire::Retries=3 install -qy --no-install-recommends \
             ccache g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix
           for cxx in x86_64-w64-mingw32-g++ i686-w64-mingw32-g++; do
             "$cxx" --version | head -1
             "$cxx" -v 2>&1 | grep -x 'Thread model: posix'
           done
+
+      # Ubuntu's mingw-w64 has no ARM64EC target. The checksum holds for the cached archive too.
+      - name: llvm-mingw from the cache
+        id: llvm-mingw
+        if: matrix.arch == 'arm64ec'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/llvm-mingw.tar.xz
+          key: llvm-mingw-${{ env.LLVM_MINGW_SHA256 }}
+
+      - name: llvm-mingw
+        if: matrix.arch == 'arm64ec'
+        run: |
+          [ -f ~/llvm-mingw.tar.xz ] || curl -fsSL --retry 3 -o ~/llvm-mingw.tar.xz \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_RELEASE/llvm-mingw-$LLVM_MINGW_RELEASE-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          echo "$LLVM_MINGW_SHA256  $HOME/llvm-mingw.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llvm-mingw"
+          tar -xJf ~/llvm-mingw.tar.xz -C "$RUNNER_TEMP/llvm-mingw" --strip-components 1
+          echo "LLVM_MINGW=$RUNNER_TEMP/llvm-mingw" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/llvm-mingw/bin/arm64ec-w64-mingw32-g++" --version | head -1
+
+      - name: Save llvm-mingw to the cache
+        if: matrix.arch == 'arm64ec' && steps.llvm-mingw.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/llvm-mingw.tar.xz
+          key: ${{ steps.llvm-mingw.outputs.cache-primary-key }}
 
       - name: Restore ccache
         id: ccache
@@ -207,11 +242,19 @@ jobs:
 
       # build-driver.sh checks d3d9.dll's machine itself; the same function checks winemetal.dll.
       - name: Build winemetal.dll
+        if: matrix.arch != 'arm64ec'
         run: |
           scripts/build-bridge-pe.sh
           eval "$(sed -n '/^check_pe_arch() {/,/^}/p' scripts/build-driver.sh)"
           check_pe_arch build/bridge/winemetal64.dll x64
           check_pe_arch build/bridge/winemetal32.dll x86
+
+      # Both scripts check their own DLL; together: every import of d3d9.dll is in the bridge.
+      - name: Build d9mtmetal.dll
+        if: matrix.arch == 'arm64ec'
+        run: |
+          scripts/build-bridge-pe.sh
+          scripts/check-arm64ec.py build/driver-arm64ec/d3d9.dll build/bridge-arm64/d9mtmetal.dll
 
       - name: The builds leave tracked files as committed
         run: git diff --exit-code

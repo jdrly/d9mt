@@ -2,11 +2,20 @@
 # build-bridge-pe.sh: the bridge's PE side, winemetal.dll for x86_64 and i686 (builtin-marked) and
 # the import library for the driver. mingw only, so it builds on Linux too; build-bridge.sh runs
 # it after winemetal.so.
+#
+#   ARCH=arm64ec (or arm64, as build-bridge.sh has it): for an arm64 Wine, d9mtmetal.dll as
+#   ARM64EC and libd9mtmetal.a in build/bridge-arm64, with llvm-mingw (LLVM_MINGW or on PATH).
 set -euo pipefail
 [ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1' (build-bridge-pe.sh takes none)" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 BR="$V2/bridge"
-OUT="$V2/build/bridge"
+case "${ARCH:-}" in
+  ''|x86|x64|x86_64) EC=0; OUT="$V2/build/bridge" ;;
+  arm64|arm64ec)
+    EC=1; OUT="$V2/build/bridge-arm64"
+    [ -z "${LLVM_MINGW:-}" ] || PATH="$LLVM_MINGW/bin:$PATH" ;;
+  *) echo "FATAL: ARCH must be unset, x86, x64 or arm64ec, not '$ARCH'" >&2; exit 64 ;;
+esac
 OBJ="$OUT/obj"
 mkdir -p "$OBJ"
 D9MT_CCACHE=()
@@ -16,6 +25,36 @@ if [ -f "$V2/scripts/cache-env.sh" ]; then
   d9mt_setup_ccache "$V2"
 fi
 cd "$V2"
+PE_SRC=("$BR/main.c" "$BR/winecrt0_compat.c" "$BR/winemetal_thunks.c" "$BR/airconv_thunks.c" "$BR/d9mtair_thunks.c")
+
+if [ "$EC" = 1 ]; then
+  T=arm64ec-w64-mingw32
+  command -v "$T-gcc" >/dev/null || { echo "FATAL: need llvm-mingw's $T-gcc (docs/building.md)" >&2; exit 1; }
+  echo "[bridge] PE d9mtmetal.dll (arm64ec)"
+  mkdir -p "$OBJ/arm64ec"
+  cat > "$OUT/ntdll-arm64ec.def" <<'EOF'
+LIBRARY ntdll.dll
+EXPORTS
+  NtQueryVirtualMemory
+  LdrGetDllHandle
+  RtlFindExportedRoutineByName
+EOF
+  (cd "$OUT" && "$T-dlltool" -m arm64ec -d ntdll-arm64ec.def -l libntdll-arm64ec.a --dllname ntdll.dll)
+  EC_OBJS=()
+  for src in "${PE_SRC[@]}"; do
+    obj="$OBJ/arm64ec/$(basename "$src").o"
+    "$T-gcc" -O2 -ffp-contract=off "-ffile-prefix-map=$V2=." -I./bridge -I./airlib \
+      -c "./bridge/$(basename "$src")" -o "$obj"
+    EC_OBJS+=("$obj")
+  done
+  "$T-gcc" -shared -O2 -s -o "$OUT/d9mtmetal.dll" "${EC_OBJS[@]}" "$OUT/libntdll-arm64ec.a" \
+    -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x390000000
+  python3 "$V2/scripts/make-builtin.py" "$OUT/d9mtmetal.dll"
+  python3 -I "$V2/scripts/check-arm64ec.py" "$OUT/d9mtmetal.dll"
+  bash "$V2/scripts/gen-bridge-def.sh" d9mtmetal.dll > "$OUT/d9mtmetal.def"
+  (cd "$OUT" && "$T-dlltool" -m arm64ec -d d9mtmetal.def -l libd9mtmetal.a --dllname d9mtmetal.dll)
+  exit 0
+fi
 
 echo "[bridge] ntdll import libs"
 # dlltool runs inside $OUT with relative names: it names the import library's members and
@@ -36,7 +75,6 @@ EOF
 (cd "$OUT" && x86_64-w64-mingw32-dlltool --deterministic-libraries -d ntdll-cx64.def -l libntdll-cx64.a --dllname ntdll.dll)
 
 echo "[bridge] PE winemetal dlls"
-PE_SRC=("$BR/main.c" "$BR/winecrt0_compat.c" "$BR/winemetal_thunks.c" "$BR/airconv_thunks.c" "$BR/d9mtair_thunks.c")
 mkdir -p "$OUT/i386" "$OUT/x86_64" "$OBJ/pe32" "$OBJ/pe64"
 # Fixed image bases: ld's automatic one hashes the -o path (see IMAGE_BASE in build-driver.sh).
 PE32_OBJS=()
