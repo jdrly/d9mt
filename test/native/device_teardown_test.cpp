@@ -100,7 +100,6 @@ static void testTrace() {
                                std::pair{EXIT_EMPTY, "archive skipped empty"},
                                std::pair{EXIT_BUSY, "archive leave busy"},
                                std::pair{EXIT_FAILED, "archive leave failed"},
-                               std::pair{EXIT_ASYNC, "archive async"},
                                std::pair{EXIT_TIMEOUT, "archive-wait timeout"} }) {
     mark(exit_flush_result(result));
     assert(record(timeline.next - 1).find(text) != std::string_view::npos);

@@ -348,7 +348,7 @@ parentheses.
 | `bindbench` | 320x240, no vsync, 5000 tiny draws a frame, each with another of 64 textures (`avg_ms`); **bimodal** (§2.5) | The per-bind CPU path | `test/perf/bindbench.c`: `[frames (1060)]` |
 | `perdrawbench` | 320x240, no vsync, 2000 indexed draws a frame from `D3DPOOL_SYSTEMMEM` + `D3DUSAGE_DYNAMIC` vertex buffers, each copied into an upload slice (`avg_ms`). With `D9MT_PDRW_FLUSH=1` no Present: each frame ends with an event query, at most `D9MT_PDRW_DEPTH` (3) frames outstanding, and `busy_ms` is the bench thread's time without those waits (the frame time is otherwise the CS thread's or the GPU's). The mode is in the environment, so one binary and argv serve both modes of a block; `D9MT_PDRW_CHECK=1` checks that both modes do the same GPU work (source comment) | `UploadPerDrawData`; present vs no-present | `test/perf/perdrawbench.c`: `[frames (560)]` |
 | `churnbench` | 3000 rebinds of 64 textures plus 125 new 64² textures a frame (`avg_ms`) | Texture creation and release, view lifetime | `test/perf/churnbench.c`: `[frames (1060)]` |
-| `psobench` | 3000 draws a frame from one vertex buffer, each switching state: between two states (`topo`, `blend`, `blend2`, `blendop`), four (`blend4`) or none (`none`). `topo` is the floor of a state switch (since #33 it doesn't resolve the PSO); in `blend`, A → B → A hits the PSO MRU (#40), and with `D9MT_NO_PSOMRU=1` every draw builds the full key and looks it up (the key hash's cost, #34). `blend2`/`blendop`/`blend4` are other key sets, so a result that depends on where two keys land shows as a sign flip | PSO resolve, MRU, key and cache | `test/perf/psobench.c`: `<frames> <topo\|blend\|blend2\|blendop\|blend4\|none>` |
+| `psobench` | 3000 draws a frame from one vertex buffer, each switching state: between two states (`topo`, `blend`, `blend2`, `blendop`), four (`blend4`) or none (`none`). `topo` is the floor of a state switch (since #33 it doesn't resolve the PSO); in `blend`, A → B → A hits the PSO MRU (#40). `blend2`/`blendop`/`blend4` are other key sets, so a result that depends on where two keys land shows as a sign flip | PSO resolve, MRU, key and cache | `test/perf/psobench.c`: `<frames> <topo\|blend\|blend2\|blendop\|blend4\|none>` |
 | `bench_getdata` | A 4K pass of 1500 draws with an occlusion query around the first 500, polled the next frame (as SWTOR does, #22) | Queries, `GetData` flushes | `test/perf/bench_getdata.c`: `[frames (330)] [flush\|noflush]` |
 | `bench_upload` | A 4K pass of 600 draws, each from a `Lock(DISCARD)` vertex buffer, plus 24 managed 256² textures rewritten a frame | Uploads, staging, the upload ring (with `--env <name>:D9MT_MEMSTATS=16`) | `test/perf/bench_upload.c`: `[frames (330)]` |
 | `bench_draws` | Many small draws a frame, each with a VS and a PS constant update and a render-state change; reports ns per draw and frame times. For small deltas use `--metric frame_median_ns` (whole ns; its resolution is the printed `qpc_tick_ns` or 1 ns, whichever is coarser, not `frame_median_ms`'s 1 µs). `cpu_tick_ms` is the CPU clock's smallest step observed at startup: an upper bound on its granularity (a fine clock reads as the polling interval), 0 = unknown. With a coarse clock, `proc_cpu_ns_per_draw` can't resolve less than one tick over frames × draws | The per-draw CPU path; `present` mode is layout-sensitive and also depends on drawable availability | `test/perf/bench_draws.c`: `[draws per frame (1000)] [frames (600)] [present\|flush\|spinflush]` |
@@ -385,12 +385,12 @@ them in `<game>_d3d9.log`.
   changes), `flushEndScene`, `flushTex` (texture uploads: unlock, managed at draw, UpdateSurface,
   UpdateTexture), `flushBuf` (buffer uploads: unlock, managed at draw), `flushThrottle` (staging memory), `flushWait` (WaitForResource),
   `flushQuery`, `flushPresent`, `flushOther` (reset, creation, destruction); `flushCapped`: refused
-  requests above `D9MT_FLUSH_CAP`'s or `d3d9.reproducibleCommandStream`'s cap (#127);
+  requests above the app profile's `flushCap` or `d3d9.reproducibleCommandStream`'s cap (#127);
 - shader constants per Present and stage (#127): `constVs`/`constPs` as `writes/changed`
   (SetShaderConstantF/I/B calls applied, and those that changed a value), `upVs`/`upPs` uploads into
   the constant buffers at draw, `upVsKiB`/`upPsKiB` their bytes, `upVsPadKiB`/`upPsPadKiB` the
   padding in them; `upSpec`/`upSpecKiB` the spec data's uploads and bytes, and `upWrap` the wraps
-  of those rings (`D9MT_CONST_UPLOAD_ALIGN16` packs them at 16 bytes instead of 256);
+  of those rings (the app profile's `constUploadAlign16` packs them at 16 bytes instead of 256);
 - `splitMiBSubmit`, `splitMiBXfer`, `splitMiBClear`, `splitMiBOther`: `splitMiB` by the reason the
   split's previous pass ended, as `split=` is classified (the four add up to `splitMiB`; #80);
 - the clear paths per frame (#127): `clrOpen` (full-surface clears that ended an open pass, the
@@ -535,7 +535,7 @@ doesn't apply.
 9. **G1 carries only through its gates** ([docs/g1-early-commit.md](docs/g1-early-commit.md)
    §4.2–4.3): the backlog gate (only while the GPU is behind the frame's last serial, re-checked at
    every carry, so a game that waits every frame never carries), the cost gate (attachments of at
-   least `D9MT_EARLY_COMMIT_MIN_MIB`, default 8 MiB), at most two carries per serial, completion when
+   least 8 MiB), at most two carries per serial, completion when
    the carried pass closes, and the completing submit before the pass-ending command records,
    stamps or allocates anything. Not carrying costs typically under 2 µs a frame.
 10. **The PSO MRU compares content-addressed generations**, so returning to earlier state hits

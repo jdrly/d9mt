@@ -1,5 +1,5 @@
 /* C8: a pass that never uses the bound depth-stencil leaves it out (the app profile's
- * dropUnusedDepthAttachment: the `swtor` app profile, or D9MT_DROP_UNUSED_DEPTH_ATTACHMENT=1). Its
+ * dropUnusedDepthAttachment: the `swtor` app profile). Its
  * contents must survive such a pass, and a pass that uses only the stencil, or counts an occlusion
  * query, keeps it. DSP_MSAA (code_ds_drop_msaa.c) renders into 4x targets and a 4x D24S8 surface and
  * resolves them with StretchRect.

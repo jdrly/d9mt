@@ -411,7 +411,6 @@ namespace dxvk {
       return data;
     }
 
-    template<bool AllowFlush = true> void MaterializeVertexRange() { }
     D3D9DeviceLock LockDevice() { return { }; }
     const Rc<MtlDevice>& GetDXVKDevice() { return m_dxvkDevice; }
     void TrackBufferMappingBufferSequenceNumber(D3D9CommonBuffer*) { }
@@ -444,7 +443,7 @@ namespace dxvk {
     CsThread                  m_csThread;
     DxvkCsChunkRef            m_csChunk;
     uint64_t                  m_csSeqNum = 0u, m_flushSeqNum = 0u, m_submissionId = 0u;
-    struct { D3D9CmdType type = D3D9CmdType::None; } m_csBatch;
+    D3D9CmdType m_csDataType = D3D9CmdType::None;
     void*                     m_csData = nullptr;
     Rc<sync::Fence>           m_submissionFence = std::make_shared<sync::Fence>();
     MtlSubmitStatus           m_submitStatus;

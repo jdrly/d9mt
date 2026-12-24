@@ -1,7 +1,7 @@
 /* #129: a part-surface depth/stencil clear between draws of one pass: a viewport around a
  * region, Clear(STENCIL) with no rectangle (D3D9 clips it to the viewport), a mask drawn with
  * INCR, then draws tested against the mask. With the app profile's inpassClear (the `swtor` app
- * profile, or D9MT_INPASS_CLEAR=1) d9mt draws such a clear inside the pass; otherwise, and for
+ * profile) d9mt draws such a clear inside the pass; otherwise, and for
  * the cases it excludes, it ends the pass and clears in a pass of its own. Both must give the
  * same pixels. IPC_MSAA (code_inpass_clear_msaa.c) draws the scene into a 4x render target and a
  * 4x D24S8 surface; its pass is still open when StretchRect resolves it into the back buffer.

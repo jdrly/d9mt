@@ -9,8 +9,6 @@
 #     --caches <dir>         AIR cache + PSO archives live here (default $WORK/caches/<label>)
 #     --state <dir|0>        D9MT_STATE_CACHE (default $WORK/state)
 #     --threads <n>          D9MT_STATE_CACHE_THREADS
-#     --fastmath             D9MT_AIR_FASTMATH=1: different AIR bytes, so Metal's own shader
-#                            cache misses (simulates a bridge update that changes the AIR)
 #     --args "<test args>"   seed [pixelShaders pipelines loadMs perFrame exitAfterMs pixcheck]
 #                            (default "1"; test/code_statecache.c)
 #     --timeout <s>          (default 180)
@@ -25,14 +23,13 @@ V2="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ENGINE:?set ENGINE to a Wine engine root (bin/wine, bin/wineserver)}"
 : "${WORK:?set WORK to a scratch dir}"
 LABEL="${1:?usage: run-statecache-bench.sh <label> [options]}"; shift
-DLL="$V2/build/driver-x64/d3d9.dll" CACHES="" STATE="" THREADS="" FASTMATH=0 ARGS="1" TIMEOUT=180
+DLL="$V2/build/driver-x64/d3d9.dll" CACHES="" STATE="" THREADS="" ARGS="1" TIMEOUT=180
 while [ $# -gt 0 ]; do
   case "$1" in
     --dll) DLL="$2"; shift 2 ;;
     --caches) CACHES="$2"; shift 2 ;;
     --state) STATE="$2"; shift 2 ;;
     --threads) THREADS="$2"; shift 2 ;;
-    --fastmath) FASTMATH=1; shift ;;
     --args) ARGS="$2"; shift 2 ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
@@ -65,7 +62,6 @@ LOG="$WORK/logs/$LABEL.log"
   export D9MT_AIR_CACHE="$CACHES/air-cache.sqlite3" D9MT_PSO_ARCHIVE_DIR="$CACHES/pso"
   export D9MT_STATE_CACHE="$STATE"
   [ -n "$THREADS" ] && export D9MT_STATE_CACHE_THREADS="$THREADS"
-  [ "$FASTMATH" = 1 ] && export D9MT_AIR_FASTMATH=1
   cd "$D"
   if [ -n "${EXC_GUARD:-}" ]; then
     exec "$EXC_GUARD" "$TIMEOUT" "$WORK/logs/$LABEL.exc" "$WINE" code_statecache.exe $ARGS

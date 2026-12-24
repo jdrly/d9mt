@@ -1,6 +1,6 @@
 /* In-pass partial depth clears on sampled depth-stencil textures (D16 shadow atlases with a NULL
  * colour target, and INTZ depth textures sampled by a vertex shader). Both the generic path
- * (inpassClear off: separate clear passes) and the swtor app profile / D9MT_INPASS_CLEAR=1
+ * (inpassClear off: separate clear passes) and the swtor app profile
  * (in-pass partial clears) must produce identical pixels and frame hashes.
  *
  * Every frame renders four scenes into the 640x480 backbuffer (one 320x240 quadrant each):

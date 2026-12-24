@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).with_name('bench-counters.py')
 PROF_OLD = ('info:  PROF frame={frame} win=256 ms(avg/f): beginRecording=1.527(0.00596484) prepareDraw=37.387(0.146043) '
             'flushChunk=4432.65(17.315) submit=1494.14(5.83648) endFrame=0.227(0.000886719) | draws={draws}({draws_f}/f) '
             'chunkFlush=371(1.44922/f) psoMiss=232 argRotate=372(1.45312/f) passClose/f: submit=0.222656 rt=1.22656 '
-            'clear=1.54688 xfer=0 | framePasses=0/f storeDontCare=0/f vtxFence=0/f evRead=1917(7.48828/f) '
+            'clear=1.54688 xfer=0 | storeDontCare=0/f vtxFence=0/f evRead=1917(7.48828/f) '
             'unsubWait=0(0/f) unsubWaitUs=12(max 7)')
 CS = (' | csExec=812.345(3.173) csChunks=2048(8.00/f) csInject=0(0.00/f) csCmds={cmds}({cmds_f:.1f}/f) '
       'csKiB=9216.0(36.0/f) csSleep=3(0.01/f) | allocWait=1(0.00/f) allocWaitMs=0.512(0.002)'
@@ -73,7 +73,7 @@ class Counters(unittest.TestCase):
             self.assertFalse({n for n in names if n.split('/')[0] == timing}, timing)
         self.assertEqual(rows[('PROF', 'passClose.rt')][:2], ['1.22656', '1.22656'])
         self.assertEqual(rows[('PROF', 'psoMiss')][:2], ['232', '232'])
-        self.assertEqual(rows[('PROF', 'framePasses/f')][:2], ['0', '0'])
+        self.assertEqual(rows[('PROF', 'storeDontCare/f')][:2], ['0', '0'])
         self.assertEqual(rows[('PROF', 'chunkFlush/f')][:2], ['1.449219', '1.449219'])
         self.assertEqual(rows[('STATS', 'wait')][:2], ['2', '2'])
         self.assertEqual(rows[('STATS', 'flushPresent.refused')][:2], ['0.5', '0.5'])

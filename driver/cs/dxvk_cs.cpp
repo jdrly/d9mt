@@ -104,9 +104,8 @@ namespace dxvk {
 
   DxvkCsThread::DxvkCsThread(
     const Rc<MtlDevice>&   device,
-    const Rc<MtlContext>&  context,
-    bool                   queueWake)
-  : m_device(device), m_context(context), m_queueWake(queueWake),
+    const Rc<MtlContext>&  context)
+  : m_device(device), m_context(context),
     m_thread([this] { threadFunc(); }) {
 
   }
@@ -129,13 +128,11 @@ namespace dxvk {
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       seq = ++m_queueOrdered.seqDispatch;
 
-      const bool wake = shouldWake();
       auto& entry = m_queueOrdered.queue.emplace_back();
       entry.chunk = std::move(chunk);
       entry.seq = seq;
 
-      if (wake)
-        m_condOnAdd.notify_one();
+      m_condOnAdd.notify_one();
     }
 
     return seq;
@@ -151,50 +148,37 @@ namespace dxvk {
       if (synchronize)
         timeline = ++q.seqDispatch;
 
-      const bool wake = shouldWake();
       auto& entry = q.queue.emplace_back();
       entry.chunk = std::move(chunk);
       entry.seq = timeline;
 
-      if (wake)
-        m_condOnAdd.notify_one();
+      m_condOnAdd.notify_one();
 
       if (queue == DxvkCsQueue::HighPriority) {
         m_hasHighPrio.store(true);
       }
     }
 
-    if (synchronize)
-      waitCounter(getCounter(queue), timeline);
-  }
-
-
-  void DxvkCsThread::waitCounter(std::atomic<uint64_t>& counter, uint64_t target) {
-    if (m_queueWake) {
-      if (counter.load(std::memory_order_acquire) >= target)
-        return;
-      m_syncWaiters.fetch_add(1u, std::memory_order_seq_cst);
-      { std::unique_lock<dxvk::mutex> lock(m_counterMutex);
-        m_condOnSync.wait(lock, [&] {
-          return counter.load(std::memory_order_seq_cst) >= target;
-        });
-      }
-      m_syncWaiters.fetch_sub(1u, std::memory_order_release);
-    } else {
+    if (synchronize) {
       std::unique_lock<dxvk::mutex> lock(m_counterMutex);
-      m_condOnSync.wait(lock, [&] {
-        return counter.load() >= target;
+
+      m_condOnSync.wait(lock, [this, queue, timeline] {
+        return getCounter(queue).load() >= timeline;
       });
     }
   }
 
 
   void DxvkCsThread::synchronize(uint64_t seq) {
-    if (seq > m_seqOrdered.load(std::memory_order_acquire)) {
+    if (seq > m_seqOrdered.load()) {
       if (seq == SynchronizeAll)
         seq = m_queueOrdered.seqDispatch;
 
-      waitCounter(m_seqOrdered, seq);
+      { std::unique_lock<dxvk::mutex> lock(m_counterMutex);
+        m_condOnSync.wait(lock, [this, seq] {
+          return m_seqOrdered.load() >= seq;
+        });
+      }
     }
   }
 
@@ -255,18 +239,12 @@ namespace dxvk {
           }
 
           if (entry.seq) {
+            std::lock_guard lock(m_counterMutex);
+
             auto& counter = isHighPrio ? m_seqHighPrio : m_seqOrdered;
-            if (m_queueWake) {
-              counter.store(entry.seq, std::memory_order_seq_cst);
-              if (unlikely(m_syncWaiters.load(std::memory_order_seq_cst) != 0u)) {
-                std::lock_guard lock(m_counterMutex);
-                m_condOnSync.notify_all();
-              }
-            } else {
-              std::lock_guard lock(m_counterMutex);
-              counter.store(entry.seq);
-              m_condOnSync.notify_all();
-            }
+            counter.store(entry.seq);
+
+            m_condOnSync.notify_all();
           }
 
           entry.chunk = DxvkCsChunkRef();

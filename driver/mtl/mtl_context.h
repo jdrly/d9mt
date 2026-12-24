@@ -5,7 +5,6 @@
 #include <type_traits>
 #include <vector>
 
-#include "mtl_ab.h"
 #include "mtl_metalfx.h"
 #include "mtl_types.h"
 #include "mtl_resource.h"
@@ -41,7 +40,6 @@ namespace dxvk {
       uint8_t    dim = 0u;   // a texture's: 0 2D, 1 cube, 2 3D (the null texture of an unbound one)
     };
     uint8_t             abTableIndex = 21u;
-    uint32_t            abCbvMask = ab::Unknown;
     std::vector<AbWord> abWords;
     // The kind of each argument-table texture slot the shader declares: 0 2D, 1 cube, 2 3D,
     // NoTextureDim when it declares none or has no reflection (the fixed-function shaders).
@@ -134,7 +132,7 @@ namespace dxvk {
      * (docs/g1-early-commit.md); the next flush that isn't deferrable completes it. */
     virtual void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false);
     virtual Rc<MtlCommandBuffer> beginExternalRendering();
-    virtual uint64_t synchronizeWsi(MtlPresenterSync sync);
+    virtual void synchronizeWsi(MtlPresenterSync sync);
     virtual void beginLatencyTracking(const Rc<MtlLatencyTracker>&, uint64_t frameId);
     virtual void endLatencyTracking(const Rc<MtlLatencyTracker>&);
 
@@ -184,7 +182,6 @@ namespace dxvk {
     virtual void copyBufferToTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff, MtlSize extent,
                              const Rc<MtlBuffer>& src, MtlDeviceSize off, MtlDeviceSize rowAlign,
                              MtlDeviceSize sliceAlign, MtlFormat format);
-    virtual bool tryFoldPresentResolve(const Rc<MtlTexture>&, const Rc<MtlTexture>&) { return false; }
     virtual void resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region,
                         MtlFormat format, MtlResolveMode color, MtlResolveMode stencil);
     virtual bool blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],

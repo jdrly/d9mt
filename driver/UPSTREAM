@@ -27,9 +27,9 @@ d9mt's own code (not from DXVK):
   backend/     the Metal 4 backend on the winemetal bridge
   d3d9/        files without a counterpart at the base
                d3d9_buffer_tracking.h, d3d9_com_guid.cpp
-               d3d9_debug.cpp, d3d9_debug.h, d3d9_diag_burn.h
+               d3d9_debug.cpp, d3d9_debug.h
                d3d9_ds_discard.h, d3d9_fan_indices.h, d3d9_frame_cap.h
-               d3d9_hitch.h, d3d9_pace.h, d3d9_present_resolve.h
+               d3d9_hitch.h, d3d9_pace.h
                d3d9_screen.h, d3d9_shader_compiler.cpp, d3d9_shader_compiler.h
                d3d9_stats.h, d3d9_xfer_stats.h
                shaders/d3d9_fixed_function_frag_flat.frag

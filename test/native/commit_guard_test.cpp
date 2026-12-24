@@ -18,7 +18,6 @@
 // It builds against a tree without #63 too (commit_path_sig.h), where the detach cases fail.
 //   scripts/test-residency.sh (builds it with the extraction; also against another tree's driver/)
 #include <array>
-#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <algorithm>
@@ -33,8 +32,6 @@
 #include <vector>
 
 #include "../../bridge/winemetal.h"
-#include "../../driver/mtl/mtl_ab.h"
-#include "../../driver/mtl/mtl_app_profile.h"
 #include "../../driver/mtl/mtl_metalfx.h"
 #include "../../driver/util/util_exit_trace.h"
 #include "commit_path_sig.h"
@@ -48,7 +45,7 @@ struct PassRules {
   std::set<obj_handle_t> sampled;   // by the draws of the pass being emitted
   std::set<std::pair<obj_handle_t, unsigned>> dropped;   // aspects (0 colour, 1 depth, 2 stencil) memory doesn't hold
 
-  const char* validateRenderPassInfo(const WMTRenderPassInfo& p, bool present) {
+  const char* validateRenderPassInfo(const WMTRenderPassInfo& p) {
     const auto resolves = [] (WMTStoreAction a) {
       return a == WMTStoreActionMultisampleResolve || a == WMTStoreActionStoreAndMultisampleResolve;
     };
@@ -58,14 +55,12 @@ struct PassRules {
     if (p.depth.texture && p.stencil.texture && resolves(p.depth.store_action)
      && resolves(p.stencil.store_action) && p.depth.store_action != p.stencil.store_action)
       return "mixed depth and stencil resolve store actions";
-    if (!present) {
-      for (const auto& c : p.colors) {
-        if (c.resolve_texture && sampled.count(c.resolve_texture))
-          return "resolves colour into a texture its draws sample";
-      }
-      if (sampled.count(p.ds_resolve.depth_texture) || sampled.count(p.ds_resolve.stencil_texture))
-        return "resolves depth-stencil into a texture its draws sample";
+    for (const auto& c : p.colors) {
+      if (c.resolve_texture && sampled.count(c.resolve_texture))
+        return "resolves colour into a texture its draws sample";
     }
+    if (sampled.count(p.ds_resolve.depth_texture) || sampled.count(p.ds_resolve.stencil_texture))
+      return "resolves depth-stencil into a texture its draws sample";
     const char* error = nullptr;
     const auto use = [&] (const auto& a, unsigned aspect) {
       if (!a.texture)
@@ -141,11 +136,9 @@ namespace dxvk::backend {
     enum Counter { CntPassCloseBlit, CntPassCloseSubmit, CntPassCloseRt, CntPassCloseClear, CntPassCloseXfer };
     struct Scope { explicit Scope(Zone) { } };
     static inline void bump(Counter) { }
-    static int abCause(bool, bool, uint32_t, uint32_t, uint32_t) { return 0; }
-    static void countAbFlush(uint32_t, int) { }
     static bool g_profEnabled = false;
   }
-  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, PresentFallback, AbAvoidVs, AbAvoidPs, Count }; }
+  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, Count }; }
   namespace rstore { enum class Reason { Resolve }; }
   namespace lifetime {
     static inline void checkSubmitSerial(uint64_t, uint64_t) { }
@@ -155,7 +148,7 @@ namespace dxvk::backend {
   static void gpuCaptureBeforeCommit(obj_handle_t) { }
   static void gpuCaptureAfterCommit() { }
 
-  enum : uint32_t { DirtyPso = 1, DirtyViewport = 2, DirtyResources = 4, DirtyEverything = ~0u };
+  enum : uint32_t { DirtyPso = 1, DirtyViewport = 2, DirtyEverything = ~0u };
 
   // WmtRef<CommandBufferTag>: counts releases of a live handle.
   class WmtCommandBuffer {
@@ -201,9 +194,9 @@ namespace dxvk::backend {
   };
 
   struct RetireBatch {
-    WmtCommandBuffer initCmdbuf, cmdbuf;
+    WmtCommandBuffer cmdbuf;
     std::vector<std::shared_ptr<FakeResource>> keepAlive;
-    bool empty() const { return !initCmdbuf && !cmdbuf && keepAlive.empty(); }
+    bool empty() const { return !cmdbuf && keepAlive.empty(); }
   };
 
   struct FakeSubmissions {
@@ -225,8 +218,8 @@ namespace dxvk::backend {
     }
     void retireAfter(uint64_t, std::function<void()> f) { g.retireAfter++; retirements.push_back(std::move(f)); }
     void waitFor(uint64_t) { g.waits++; }
-    uint64_t completedSerialCached() { return 0u; }
     uint64_t completedSerial() { return hold ? 0u : next - 1u; }
+    uint64_t completedSerialCached() { return 0u; }
     void processRetirements(uint64_t) { g.processed++; }
   };
   struct FakeResidency {
@@ -238,14 +231,10 @@ namespace dxvk::backend {
     void allocDestroyed(obj_handle_t, void*, uint64_t, uint64_t) { }
   };
   struct FakeRing {
-    uint64_t current = 128;
-    bool inCurrentChunk(uint64_t address) const { return address == current; }
     void onSubmit(uint64_t) { g.ringSubmits++; }
     void onComplete(uint64_t) { }
   };
   struct FakeDevice {
-    AppProfile profile;
-    const AppProfile& appProfile() const { return profile; }
     FakeSubmissions subs;
     FakeResidency   res;
     FakeRing        ring;
@@ -297,33 +286,24 @@ namespace dxvk::backend {
   using MtlBackendEvent = MtlEvent;
   struct MtlBuffer {};
   struct MtlAllocation {};
-  static bool sameAttachment(const Rc<MtlTextureView>& a, const Rc<MtlTextureView>& b) { return a == b; }
-
   struct MtlContextImpl {
     struct HeldCopy { Rc<MtlTexture> dst; int dstSub = 0, srcSub = 0, dstOff = 0, srcOff = 0, extent = 0; };
     void copyTexture(const Rc<MtlTexture>&, int, int, const Rc<MtlTexture>&, int, int, int) { std::abort(); }
     struct PendingPass {
       MtlRenderTargets targets;
       bool active = false, pending = false, clearDepth = false, clearStencil = false, clearColor[4] = {};
-      bool presentResolve = false, discardDs = false, hasReorderedVisits = false;
+      bool discardDs = false;
       uint32_t discardMask = 0, epoch = 0;
       obj_handle_t encoder = 0;
       Rc<MtlTexture> resolveTo[4];
       Rc<MtlTexture> resolveDs;
       HeldCopy resolveDsCopy;
     } m_pass, m_visit;
-    struct StageBinding {
-      uint32_t pushExtent = 0u, pushDirtyHi = 0u;
-      uint64_t abGpuAddress = 0u, abSerial = 0u, abFnId = 0u;
-      uint32_t dirtyCbvs = 0u, dirtyTextures = 0u, dirtySamplers = 0u;
-      std::array<int, 8> cbvs = {};
-      std::vector<uint64_t> abShadowWords;
-    };
+    struct StageBinding { uint32_t pushExtent = 0u, pushDirtyHi = 0u; uint64_t abGpuAddress = 0u; };
 
     FakeDevice*      m_device = nullptr;
-    WmtCommandBuffer m_cmdbuf, m_initCmdbuf;
+    WmtCommandBuffer m_cmdbuf;
     obj_handle_t     m_fxPrefix = 0u;
-    obj_handle_t     m_initEncoder = 0u;
     obj_handle_t     m_allocator = 0xa1u;
     std::vector<uint64_t> m_allocatorSerial = std::vector<uint64_t>(4u, 0u);
     uint32_t         m_allocatorSlot = 0u;
@@ -332,16 +312,14 @@ namespace dxvk::backend {
     uint64_t         m_frameLastSerial = 0u;
     uint32_t         m_carries = 0u;
     uint32_t         m_dirty = 0u;
-    bool             m_abUsedMask = false;
-    bool             m_abSkipEqual = false;
-    bool             m_prefixWork = true, m_serialPrefixCommitted = false, m_completePending = false, m_frameEnding = false;
+    bool             m_prefixWork = true, m_serialPrefixCommitted = false, m_completePending = false, m_frameEnding = false, m_frameBoundaryFlush = false;
     uint64_t         m_rs[rstats::Count] = { };
     std::array<StageBinding, 2> m_bindings = { };
     std::vector<std::shared_ptr<FakeResource>> m_keepAlive;
     std::unique_ptr<RetireBatch> m_retire = std::make_unique<RetireBatch>();
 
     // What the destructor reaches.
-    std::vector<WmtAllocator> m_allocators, m_initAllocators;
+    std::vector<WmtAllocator> m_allocators;
     struct FxScaler { obj_handle_t scaler = 0u; };
     std::map<int, FxScaler> m_fxScalers;
     static constexpr uint32_t kVisSlots = 4u, kCanarySlots = 4u;
@@ -357,42 +335,20 @@ namespace dxvk::backend {
 
     RetireBatch& retireBatch() { return *m_retire; }
     void emitProducerBarrier(obj_handle_t, uint64_t, uint64_t = 0u) { }
-#if HAS_CLEAR_CARRY
-    static constexpr uint32_t kMaxCarriesPerSerial = 2, kMaxCarriesPerSerialReorder = 64, kAttDepth = 4;
-    enum class ShadowFallbackReason { Other, Transfer, Query, VisitColor, VisitSamples, EarlyEnc };
-    bool m_clearVisitCarry = true, m_keepPassOverVisit = true, m_earlyCommit = true, m_attOpt = true;
-    bool m_reorderShadowVisits = false, m_reorderFallback = false, m_earlyCommitAlways = false;
-    bool m_visitPending = false, m_visitDrawing = false, m_argTablesBound = false, m_narrowBarrier = false;
+    static constexpr uint32_t kMaxCarriesPerSerial = 2, kAttDepth = 4;
+    bool m_keepPassOverVisit = true, m_earlyCommit = true, m_attOpt = true;
+    bool m_earlyCommitAlways = false;
+    bool m_visitPending = false, m_argTablesBound = false;
     uint32_t m_visitFeedback = 0, m_passFeedbackLoop = 0, m_visitClears = 0, m_attEpoch = 0;
     uint32_t m_splitClears = 0, m_splitXfers = 0;
-    uint64_t m_earlyCommitMinBytes = 8ull << 20, firstWork = 0;
+    static constexpr uint64_t kEarlyCommitMinBytes = 8ull << 20;
+    uint64_t firstWork = 0;
     const char* m_submitReason = nullptr;
     std::vector<int> m_activeOcclusion;
-    struct { PendingPass pass; uint32_t feedbackLoop; } m_savedScene;
     struct { bool scissorEmpty = false; } m_viewport;
     struct { void reset() {} int approxBytes() { return 0; } } m_cmdChunk;
     static constexpr int kCmdChunkFlushBytes = 1;
-    bool deferredPassesEnabled() { return false; }
     uint64_t attBytes(MtlTexture* t, uint32_t) { return t->bytes; }
-    enum class Kind { Cbv, Texture, Sampler };
-    struct Word { Kind kind; uint8_t reg; };
-    struct Shader {
-      uint64_t library = 1;
-      std::array<int8_t, 8> cbvSlotMap = {};
-      std::array<Word, 1> abWords = {{ { Kind::Cbv, 1 } }};
-      uint32_t abCbvMask = ab::Unknown;
-    } shader;
-
-    bool needsAbUpload(uint32_t dirty, uint64_t value) {
-      const auto* fn = &shader;
-      const uint32_t st = 0;
-      auto& b = m_bindings[st];
-      b.dirtyCbvs = dirty;
-      auto resolve = [&](uint32_t, uint64_t& word) { word = value; return true; };
-#include "ab_flush.inc"
-      return false;
-    }
-
     void beginRecording() {
       m_currentSerial = m_device->subs.nextSerial();
       m_cmdbuf = WmtCommandBuffer::adopt(++g_nextCmdbuf);
@@ -403,27 +359,15 @@ namespace dxvk::backend {
     bool createPassEncoder(bool, bool dry = false) { return !dry; }
     void flushCmdChunk() {}
     void flushPendingClears() {}
-    void recordPassEntry() {}
     void splitNoteClosed() {}
     void markVertexHazards() {}
     void attApplyAfter() {}
-    bool tryBeginDrawingVisit() { std::abort(); }
-    void finishDrawingVisit() { std::abort(); }
-    void abortDrawingVisit(ShadowFallbackReason) { std::abort(); }
-    void noteReorderFallback(ShadowFallbackReason) { std::abort(); }
-    bool drawWritesAnyColor(const PendingPass&) { return false; }
-    bool drawSamplesTarget(const PendingPass&, const MtlTexture*) { return false; }
     void ensureVisBuffer() { firstWork = m_currentSerial; }
     struct FxSlot {};
     std::array<bool, 2> m_fxRejected = {};
     void logFx(WMTFXStatus) { g.fxRejects++; }
-    bool hoistAllowed(bool on) {
-#include "hoist.inc"
-      return true;
-    }
     void attRead(MtlTexture*, rstore::Reason) {}
     void attWrite(MtlTexture*, rstore::Reason) {}
-    void noteTransferRead(MtlTexture*) {}
     WMTRenderPassInfo encoded = {};
     obj_handle_t newRenderEncoder(obj_handle_t, WMTRenderPassInfo* info) { encoded = *info; return 1; }
     template<typename F> void encodeDirect(F&& encode) { encode(m_cmdbuf.handle()); }
@@ -434,11 +378,6 @@ namespace dxvk::backend {
 #include "resolve_pass.inc"
     }
 #include "carry.inc"
-#else
-    void closePass() { }
-    void realizeVisit() { }   // no visit (keepPassOverClearVisit) in these cases
-#endif
-    void flushFramePasses() { }
     void armCanary() { g.canaryArms++; }
     void checkCanaries(uint64_t) { g.canaryChecks++; }
 
@@ -465,59 +404,16 @@ struct Setup {
   FakeDevice dev;
   MtlContextImpl ctx;
   std::weak_ptr<FakeResource> kept;
-  explicit Setup(bool residencyCommits, bool withInit) {
+  explicit Setup(bool residencyCommits) {
     dev.res.commits = residencyCommits;
     ctx.m_device = &dev;
     ctx.m_cmdbuf = WmtCommandBuffer::adopt(0xc001u);
-    if (withInit) {
-      ctx.m_initCmdbuf = WmtCommandBuffer::adopt(0xc000u);
-      ctx.m_initEncoder = 0xe0u;
-    }
     auto res = std::make_shared<FakeResource>();
     kept = res;
     ctx.m_keepAlive.push_back(std::move(res));
     g = Counts();
   }
 };
-
-#if HAS_CLEAR_CARRY
-static void testAbUploads() {
-  using namespace dxvk;
-  for (bool mask : { false, true }) {
-    for (bool equal : { false, true }) {
-      Setup s(true, false);
-      auto& c = s.ctx;
-      s.dev.profile.abUsedMask = c.m_abUsedMask = mask;
-      s.dev.profile.abSkipEqual = c.m_abSkipEqual = equal;
-      auto* m_program = &c;
-      auto* m_fn = &c.shader;
-#include "ab_mask.inc"
-      auto flush = [&](uint32_t dirty, uint64_t value) {
-        const bool upload = c.needsAbUpload(dirty, value);
-        if (upload)
-          c.m_bindings[0].abGpuAddress = s.dev.ring.current;
-        return upload;
-      };
-      assert(flush(2, 42));
-      assert(flush(2, 42) == !equal);
-      assert(c.shader.abCbvMask == (mask || equal ? 2u : ab::Unknown));
-      assert(flush(2, 43));
-      if (mask)
-        assert(!flush(1, 99));
-      if (!equal)
-        continue;
-      s.dev.ring.current += 128;
-      assert(flush(2, 43));
-      c.shader.library++;
-      assert(flush(2, 43));
-      c.commitPrefix();
-      assert(flush(2, 43));
-      c.submit(false);
-      c.beginRecording();
-      assert(flush(2, 43));
-    }
-  }
-}
 
 static MtlRenderTargets targets(uint64_t bytes = 8ull << 20) {
   MtlRenderTargets t;
@@ -526,132 +422,98 @@ static MtlRenderTargets targets(uint64_t bytes = 8ull << 20) {
   return t;
 }
 
-static void testClearCarry() {
+static void openPass(Setup& s, uint64_t bytes = 8ull << 20) {
+  s.ctx.m_pass.active = true;
+  s.ctx.m_pass.targets = targets(bytes);
+  s.ctx.m_currentSerial = s.dev.subs.next = 2;
+  s.ctx.m_frameLastSerial = 1;
+  s.dev.subs.hold = true;
+}
+
+// A deferrable flush in the middle of a pass (G1, docs/g1-early-commit.md).
+static void testCarry() {
   prof::g_profEnabled = true;
-  enum Case { Keep, Draw, Overlap, Feedback, Query, Transfer, Lock, Flush, Cap, Small, Idle, Always, ActiveQuery, Off };
-  for (Case test : { Keep, Draw, Overlap, Feedback, Query, Transfer, Lock, Flush, Cap, Small, Idle, Always, ActiveQuery, Off }) {
-    Setup s(true, false);
+  enum Case { Keep, Always, Switch, Transfer, Cap, Small, Idle };
+  for (Case test : { Keep, Always, Switch, Transfer, Cap, Small, Idle }) {
+    Setup s(true);
     auto& c = s.ctx;
-    c.m_pass.active = true;
-    c.m_pass.targets = targets(c.m_earlyCommitMinBytes - (test == Small));
-    c.m_currentSerial = s.dev.subs.next = 2;
-    c.m_frameLastSerial = 1;
+    openPass(s, c.kEarlyCommitMinBytes - (test == Small));
     s.dev.subs.hold = test != Idle && test != Always;
     c.m_earlyCommitAlways = test == Always;
-    c.m_clearVisitCarry = test != Off;
-    if (test == ActiveQuery)
-      c.m_activeOcclusion.push_back(1);
-    c.flushCommandList("rt", nullptr, true);
-    if (test == Small || test == Idle || test == ActiveQuery) {
+    c.flushCommandList(nullptr, nullptr, true);
+    if (test == Small || test == Idle) {
       assert(!c.m_completePending && g.onSubmit == 1 && c.m_rs[rstats::CarryRefused] == (test == Idle));
       continue;
     }
-    assert(c.m_completePending && c.m_currentSerial == 2 && g.onSubmit == 0 && g.queueCommits == 1);
-    auto visit = targets();
-    if (test == Overlap)
-      visit.depthStencil->image = c.m_pass.targets.depthStencil->image;
-    c.bindRenderTargets(std::move(visit), test == Feedback);
-    if (test != Overlap && test != Feedback && test != Off) {
-      assert(c.m_visitPending && c.m_pass.active);
-      c.m_visit.clearDepth = true;
-      c.flushCommandList("rt", nullptr, true);
-      assert(c.m_currentSerial == 2 && c.m_visitPending && c.m_rs[rstats::FlushesCarried] == 2);
-      if (test == Keep || test == Always) {
-        c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), 0);
-        assert(c.m_pass.active && !c.m_visitPending && c.m_completePending && c.m_rs[rstats::VisitsKept] == 1);
-        c.invalidateBuffer(nullptr, new MtlAllocation());
-        Rc<MtlEvent> event = new MtlEvent();
-        c.signalGpuEvent(event);
-        assert(c.m_pass.active && s.dev.carryOpen && event->serial == 2 && !g.onSubmit);
-        c.flushCommandList(nullptr, nullptr, false);
-        assert(!s.dev.carryOpen && g.onSubmit == 1 && event->serial < s.dev.subs.next);
-        continue;
-      }
-      if (test == Draw) c.prepareDraw();
-      if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer);
-      if (test == Lock) c.invalidateBuffer(nullptr, new MtlAllocation());
-      if (test == Query) c.beginQuery(new MtlQuery());
-      if (test == Flush || test == Cap) {
-        c.flushCommandList(nullptr, nullptr, test == Cap);
-        assert(c.m_rs[rstats::CarryCapped] == (test == Cap));
-      } else {
-        assert(c.firstWork == 3);
-      }
+    assert(c.m_completePending && c.m_pass.active && c.m_currentSerial == 2 && g.onSubmit == 0 && g.queueCommits == 1);
+    if (test == Keep || test == Always) {
+      c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), 0);
+      c.invalidateBuffer(nullptr, new MtlAllocation());
+      Rc<MtlEvent> event = new MtlEvent();
+      c.signalGpuEvent(event);
+      assert(c.m_pass.active && s.dev.carryOpen && event->serial == 2 && !g.onSubmit);
+      c.flushCommandList(nullptr, nullptr, false);
+      assert(!s.dev.carryOpen && g.onSubmit == 1 && event->serial < s.dev.subs.next);
+      continue;
+    }
+    // The pass's end completes the flush: no visit is held over it.
+    if (test == Switch) c.bindRenderTargets(targets(), 0);
+    if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer);
+    if (test == Cap) {
+      c.flushCommandList(nullptr, nullptr, true);
+      assert(c.m_pass.active && c.m_completePending && c.m_rs[rstats::FlushesCarried] == 2);
+      c.flushCommandList(nullptr, nullptr, true);
+      assert(c.m_rs[rstats::CarryCapped] == 1);
     }
     assert(!c.m_pass.active && !c.m_visitPending && !c.m_completePending && c.m_currentSerial == 3 && g.onSubmit == 1);
   }
   prof::g_profEnabled = false;
 }
 
-static void testCarryGuards() {
-  enum Guard { None, OpenFeedback, VisitFeedback, Query };
-  for (bool clearCarry : { false, true }) {
-    for (Guard guard : { None, OpenFeedback, VisitFeedback, Query }) {
-      auto prepare = [&](Setup& s) {
-        auto& c = s.ctx;
-        c.m_pass.active = true;
-        c.m_pass.targets = targets(c.m_earlyCommitMinBytes);
-        c.m_currentSerial = s.dev.subs.next = 2;
-        c.m_frameLastSerial = 1;
-        s.dev.subs.hold = true;
-        c.m_clearVisitCarry = clearCarry;
-        c.m_passFeedbackLoop = guard == OpenFeedback;
-        if (guard == Query)
-          c.m_activeOcclusion.push_back(1);
-      };
-      const bool allowed = clearCarry && guard == None;
-
-      { Setup s(true, false);
-        auto& c = s.ctx;
-        prepare(s);
-        c.bindRenderTargets(targets(), guard == VisitFeedback);
-        assert(c.m_visitPending && c.m_pass.active);
-        assert(!c.hoistAllowed(false) && c.hoistAllowed(true));
-        c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), guard == OpenFeedback);
-        assert(!c.m_visitPending && c.m_pass.active && !g.onSubmit);
-        if (clearCarry) {
-          c.flushCommandList("rt", nullptr, true);
-          assert(c.m_completePending == (guard == None || guard == VisitFeedback));
-        }
-      }
-      { Setup s(true, false);
-        auto& c = s.ctx;
-        prepare(s);
-        c.bindRenderTargets(targets(), guard == VisitFeedback);
-        assert(c.m_visitPending);
-        c.flushCommandList(nullptr, nullptr, true);
-        assert(c.m_completePending == allowed && c.m_visitPending == allowed && g.onSubmit == !allowed);
-      }
-      { Setup s(true, false);
-        auto& c = s.ctx;
-        prepare(s);
-        c.flushCommandList(nullptr, nullptr, true);
-        assert(c.m_completePending && c.m_pass.active && !g.onSubmit);
-        c.bindRenderTargets(targets(), guard == VisitFeedback);
-        assert(c.m_visitPending == allowed && c.m_completePending == allowed && g.onSubmit == !allowed);
-        assert(c.hoistAllowed(true) == !allowed);
-      }
+// keepPassOverClearVisit without a carried flush.
+static void testVisit() {
+  prof::g_profEnabled = true;
+  enum Case { Keep, Draw, Transfer, Query, Flush, Overlap };
+  for (Case test : { Keep, Draw, Transfer, Query, Flush, Overlap }) {
+    Setup s(true);
+    auto& c = s.ctx;
+    openPass(s);
+    auto visit = targets();
+    if (test == Overlap)
+      visit.depthStencil->image = c.m_pass.targets.depthStencil->image;
+    c.bindRenderTargets(std::move(visit), 0);
+    assert(c.m_visitPending == (test != Overlap) && c.m_pass.active == (test != Overlap));
+    if (test == Keep) {
+      c.m_visit.clearDepth = true;
+      c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), 0);
+      assert(c.m_pass.active && !c.m_visitPending && c.m_rs[rstats::VisitsKept] == 1);
+      c.flushCommandList(nullptr, nullptr, true);
+      assert(c.m_completePending && !g.onSubmit);
+      continue;
     }
+    if (test == Draw) c.prepareDraw();
+    if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer);
+    if (test == Query) c.beginQuery(new MtlQuery());
+    if (test == Flush) c.flushCommandList(nullptr, nullptr, true);   // not carried: it ends the pass
+    assert(!c.m_pass.active && !c.m_visitPending && !c.m_completePending && g.onSubmit == (test == Flush));
   }
+  prof::g_profEnabled = false;
 }
 
-static void testPresentFallback() {
+static void testResolveStore() {
   for (bool present : { false, true }) {
-    for (bool fold : { false, true }) {
-      Setup s(true, false);
-      s.dev.profile.presentFoldResolve = fold;
-      Rc<MtlTexture> dst = new MtlTexture(), src = new MtlTexture();
-      src->texture.tex = 1;
-      dst->texture.tex = 2;
-      dxvk::MtlResolveRegion region;
-      region.present = present;
-      s.ctx.resolvePass(dst, src, region);
-      const auto& color = s.ctx.encoded.colors[0];
-      assert(color.texture == 1 && color.resolve_texture == 2);
-      assert(color.load_action == WMTLoadActionLoad);
-      assert(color.store_action
-        == (present ? WMTStoreActionMultisampleResolve : WMTStoreActionStoreAndMultisampleResolve));
-    }
+    Setup s(true);
+    Rc<MtlTexture> dst = new MtlTexture(), src = new MtlTexture();
+    src->texture.tex = 1;
+    dst->texture.tex = 2;
+    dxvk::MtlResolveRegion region;
+    region.present = present;
+    s.ctx.resolvePass(dst, src, region);
+    const auto& color = s.ctx.encoded.colors[0];
+    assert(color.texture == 1 && color.resolve_texture == 2);
+    assert(color.load_action == WMTLoadActionLoad);
+    assert(color.store_action
+      == (present ? WMTStoreActionMultisampleResolve : WMTStoreActionStoreAndMultisampleResolve));
   }
 }
 
@@ -661,7 +523,7 @@ static void testUpscaleRejection() {
     for (unsigned bad = 0; bad < 5; bad++) {
       if (bad == 4 && !direct)
         continue;
-      Setup s(true, false);
+      Setup s(true);
       Rc<MtlTexture> src = new MtlTexture();
       Rc<MtlTextureView> dst = new MtlTextureView();
       dst->image = new MtlTexture();
@@ -684,7 +546,6 @@ static void testUpscaleRejection() {
     }
   }
 }
-#endif
 
 struct Slot : FakeResource {
   std::shared_ptr<int> scaler;
@@ -732,25 +593,23 @@ static void testMetalFX() {
       outputs[i] = slot->output;
       scalers[i] = slot->scaler;
       ctx.m_currentSerial = i + 1;
-      ctx.m_initCmdbuf = WmtCommandBuffer::adopt(1);
-      ctx.m_initEncoder = 4;
       ctx.m_fxPrefix = 2;
       ctx.m_cmdbuf = WmtCommandBuffer::adopt(3);
       fx::record(ctx.m_keepAlive, input, drawable, slot, ctx.m_currentSerial);
       if (i == 0) {
         const auto continuation = g_nextCmdbuf;
         ctx.commitSceneScale();
-        assert((committed == std::vector<obj_handle_t>{1, 2, 3}));
+        assert((committed == std::vector<obj_handle_t>{2, 3}));
         assert(!ctx.m_fxPrefix && ctx.m_cmdbuf.handle() == continuation);
         assert(device.subs.nextSerial() == 1 && device.subs.held.empty());
-        assert(device.subs.retirements.size() == 2 && ctx.m_keepAlive.size() == 3);
+        assert(device.subs.retirements.size() == 1 && ctx.m_keepAlive.size() == 3);
         ctx.commitSceneScale();
         assert(ctx.m_cmdbuf.handle() == continuation);
         ctx.submit(false);
         assert((committed == std::vector<obj_handle_t>{continuation}));
       } else {
         ctx.submit(false);
-        assert((committed == std::vector<obj_handle_t>{1, 2, 3}));
+        assert((committed == std::vector<obj_handle_t>{2, 3}));
       }
       assert(!ctx.m_fxPrefix && input->serial == i + 1 && drawable->serial == i + 1);
     }
@@ -818,28 +677,23 @@ int main(int argc, char** argv) {
   testMetalFX();
   if (argc == 2 && std::string(argv[1]) == "--metalfx")
     return 0;
-#if HAS_CLEAR_CARRY
-  testAbUploads();
-  testClearCarry();
-  testCarryGuards();
-  testPresentFallback();
+  testCarry();
+  testVisit();
+  testResolveStore();
   testUpscaleRejection();
-#endif
 #if HAS_DEPTH_FOLD
   foldtest::test();
 #endif
-  for (bool withInit : { false, true }) {
-    const char* tag = withInit ? " (with hoisted uploads)" : "";
+  for (bool timed : { false, true }) {
+    const char* tag = timed ? " (timed)" : "";
     char what[128];
 
     { // A normal submit.
       std::snprintf(what, sizeof(what), "submit%s", tag);
-      Setup s(true, withInit);
-      s.ctx.m_overlayTiming.frame = withInit;
-      s.ctx.m_bindings[0].abGpuAddress = 128;
+      Setup s(true);
+      s.ctx.m_overlayTiming.frame = timed;
       s.ctx.submit(true);
-      assert(!s.ctx.m_bindings[0].abGpuAddress);
-      EXPECT(what, timed, unsigned(withInit));
+      EXPECT(what, timed, unsigned(timed));
       EXPECT(what, residencyCommits, 1u); EXPECT(what, queueCommits, 1u); EXPECT(what, onSubmit, 1u);
       EXPECT(what, retireBatch, 1u); EXPECT(what, waits, 1u); EXPECT(what, canaryChecks, 1u);
       EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
@@ -847,7 +701,7 @@ int main(int argc, char** argv) {
 
     { // The residency commit can't be made: the submit is abandoned at once.
       std::snprintf(what, sizeof(what), "detach submit%s", tag);
-      Setup s(false, withInit);
+      Setup s(false);
       s.ctx.submit(true);
       EXPECT(what, queueCommits, 0u); EXPECT(what, onSubmit, 0u); EXPECT(what, retireBatch, 0u);
       EXPECT(what, waits, 0u); EXPECT(what, canaryChecks, 0u); EXPECT(what, processed, 0u);
@@ -858,7 +712,7 @@ int main(int argc, char** argv) {
 
     { // A carried prefix that can't commit, then the destructor's completing submit(true).
       std::snprintf(what, sizeof(what), "detach prefix%s", tag);
-      Setup s(false, withInit);
+      Setup s(false);
       s.ctx.commitPrefix();
       EXPECT(what, queueCommits, 0u); EXPECT(what, retireAfter, 0u); EXPECT(what, abandons, 1u);
       EXPECT(what, logs, 1u); EXPECT(what, cmdbufReleases, 0u); EXPECT(what, newCmdbufs, 1u);
@@ -870,22 +724,18 @@ int main(int argc, char** argv) {
       if (s.kept.expired()) { g_fail++; std::printf("FAIL %s: a kept-alive resource was released\n", what); }
     }
 
-    for (bool skipEqual : { false, true }) {
+    { // A normal prefix: committed, retired after the serial.
       std::snprintf(what, sizeof(what), "prefix%s", tag);
-      Setup s(true, withInit);
-      s.ctx.m_abUsedMask = !skipEqual;
-      s.ctx.m_abSkipEqual = skipEqual;
-      s.ctx.m_bindings[1].abGpuAddress = 128;
+      Setup s(true);
       s.ctx.commitPrefix();
       assert(s.dev.res.commitSerial == s.dev.subs.nextSerial());
-      assert(!s.ctx.m_bindings[1].abGpuAddress && (s.ctx.m_dirty & DirtyResources));
-      EXPECT(what, queueCommits, 1u); EXPECT(what, retireAfter, withInit ? 2u : 1u);
+      EXPECT(what, queueCommits, 1u); EXPECT(what, retireAfter, 1u);
       EXPECT(what, newCmdbufs, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
     }
 
     { // The GPU hung: nothing committed, the rest as before.
       std::snprintf(what, sizeof(what), "GPU hung%s", tag);
-      Setup s(true, withInit);
+      Setup s(true);
       s.dev.subs.hung = true;
       s.ctx.submit(true);
       EXPECT(what, queueCommits, 0u); EXPECT(what, residencyCommits, 0u); EXPECT(what, onSubmit, 1u);
@@ -895,8 +745,8 @@ int main(int argc, char** argv) {
 
   // The destructor and the allocators it owns: released normally, leaked once abandoned.
   struct DtorCase { const char* what; bool residencyCommits, prefixPending, abandonedBefore; uint32_t wantReleases; };
-  for (const DtorCase& d : { DtorCase { "context teardown", true, true, false, 3u },
-                             DtorCase { "context teardown, nothing pending", true, false, false, 3u },
+  for (const DtorCase& d : { DtorCase { "context teardown", true, true, false, 2u },
+                             DtorCase { "context teardown, nothing pending", true, false, false, 2u },
                              DtorCase { "detach teardown (its completing submit dropped)", false, true, false, 0u },
                              DtorCase { "detach teardown (abandoned before)", true, false, true, 0u } }) {
     g = Counts();
@@ -909,8 +759,6 @@ int main(int argc, char** argv) {
       ctx->m_serialPrefixCommitted = d.prefixPending;
       ctx->m_allocators.push_back(WmtAllocator::adopt(0xa1u));
       ctx->m_allocators.push_back(WmtAllocator::adopt(0xa2u));
-      ctx->m_initAllocators.push_back(WmtAllocator::adopt(0xa3u));
-      ctx->m_initAllocators.emplace_back();
       ctx.reset();                           // the production destructor, then member teardown
     }
     if (g.allocReleases != d.wantReleases) {

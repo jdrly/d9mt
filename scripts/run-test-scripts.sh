@@ -35,6 +35,7 @@ portable   test-cmp-hash-runs.py
 portable   test-null-kind.sh
 portable   test-pass-barrier.sh
 portable   test-bench-counters.py
+portable   test-check-switches.py
 portable   test-build-args.sh
 portable   test-build-deps.sh
 build-jobs test-build-jobs.sh
@@ -45,7 +46,6 @@ macos      test-air-cache-lineage.sh
 wine       test-fatal-log.sh
 wine       test-cs-sync.sh
 advisory   test-perf-abba.sh
-by-hand    test-bridge-bulk.sh
 by-hand    test-commit-feedback.sh
 by-hand    test-compile-mt.sh
 by-hand    test-ps-first-use.sh

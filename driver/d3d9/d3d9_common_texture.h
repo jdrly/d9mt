@@ -35,7 +35,6 @@ namespace dxvk {
     bool                IsBackBuffer;
     bool                IsAttachmentOnly;
     bool                IsLockable;
-    bool                IsResolveTarget = false;
 
     MtlTextureUsage     ImageUsage = 0;
     MtlExtent2D         sceneExtent = {};

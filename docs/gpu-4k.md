@@ -2,6 +2,9 @@
 
 Phase 2 (candidates 1–3 implemented, the split counter for 4) is in §8, with the in-game A/B steps.
 
+The A/B switches named here (`D9MT_DEFERRED`, `D9MT_XFER_HOIST`, `D9MT_PASS_BARRIER`,
+`D9MT_CLEAR_DISCARD`) are gone since 2026-12-24; their defaults are the only path.
+
 Phase 1 of #7: no code changes, no in-game run. Base: `main` 4b7ab26. Machine:
 M5 Max, macOS 27.0. Inputs:
 - the d9mt source;

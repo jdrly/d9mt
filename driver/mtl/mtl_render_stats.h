@@ -9,7 +9,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <iterator>
 #include <mutex>
 
 namespace dxvk::rstats {
@@ -26,8 +25,6 @@ namespace dxvk::rstats {
     StoreStore,      //   store action Store (with or without a folded MSAA resolve)
     StoreDontCare,   //   ... DontCare (with or without a folded MSAA resolve)
     ResolveFolded,   // MSAA color resolves done by the rendering pass's store action
-    PresentFolded,
-    PresentFallback,
     Restores,        // re-clears of skipped stores because something read the attachment
     BytesSaved,      // estimated attachment bytes not loaded/stored vs. Load/Store (signed, two's complement)
     AttNs,           // render-thread CPU time in the attachment optimization (pass decisions, state, restores), ns
@@ -56,26 +53,10 @@ namespace dxvk::rstats {
     ClearsRectDsIn,  //   ... of them drawn inside the open pass, which goes on (#129, inpassClear)
     VisitsKept,      // passes kept open across a visit to other targets that only cleared them (keepPassOverClearVisit)
     DsDropped,       // passes that left their unused depth-stencil out (dropUnusedDepthAttachment)
-    ShadowReordered, // drawing shadow visits reordered ahead of the open scene pass (reorderShadowVisits)
-    ShadowRenames,   // lazy shadow-map backing renames performed at first draw
-    // Per-frame fallbacks to normal D3D9 order under reorderShadowVisits, by reason:
-    ShadowFbPool,          // shadow-map backing pool exhausted
-    ShadowFbNotFresh,      // visit target not freshly cleared (cannot rename)
-    ShadowFbTargetSampled, // scene pass sampled the visit's target without a fresh rename
-    ShadowFbVisitSamples,  // visit samples a scene attachment or its own target
-    ShadowFbVisitColor,    // visit writes a colour attachment or clears a scene-sampled colour target
-    ShadowFbQuery,         // occlusion query active or begun
-    ShadowFbTransfer,      // copy, blit, resolve, partial clear, lock, discard, or barrier mid-window
-    ShadowFbRestore,       // attachment restore mid-window
-    ShadowFbEarlyEnc,      // early encoder (4 MiB command chunk)
-    ShadowFbOther,         // non-deferrable submit, Present, or switch to a third target mid-visit
-    ShadowFbAllocation,
     DrawArgs,
     AbBuild,
     AbAvoidVs,
     AbAvoidPs,
-    AbEqual,
-    AbEqualBytes,
     NewPairs,
     Count
   };
@@ -112,15 +93,10 @@ namespace dxvk::rstats {
 
   template<typename Words>
   void countAbBuild(bool enabled, uint64_t (&rs)[Count], uint32_t stage, bool reusable, const Words& words,
-                    uint32_t cbvs, uint32_t textures, uint32_t samplers, bool upload = true) {
+                    uint32_t cbvs, uint32_t textures, uint32_t samplers) {
     if (!enabled)
       return;
-    if (upload) {
-      rs[AbBuild]++;
-    } else {
-      rs[AbEqual]++;
-      rs[AbEqualBytes] += std::size(words) * sizeof(uint64_t);
-    }
+    rs[AbBuild]++;
     if (!reusable || !(cbvs | textures | samplers))
       return;
 

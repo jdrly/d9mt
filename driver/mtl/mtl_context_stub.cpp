@@ -29,7 +29,7 @@ namespace dxvk {
     if (status) { status->submissionId = 0; status->completed = true; }
   }
   Rc<MtlCommandBuffer> MtlContext::beginExternalRendering()    { MTL_STUB("beginExternalRendering"); return nullptr; }
-  uint64_t MtlContext::synchronizeWsi(MtlPresenterSync)        { MTL_STUB("synchronizeWsi"); return 0; }
+  void MtlContext::synchronizeWsi(MtlPresenterSync)            { MTL_STUB("synchronizeWsi"); }
   void MtlContext::beginLatencyTracking(const Rc<MtlLatencyTracker>&, uint64_t) { MTL_STUB("beginLatencyTracking"); }
   void MtlContext::endLatencyTracking(const Rc<MtlLatencyTracker>&) { MTL_STUB("endLatencyTracking"); }
 

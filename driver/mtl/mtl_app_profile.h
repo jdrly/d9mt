@@ -3,9 +3,8 @@
 // The app profile (ADR-0008, ADR-0010, D9MT_APP_PROFILE in docs/configuration.md): which game's
 // tuning d9mt applies. The game's exe selects it: swtor.exe gets `swtor`, swgclient_r.exe gets
 // `swg`, every other exe `generic`. A game-specific change adds its field to AppProfile, with the
-// generic value as the default, sets per-profile values in appProfileFor, and gets a
-// D9MT_<FIELD>=0|1 override of its own (applyAppProfileSwitch), so an A/B is one binary with the
-// field toggled.
+// generic value as the default and sets per-profile values in appProfileFor. A field has no variable
+// of its own.
 //
 // Header-only and dependency-free so the exe match and the override are unit-tested natively
 // (test/native/app_profile_test.cpp). MtlInstance reads the exe path and the variable once, at
@@ -18,80 +17,56 @@ namespace dxvk {
 
   enum class AppProfileId : uint32_t { Generic, Swtor, Swg };
 
-  // What D9MT_APP_PROFILE, or a field's D9MT_<FIELD>, did: unset or empty, chose the app profile
-  // (set the field), or named none (ignored). Legacy: a value other than 0 or 1 that a field reads
-  // as the variable read it before it was a field (D9MT_PS_PREFETCH as 1, D9MT_FLUSH_CAP as 0).
-  enum class AppProfileOverride : uint32_t { Unset, Used, Unknown, Legacy };
+  // What D9MT_APP_PROFILE did: unset or empty, chose the app profile, or named none (ignored).
+  enum class AppProfileOverride : uint32_t { Unset, Used, Unknown };
 
   struct AppProfile {
     AppProfileId id = AppProfileId::Generic;
     // Static buffers (DEFAULT pool, WRITEONLY without DYNAMIC) mapped directly on every memory
     // profile, demoted to staging after the same in-place locks as below 64 GB of RAM: the
     // `unlimited` memory profile otherwise puts them on the staging path
-    // (applyStaticBuffersDirect, mtl_memory_profile.h). swtor: on; swg/generic: off. D9MT_STATIC_BUFFERS_DIRECT.
+    // (applyStaticBuffersDirect, mtl_memory_profile.h). swtor: on; swg/generic: off.
     bool staticBuffersDirect = false;
     // A part-surface depth/stencil clear of the open pass's own depth-stencil attachment is drawn
-    // inside that pass instead of ending it (#129). swtor: on; swg/generic: off. D9MT_INPASS_CLEAR.
+    // inside that pass instead of ending it (#129). swtor: on; swg/generic: off.
     bool inpassClear = false;
     // A pass whose targets are switched for other targets that only get cleared, then switched
     // back, stays open across that visit instead of being stored and loaded again (C2).
-    // swtor: on; swg/generic: off. D9MT_KEEP_PASS_OVER_CLEAR_VISIT.
+    // swtor: on; swg/generic: off.
     bool keepPassOverClearVisit = false;
     // A pixel shader's stand-alone function (its AIR lookup or compile and its MTLLibrary) is
     // queued when the shader is created, as a vertex shader's always is. Off, it is made when a
     // draw (or the state cache's prewarm) first asks for it (C5). swtor: off; swg/generic: on.
-    // D9MT_PS_PREFETCH.
     bool psPrefetch = true;
     // A pixel shader's Phase A (SM3 to IR) is queued when the shader is created. Off, and with
     // psPrefetch off, it runs when a function of the shader is first asked for (C5), and a
     // session's first draws of new pixel shaders wait for it (measured in C5's pull request).
-    // swtor/swg/generic: on. For A/Bs: D9MT_PS_IR_PREFETCH.
+    // swtor/swg/generic: on.
     bool psIrPrefetch = true;
     // The flush cap: heuristic flushes stop at strong hints, so weak ones (a full CS chunk,
     // SetDepthStencilSurface, a DONOTWAIT poll, ...) no longer submit a command buffer mid-frame
-    // (GetMaxFlushType, #143). swtor: on; swg/generic: off. D9MT_FLUSH_CAP.
+    // (GetMaxFlushType, #143). swtor: on; swg/generic: off.
     bool flushCap = false;
     // At most one SetRenderTarget(0) hint submits per Present, and EndScene's doesn't (FlushPacer,
-    // d3d9_flush_pacing.h). swtor: on; swg/generic: off. No override.
+    // d3d9_flush_pacing.h). swtor: on; swg/generic: off.
     bool frameFlushPacing = false;
     bool sceneScale = false;
     // The implicit depth-stencil is discarded at EndScene and Present, as D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL
     // makes it at Present, while the game clears all of it first in every frame (DsDiscardGuard,
-    // d3d9_ds_discard.h; C7). swtor: on; swg/generic: off. D9MT_DISCARD_DEPTH_AT_PRESENT.
+    // d3d9_ds_discard.h; C7). swtor: on; swg/generic: off.
     bool discardDepthAtPresent = false;
     // A render pass none of whose draws tests or writes depth or stencil (and that clears neither,
     // counts no occlusion query and has no pixel shader writing depth) leaves its depth-stencil out:
     // no load, no store, memory keeps what the last pass stored (C8). swtor: on; swg/generic: off.
-    // D9MT_DROP_UNUSED_DEPTH_ATTACHMENT.
     bool dropUnusedDepthAttachment = false;
     // An MSAA depth-stencil resolve of the open pass's whole depth-stencil becomes that pass's store
     // action, as a colour resolve's does, instead of ending the pass and loading every sample again
-    // (attachDepthResolve). swtor: on; swg/generic: off. No override.
+    // (attachDepthResolve). swtor: on; swg/generic: off.
     bool foldDepthResolve = false;
     // Shader constants (the static and dynamically indexed constant buffers) and the spec data are
     // packed in their rings at 16 bytes, the alignment of the float4 the shaders read, instead of
     // 256 (D3D9ConstantBuffer::DetermineAlignment; C10). swtor: on; swg/generic: off.
-    // D9MT_CONST_UPLOAD_ALIGN16.
     bool constUploadAlign16 = false;
-    // Drawing shadow visits to a sampled depth-stencil texture are reordered ahead of the open
-    // scene pass with lazy shadow-map backing renaming at first draw (C11). Default-off until
-    // hardware gates and 8 GB memory/A/B verification decide the swtor default.
-    // D9MT_REORDER_SHADOW_VISITS.
-    bool reorderShadowVisits = false;
-    bool clearVisitCarry = false;
-    bool lowSpin = false;
-    bool presentFoldResolve = false;
-    bool promotion = false;
-    bool presentDeadline = false;
-    bool drawVbRange = false;
-    bool csConstants = false;
-    bool csRetryAppend = false;
-    bool csQueueWake = false;
-    bool abUsedMask = false;
-    bool abSkipEqual = false;
-    bool bulkNullTable = false;
-    bool releaseArray = false;
-    uint32_t limitFrameLead = 0;
   };
 
   // The fields' values of an app profile. Swg starts at Generic's defaults; a field changes there
@@ -112,64 +87,7 @@ namespace dxvk {
     p.dropUnusedDepthAttachment = swtor;
     p.foldDepthResolve    = swtor;
     p.constUploadAlign16  = swtor;
-    p.reorderShadowVisits = false;
     return p;
-  }
-
-  // A field's D9MT_<FIELD> override: "1" sets it, "0" clears it, empty is unset, anything else is
-  // ignored (Unknown) and the app profile's value stays.
-  inline AppProfileOverride applyAppProfileSwitch(const std::string& value, bool& field) {
-    if (value.empty())
-      return AppProfileOverride::Unset;
-    if (value != "0" && value != "1")
-      return AppProfileOverride::Unknown;
-    field = value == "1";
-    return AppProfileOverride::Used;
-  }
-
-  inline AppProfileOverride applyPresentFoldResolve(AppProfile& profile, const std::string& value) {
-    return profile.id == AppProfileId::Swtor
-      ? applyAppProfileSwitch(value, profile.presentFoldResolve)
-      : AppProfileOverride::Unset;
-  }
-
-  inline AppProfileOverride applyStrictSwitch(const char* value, bool& field) {
-    if (!value)
-      return AppProfileOverride::Unset;
-    if (!*value)
-      return AppProfileOverride::Unknown;
-    return applyAppProfileSwitch(value, field);
-  }
-
-  inline AppProfileOverride applyPromotion(AppProfile& profile, const char* value) {
-    return applyStrictSwitch(value, profile.promotion);
-  }
-
-  inline AppProfileOverride applyFrameLead(AppProfile& profile, const char* value) {
-    if (!value)
-      return AppProfileOverride::Unset;
-    if (*value < '0' || *value > '3' || value[1])
-      return AppProfileOverride::Unknown;
-    profile.limitFrameLead = uint32_t(*value - '0');
-    return AppProfileOverride::Used;
-  }
-
-  inline AppProfileOverride applyLowSpin(AppProfile& profile, const std::string& value) {
-    return profile.id == AppProfileId::Swtor
-      ? applyAppProfileSwitch(value, profile.lowSpin)
-      : AppProfileOverride::Unset;
-  }
-
-  // A variable that predates the app profile: "0" clears the field, "1" sets it, empty is unset,
-  // and any other value gives `other`, what the variable read it as before (Legacy).
-  // D9MT_PS_PREFETCH read any value but "0" as on (other = true); D9MT_FLUSH_CAP read any value
-  // but "1" as off (other = false).
-  inline AppProfileOverride applyAppProfileLegacySwitch(const std::string& value, bool& field,
-                                                        bool other = true) {
-    if (value.empty())
-      return AppProfileOverride::Unset;
-    field = value == "0" ? false : value == "1" ? true : other;
-    return value == "0" || value == "1" ? AppProfileOverride::Used : AppProfileOverride::Legacy;
   }
 
   inline const char* appProfileName(AppProfileId id) {
@@ -234,47 +152,26 @@ namespace dxvk {
       + "exe " + (exe.empty() ? "unknown" : exe) + ")";
   }
 
-  // The fields' log line: `d9mt: app profile fields: staticBuffersDirect on, inpassClear on,
-  // keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on,
-  // dropUnusedDepthAttachment on, constUploadAlign16 on, reorderShadowVisits off`, with
-  // ` (D9MT_<FIELD>)` after a value its override set.
-  inline std::string appProfileFieldsLine(const AppProfile& p, AppProfileOverride staticBuffersDirect,
-                                          AppProfileOverride inpassClear = AppProfileOverride::Unset,
-                                          AppProfileOverride keepPassOverClearVisit = AppProfileOverride::Unset,
-                                          AppProfileOverride psPrefetch = AppProfileOverride::Unset,
-                                          AppProfileOverride psIrPrefetch = AppProfileOverride::Unset,
-                                          AppProfileOverride flushCap = AppProfileOverride::Unset,
-                                          AppProfileOverride discardDepthAtPresent = AppProfileOverride::Unset,
-                                          AppProfileOverride dropUnusedDepthAttachment = AppProfileOverride::Unset,
-                                          AppProfileOverride constUploadAlign16 = AppProfileOverride::Unset,
-                                          AppProfileOverride reorderShadowVisits = AppProfileOverride::Unset,
-                                          AppProfileOverride clearVisitCarry = AppProfileOverride::Unset) {
-    auto set = [] (AppProfileOverride how) {
-      return how == AppProfileOverride::Used || how == AppProfileOverride::Legacy;
+  // The fields' log line: `d9mt: app profile fields: staticBuffersDirect on, inpassClear on, ...`.
+  inline std::string appProfileFieldsLine(const AppProfile& p) {
+    const struct { const char* name; bool on; } fields[] = {
+      { "staticBuffersDirect",       p.staticBuffersDirect },
+      { "inpassClear",               p.inpassClear },
+      { "keepPassOverClearVisit",    p.keepPassOverClearVisit },
+      { "psPrefetch",                p.psPrefetch },
+      { "psIrPrefetch",              p.psIrPrefetch },
+      { "flushCap",                  p.flushCap },
+      { "discardDepthAtPresent",     p.discardDepthAtPresent },
+      { "dropUnusedDepthAttachment", p.dropUnusedDepthAttachment },
+      { "constUploadAlign16",        p.constUploadAlign16 },
     };
-    return std::string("d9mt: app profile fields: staticBuffersDirect ")
-      + (p.staticBuffersDirect ? "on" : "off")
-      + (set(staticBuffersDirect) ? " (D9MT_STATIC_BUFFERS_DIRECT)" : "")
-      + ", inpassClear " + (p.inpassClear ? "on" : "off")
-      + (set(inpassClear) ? " (D9MT_INPASS_CLEAR)" : "")
-      + ", keepPassOverClearVisit " + (p.keepPassOverClearVisit ? "on" : "off")
-      + (set(keepPassOverClearVisit) ? " (D9MT_KEEP_PASS_OVER_CLEAR_VISIT)" : "")
-      + ", psPrefetch " + (p.psPrefetch ? "on" : "off")
-      + (set(psPrefetch) ? " (D9MT_PS_PREFETCH)" : "")
-      + ", psIrPrefetch " + (p.psIrPrefetch ? "on" : "off")
-      + (set(psIrPrefetch) ? " (D9MT_PS_IR_PREFETCH)" : "")
-      + ", flushCap " + (p.flushCap ? "on" : "off")
-      + (set(flushCap) ? " (D9MT_FLUSH_CAP)" : "")
-      + ", discardDepthAtPresent " + (p.discardDepthAtPresent ? "on" : "off")
-      + (set(discardDepthAtPresent) ? " (D9MT_DISCARD_DEPTH_AT_PRESENT)" : "")
-      + ", dropUnusedDepthAttachment " + (p.dropUnusedDepthAttachment ? "on" : "off")
-      + (set(dropUnusedDepthAttachment) ? " (D9MT_DROP_UNUSED_DEPTH_ATTACHMENT)" : "")
-      + ", constUploadAlign16 " + (p.constUploadAlign16 ? "on" : "off")
-      + (set(constUploadAlign16) ? " (D9MT_CONST_UPLOAD_ALIGN16)" : "")
-      + ", reorderShadowVisits " + (p.reorderShadowVisits ? "on" : "off")
-      + (set(reorderShadowVisits) ? " (D9MT_REORDER_SHADOW_VISITS)" : "")
-      + ", clearVisitCarry " + (p.clearVisitCarry ? "on" : "off")
-      + (set(clearVisitCarry) ? " (D9MT_CLEAR_VISIT_CARRY)" : "");
+    std::string line = "d9mt: app profile fields:";
+    const char* separator = " ";
+    for (const auto& field : fields) {
+      line += std::string(separator) + field.name + (field.on ? " on" : " off");
+      separator = ", ";
+    }
+    return line;
   }
 
 }

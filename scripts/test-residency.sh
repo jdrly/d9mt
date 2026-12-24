@@ -117,24 +117,6 @@ else
     [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
   done
 fi
-# shadow_pool_test: shadow backing pool concurrent growth and view retirement (ADR-0009)
-n=shadow_pool_test
-if ! grep -q 'renameShadowTexture' "$SRC/driver/backend/mtl_context_record.cpp"; then
-  echo "$n: skipped ($SRC has no renameShadowTexture)"
-elif ! python3 -I "$V2/test/native/shadow_pool_extract.py" \
-    "$SRC/driver/backend/mtl_device_impl.cpp" \
-    "$SRC/driver/backend/mtl_context_record.cpp" \
-    "$OUT/$n.src" > "$OUT/$n.extract.log" 2>&1; then
-  echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
-else
-  for v in plain asan tsan; do
-    f=(); nn=$n
-    [ "$v" = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
-    [ "$v" = tsan ] && { f=(-fsanitize=thread); nn=${n}_tsan; }
-    start "$nn" "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/shadow_pool_test.cpp"
-    [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
-  done
-fi
 wait
 for n in "${names[@]}"; do
   if [ -f "$OUT/$n.result" ]; then cat "$OUT/$n.result"; else echo "$n: FAIL (no result)"; fi

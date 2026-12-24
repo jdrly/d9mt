@@ -116,7 +116,7 @@ page fault (see GPU canary), nothing completes afterwards. A wait that sees it f
 
 **GPU error line**
 A commit the GPU failed is a `D9MT-GPU-ERROR` line from the bridge's commit feedback: the
-error's name and code, and the encoders that faulted when Metal lists them (`D9MT_COMMIT_FEEDBACK`).
+error's name and code, and the encoders that faulted when Metal lists them.
 It covers both cases above: after a page fault the canary also logs `D9MT-GPU-LOST`, but only for
 command buffers that still complete; when nothing completes again, `D9MT-GPU-ERROR` and
 `D9MT-GPU-HUNG` are the only lines.
@@ -128,11 +128,7 @@ again (`docs/gpu-4k.md`, `docs/g1-early-commit.md`).
 **Visit**
 A temporary switch from an open render pass's targets to other targets, then back to the pass's
 own. With `keepPassOverClearVisit`, visits that only clear (or draw nothing) keep the open pass
-alive (`D9MT_KEEP_PASS_OVER_CLEAR_VISIT`). With `reorderShadowVisits`
-([ADR-0009](docs/adr/0009-reorder-shadow-visits-with-lazy-renaming.md)), depth-only drawing visits
-into a freshly cleared sampled depth-stencil texture also keep the open pass alive by lazily
-renaming the shadow map at first draw and encoding the visit ahead of the scene pass
-(`D9MT_REORDER_SHADOW_VISITS`). Anything else ends the open pass first.
+alive. Anything else ends the open pass first.
 
 **G1, carry**
 G1 (“commit early, complete late”): a heuristic flush in the middle of a pass commits the work
@@ -237,11 +233,6 @@ The single-sampled texture of a multisampled one (`D3D9CommonTexture::GetResolve
 resolves into when a resolve can't write the game's texture directly: a `StretchRect` sub-rect, a
 stretching blit, a readback, and on GPUs before Apple10 every resolve into a game's texture (the
 resolve image has no lossless compression there; a copy into the game's texture follows).
-
-**Rules B, C, E, F**
-The frame-pass rules of the experimental `D9MT_DEFERRED` mode (`flushFramePasses` in
-`driver/backend/mtl_context_record.cpp`; `D9MT_NO_RULE_{B,C,E,F}` in [configuration](docs/configuration.md#developer-and-diagnostic-switches)). _Open:_ they are
-defined only in code.
 
 ## Presentation and pacing
 

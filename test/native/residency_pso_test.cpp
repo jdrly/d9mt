@@ -353,7 +353,7 @@ static void testAddCommitTeardown() {
     tracker.pipelineCreated(0u);             // a failed build: nothing
     CHECK(tracker.residentPsos() == 1u);
 
-    // The creator lets go (the PSO cache drops its entry, e.g. D9MT_NOPSOCACHE): still alive.
+    // The creator lets go (the PSO cache drops its entry): still alive.
     NSObject_release(psoA);
     CHECK(refs(psoA) == 1);
     CHECK(committed(psoA));

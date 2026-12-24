@@ -4,7 +4,6 @@
 #include "d3d9_device.h"
 #include "d3d9_format.h"
 #include "d3d9_frame_cap.h"
-#include "d3d9_frame_lead.h"
 #include "d3d9_screen.h"
 
 #include "../mtl/mtl_presenter.h"
@@ -16,7 +15,6 @@
 #include "../wsi/wsi_window.h"
 #include "../wsi/wsi_monitor.h"
 
-#include <memory>
 #include <vector>
 
 namespace dxvk {
@@ -147,7 +145,6 @@ namespace dxvk {
     std::vector<Com<D3D9Surface, false>> m_backBuffers;
 
     Com<D3D9Surface, false>   m_resolveBuffer;
-    std::shared_ptr<bool>     m_csPresentFolded;
 
     RECT                      m_srcRect;
     RECT                      m_dstRect;
@@ -155,10 +152,8 @@ namespace dxvk {
     bool                      m_partialCopy = false;
     std::shared_ptr<overlay::Display> m_overlay;
     bool                      m_overlayBreak = true;
-    bool                      m_firstPresentAfterReset = false;
 
     uint32_t                  m_frameLatencyCap = 0;
-    std::shared_ptr<FrameLead> m_frameLead;
 
     HWND                      m_window   = nullptr;
     HMONITOR                  m_monitor  = nullptr;
@@ -214,7 +209,6 @@ namespace dxvk {
     bool                      m_screenEnabled = false;
     uint64_t                  m_traceStart = 0;
     uint64_t                  m_traceLast = 0;
-    MtlScreenState            m_pacingScreen;
     screen::Window            m_screenWindow;
     screen::InfoCadence       m_screenInfoCadence;
     std::string               m_screenInfo;
@@ -227,12 +221,11 @@ namespace dxvk {
       const RECT*    pDestRect,
             HWND     hDestWindowOverride,
             DWORD    dwFlags,
-            PresentThrottle& Throttle,
-            uint64_t& ticket);
+            PresentThrottle& Throttle);
 
     high_resolution_clock::time_point UpdateBackgroundThrottle(const PresentThrottle& Throttle);
 
-    void PresentImage(double DeadlineS, double MinDuration, uint64_t& ticket);
+    void PresentImage(double MinDuration);
 
     // D9MT_FPS_CAP's plan for this Present (m_capPlan, logged when it changes); true if it
     // caps.

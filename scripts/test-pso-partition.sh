@@ -134,7 +134,7 @@ if clang++ -std=c++17 -O1 -g -arch x86_64 -I"$DX" -I"$V2" -I"$LLVM/include" -I"$
   CM_OK=1
   A=$WORK/live-a   # compile_mt_test's archives go to $A/pso
   mkdir -p "$A"
-  D9MT_AIR_MACOS=26 D9MT_PSO_ASYNC_FLUSH=0 "$CM" "$SO" "$A" "$V2"/air/tests/bin/*.bin > "$WORK/live-a.log" 2>&1 &
+  D9MT_AIR_MACOS=26 "$CM" "$SO" "$A" "$V2"/air/tests/bin/*.bin > "$WORK/live-a.log" 2>&1 &
   apid=$!
   for i in $(seq 1 300); do grep -q 'd9mt: PSO archives: .* loaded from' "$WORK/live-a.log" && break; sleep 0.05; done
   LA=$(sed -n 's|.*d9mt: PSO archives: .* loaded from \(.*\), capture.*|\1|p' "$WORK/live-a.log" | head -1 | xargs -I{} basename {})
@@ -250,7 +250,7 @@ if [ "$CM_OK" = 1 ]; then
   K=$WORK/kill
   mkdir -p "$K"
   perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' 300 \
-    env -u D9MT_AIR_MACOS -u D9MT_AIR_LEGACY -u D9MT_PSO_ARCHIVE D9MT_PSO_ASYNC_FLUSH=0 MT_EXIT=kill \
+    env -u D9MT_AIR_MACOS -u D9MT_AIR_LEGACY -u D9MT_PSO_ARCHIVE MT_EXIT=kill \
     "$CM" "$SO" "$K" "$V2"/air/tests/bin/{vs_base,vs_mvp,ps_show,ps_texld}.bin > "$WORK/kill-run.log" 2>&1
   krc=$?
   nb=$(sed -n 's/^psos: \([0-9]*\) ok.*/\1/p' "$WORK/kill-run.log")

@@ -4,7 +4,7 @@
 //  - active pass with non-ShaderRead depth-stencil;
 //  - active pass with ShaderRead depth-stencil (allowed when writable view & not yet sampled;
 //    refused when already sampled earlier in pass, when bound as a distinct read-only hazard
-//    view, when a feedback loop or occlusion query is active, or during a drawing visit/deferred);
+//    view, or when a feedback loop or occlusion query is active);
 //  - pending pass materialization on first partial clear (including NULL color targets + D16
 //    shadow atlas) and reuse on subsequent partial clears; no materialization on PSO failure;
 //  - pending disjoint visit realization when partial clear targets the visit's depth-stencil;
@@ -195,7 +195,6 @@ namespace dxvk::backend {
     static constexpr uint32_t kAttDepth = 4u, kAttStencil = 5u;
     static constexpr uint32_t kFfTextureStages = 8u;
     static constexpr size_t kCmdChunkFlushBytes = 4096u;
-    enum class ShadowFallbackReason : uint8_t { EarlyEnc };
 
     struct PendingPass {
       MtlRenderTargets targets;
@@ -205,7 +204,6 @@ namespace dxvk::backend {
       bool dsUsed = false;
       bool dsSampled = false;
       bool dsClearedInPass = false;
-      bool hasReorderedVisits = false;
       uint8_t writtenMask = 0u;
     };
 
@@ -216,8 +214,6 @@ namespace dxvk::backend {
     PendingPass m_pass;
     PendingPass m_visit;
     bool m_visitPending = false;
-    bool m_visitDrawing = false;
-    bool m_deferred = false;
     bool m_attOpt = true;
     bool m_argTablesBound = false;
     bool m_dynValid = true;
@@ -240,15 +236,12 @@ namespace dxvk::backend {
     uint32_t closeCalls = 0u;
     uint32_t bindArgTableCalls = 0u;
     uint32_t flushChunkCalls = 0u;
-    uint32_t backingUsedCalls = 0u;
-    uint32_t fallbackCalls = 0u;
 
     MtlContextImpl() {
       m_depthClearVs = Rc<MtlShaderFunction>(std::make_shared<MtlShaderFunction>());
       m_depthClearVs->library = 0xDEADu;
     }
 
-    bool deferredPassesEnabled() const { return m_deferred; }
     void realizeVisit() {
       realizeCalls++;
       m_visitPending = false;
@@ -274,8 +267,6 @@ namespace dxvk::backend {
     }
     void flushCmdChunk() { flushChunkCalls++; m_cmdChunk.fakeBytes = 0u; }
     void bindArgumentTables() { bindArgTableCalls++; }
-    void noteTextureBackingUsed(MtlTexture*) { backingUsedCalls++; }
-    void noteReorderFallback(ShadowFallbackReason) { fallbackCalls++; }
     obj_handle_t selectBlitArgTable() { return 0x7000u; }
 
 #include "inpass_clear.inc"
@@ -318,7 +309,6 @@ int main() {
     CHECK(ctx.m_pass.writtenMask == ((1u << 4u) | (1u << 5u)));
     CHECK(ctx.bindArgTableCalls == 1u);
     CHECK(dsTex->trackedSerial == ctx.m_currentSerial);
-    CHECK(ctx.backingUsedCalls == 1u);
     CHECK(ctx.m_rs[rstats::ClearsRectDsIn] == 1u);
   }
 
@@ -361,8 +351,7 @@ int main() {
     CHECK(ctx.m_psoCache.calls == 0u);
   }
 
-  // 5. Feedback loop, occlusion query, drawing visit, deferred passes, a pass sealed by its
-  //    depth-stencil resolve -> all refused.
+  // 5. Feedback loop, occlusion query, a pass sealed by its depth-stencil resolve -> all refused.
   {
     MtlContextImpl ctx;
     auto d16 = makeTex(MtlTextureUsageShaderRead);
@@ -377,14 +366,6 @@ int main() {
     ctx.m_activeOcclusion.push_back(1);
     CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
     ctx.m_activeOcclusion.clear();
-
-    ctx.m_visitDrawing = true;
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
-    ctx.m_visitDrawing = false;
-
-    ctx.m_deferred = true;
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
-    ctx.m_deferred = false;
 
     ctx.m_pass.resolveDs = makeTex(0u);
     CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));

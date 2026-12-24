@@ -198,7 +198,7 @@ namespace dxvk {
 
     void flushCommandList(const char*, std::nullptr_t) { skipFlushes++; }
 
-    uint64_t synchronizeWsi(MtlPresenterSync sync) {
+    void synchronizeWsi(MtlPresenterSync sync) {
       serial++;
       if (sync.screenBreak)
         records.push_back({ ++seq, -1.0, -1.0 });
@@ -208,10 +208,10 @@ namespace dxvk {
       drawables.push_back(sync.drawable);
       widths.push_back(uint32_t(MTLTexture_width(sync.drawable)));
       NSObject_release(sync.drawable);
-      return serial;
     }
 
     template<typename... Args> void copyTexture(Args&&...) { }
+    template<typename... Args> void resolveTexture(Args&&...) { }
     template<typename... Args> bool blitTextureView(Args&&...) { return true; }
     template<typename... Args> WMTFXStatus presentUpscale(Args&&...) { return WMTFXInvalid; }
     template<typename... Args> void drawOverlay(Args&&...) { }
@@ -220,7 +220,6 @@ namespace dxvk {
   struct Overlay { void reset() { } };
   struct Signal { uint64_t value = 0u; void signal(uint64_t v) { CHECK(v == value + 1u); value = v; } };
 
-  namespace present { template<typename... Args> void resolveAfterFlush(Args&&...) { } }
   template<typename... Args> static void DumpBackbufferIfRequested(Args&&...) { }
   template<typename... Args> static void traceFx(Args&&...) { }
   static uint64_t clockNs() { return 0u; }
@@ -242,15 +241,16 @@ namespace dxvk {
       const std::shared_ptr<const MtlPresentTarget> cTarget;
       const Rc<MtlTexture> cSrcImage, cResolveImage;
       const Rc<MtlTextureView> cSrcView, cResolveView;
-      const int cFolded = 0, cDevice = 0;
+      const int cDevice = 0;
       const uint32_t cParamsW = 100u, cParamsH = 100u;
       const bool cManaged = false, cFullFrame = true, cBreak = false, cScreenBreak = false;
-      const double cMinDuration = 0.0, cDeadlineS = 0.0;
+      const double cMinDuration = 0.0;
       const size_t before = context.frames.size();
-      auto task = [&] (Context* ctx) -> uint64_t {
+      auto task = [&] (Context* ctx) {
         #include "present_task.inc"
       };
-      const bool presented = task(&context) != 0u;
+      task(&context);
+      const bool presented = context.frames.size() != before;
       CHECK(context.frames.size() == before + (presented ? 1u : 0u));
       CHECK(!presented || context.frames.back() == cFrameId);
       CHECK(signal.value == cFrameId && presenter.m_completedFrame == cFrameId);
