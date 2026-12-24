@@ -281,6 +281,13 @@ host ds_discard_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -
 host fenced_pool_test -I driver/util test/native/fenced_pool_test.cpp
 host fill_mode_test -I driver/backend test/native/fill_mode_test.cpp
 host frame_cap_test -I driver/d3d9 test/native/frame_cap_test.cpp
+# Copied beside the stubs: a quoted include looks in the including file's folder first.
+rm -rf "$OUT/fps_limiter_test.src"
+mkdir -p "$OUT/fps_limiter_test.src" || exit 1
+cp -R test/native/fps_limiter_stubs/. driver/util/util_fps_limiter.h driver/util/util_fps_limiter.cpp \
+  driver/util/util_sleep.h driver/util/util_sleep.cpp "$OUT/fps_limiter_test.src" || exit 1
+host fps_limiter_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/fps_limiter_test.src" -I driver/util -I driver/d3d9 test/native/fps_limiter_test.cpp
+host fps_limiter_test_tsan -g -O1 -fsanitize=thread -I "$OUT/fps_limiter_test.src" -I driver/util -I driver/d3d9 test/native/fps_limiter_test.cpp
 host hitch_test -I driver/d3d9 test/native/hitch_test.cpp
 host memory_profile_test -I driver/mtl test/native/memory_profile_test.cpp
 host metal_cache_test -I bridge/unix -I driver/backend test/native/metal_cache_test.cpp

@@ -41,7 +41,7 @@ namespace dxvk {
   }
 
 
-  void FpsLimiter::delay() {
+  void FpsLimiter::delay(FpsLimiterStats* stats) {
     std::unique_lock<dxvk::mutex> lock(m_mutex);
     auto interval = m_targetInterval;
     auto latency = m_maxLatency;
@@ -64,8 +64,26 @@ namespace dxvk {
     // safe to keep reading/writing it after unlocking m_mutex here.
     lock.unlock();
 
-    if (t1 < m_nextFrame)
-      Sleep::sleepUntil(t1, m_nextFrame);
+    if (t1 < m_nextFrame) {
+      if (stats) {
+        TimePoint pollStart;
+        TimePoint t2 = Sleep::sleepUntil(t1, m_nextFrame, &pollStart);
+
+        auto ns = [] (TimePoint from, TimePoint to) {
+          return to > from ? uint64_t(std::chrono::duration_cast<TimerDuration>(to - from).count()) : uint64_t(0u);
+        };
+
+        FpsLimiterTotals wait;
+        wait.waits   = 1u;
+        wait.leadNs  = ns(t1, m_nextFrame);
+        wait.sleepNs = ns(t1, pollStart);
+        wait.pollNs  = ns(pollStart, t2);
+        wait.overNs  = ns(m_nextFrame, t2);
+        stats->add(wait);
+      } else {
+        Sleep::sleepUntil(t1, m_nextFrame);
+      }
+    }
 
     m_nextFrame = (t1 < m_nextFrame + interval)
       ? m_nextFrame + interval

@@ -1009,6 +1009,9 @@ namespace dxvk {
 
     hitch::Profiler& Hitch() { return m_hitch; }
 
+    // D9MT_PROFILE: where the DXVK limiter counts its waits (PACE), else nullptr.
+    FpsLimiterStats* LimiterStats() { return unlikely(hitch::g_enabled) ? &m_limiterStats : nullptr; }
+
     // D9MT_PROFILE: the game entered Present (PACE, d3d9_pace.h).
     void PaceEntry() { m_paceWindow.presentEntry(hitch::nowNs()); }
 
@@ -1605,6 +1608,7 @@ namespace dxvk {
     double                          m_hitchMs = 50.0;
     stats::Window                   m_statsWindow;
     pace::Window                    m_paceWindow;
+    FpsLimiterStats                 m_limiterStats;
     rstore::Window                  m_restoreWindow;
     xfer::Stats                     m_xferStats;       // D9MT_PROFILE: StretchRect / ColorFill paths
     stats::FlushCounts              m_flushCounts;     // D9MT_PROFILE: flush requests by origin (STATS)

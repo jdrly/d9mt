@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "thread.h"
+#include "util_fps_limiter_stats.h"
 #include "util_time.h"
 
 namespace dxvk {
@@ -18,7 +19,8 @@ namespace dxvk {
 
     void setTargetFrameRate(double frameRate, uint32_t maxLatency);
 
-    void delay();
+    // `stats` (D9MT_PROFILE) gets the wait, if there was one.
+    void delay(FpsLimiterStats* stats = nullptr);
 
   private:
 

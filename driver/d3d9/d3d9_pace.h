@@ -8,6 +8,7 @@
 //
 //   PACE t=63 n=60 present=15.2/16.7/18.4 sd=0.61 | d9mt=4.1/5.0/7.9 wait=1.2
 //     game=9.0/11.7/13.0 | cpu=812 d9mtBusy=230 gameCpu=582
+//     | limiter=58 lead=310.2 delay=310.4 sleep=118.0 poll=192.4 over=0.2
 //
 //   t        seconds since the first Present (as STATS)
 //   n        Present calls in the window
@@ -21,15 +22,24 @@
 //            one leaves. min / avg / max ms. From one calling thread: that thread's d9mt time
 //   wait     per frame, average: blocked time on this device from any thread, counted in d9mt
 //            or not (frame latency wait, the CS thread, the GPU, staging throttle, the hidden
-//            window's sleep, the D9MT_FPS_CAP sleep), ms
+//            window's sleep, the D9MT_FPS_CAP sleep, the DXVK limiter's sleep but not its
+//            busy-wait), ms
 //   game     per frame: the frame minus d9mt (the game's own work and waits): min / avg / max ms
 //   cpu      GetThreadTimes(GetCurrentThread()) on the Present thread (user + kernel), ms per
 //            second; on Wine for macOS that is the whole process's CPU time, every thread
-//   d9mtBusy d9mt - wait (at least 0), ms per second: wall time, not CPU time
+//   d9mtBusy d9mt - wait (at least 0), ms per second: wall time, not CPU time. The DXVK
+//            limiter's busy-wait (poll) is in it
 //   gameCpu  cpu - d9mtBusy, ms per second: cpu less the per-device figure, not a thread's CPU
+//   limiter  the DXVK limiter (util_fps_limiter.h), only in windows where it waited: how many
+//            Presents it delayed. The next five are ms per second, summed over those:
+//   lead     how early they came, before their deadline
+//   delay    how long it held them: sleep + poll
+//   sleep    until the last return from the system's sleep, its lateness included
+//   poll     the busy-wait after that
+//   over     how far past the deadline they left
 //
-// Off (D9MT_PROFILE unset): never constructed or called. Header-only and
-// dependency-free so the window logic and the format can be unit-tested
+// Off (D9MT_PROFILE unset): never constructed or called. Header-only, no
+// dependency but util_fps_limiter_stats.h, so the window logic and the format can be unit-tested
 // natively (test/native/pace_test.cpp).
 
 #include <algorithm>
@@ -37,6 +47,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+
+#include "../util/util_fps_limiter_stats.h"
 
 namespace dxvk::pace {
 
@@ -57,8 +69,10 @@ namespace dxvk::pace {
 
     // Present returned. `dtMs`: Present-to-Present frame time (0 for the first
     // frame), `inD9mtMs` the device's outer-entry time in that frame (d9mt),
-    // `waitMs` the device's blocked time (wait). Returns true when a line is due.
-    bool frameEnd(uint64_t nowNs, double dtMs, double inD9mtMs, double waitMs) {
+    // `waitMs` the device's blocked time (wait) without the DXVK limiter's, which
+    // `limiter` has. Returns true when a line is due.
+    bool frameEnd(uint64_t nowNs, double dtMs, double inD9mtMs, double waitMs,
+                  const FpsLimiterTotals& limiter = FpsLimiterTotals()) {
       if (!m_startNs) {
         m_startNs = m_winStartNs = nowNs;
         return false;
@@ -66,8 +80,9 @@ namespace dxvk::pace {
       if (dtMs > 0.0) {
         m_d9mt.add(inD9mtMs);
         m_game.add(std::max(0.0, dtMs - inD9mtMs));
-        m_waitMs += waitMs;
+        m_waitMs += waitMs + double(limiter.sleepNs) * 1e-6;
         m_inMs   += inD9mtMs;
+        m_limiter += limiter;
       }
       return nowNs - m_winStartNs >= PeriodNs;
     }
@@ -101,6 +116,16 @@ namespace dxvk::pace {
       else
         std::snprintf(buf + len, sizeof(buf) - size_t(len), " cpu=n/a d9mtBusy=%.0f", busyMs);
 
+      std::string line = buf;
+      if (m_limiter.waits) {
+        const double scale = 1e-6 * perS;
+        std::snprintf(buf, sizeof(buf), " | limiter=%llu lead=%.1f delay=%.1f sleep=%.1f poll=%.1f over=%.1f",
+          (unsigned long long)m_limiter.waits, double(m_limiter.leadNs) * scale,
+          double(m_limiter.delayNs()) * scale, double(m_limiter.sleepNs) * scale,
+          double(m_limiter.pollNs) * scale, double(m_limiter.overNs) * scale);
+        line += buf;
+      }
+
       if (threadCpuNs)
         m_cpuNs = threadCpuNs;
       m_winStartNs = nowNs;
@@ -109,7 +134,8 @@ namespace dxvk::pace {
       m_game    = Series();
       m_waitMs  = 0.0;
       m_inMs    = 0.0;
-      return buf;
+      m_limiter = FpsLimiterTotals();
+      return line;
     }
 
   private:
@@ -145,6 +171,7 @@ namespace dxvk::pace {
     Series   m_game;
     double   m_waitMs      = 0.0;
     double   m_inMs        = 0.0;
+    FpsLimiterTotals m_limiter;
 
   };
 

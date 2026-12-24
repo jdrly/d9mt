@@ -266,6 +266,69 @@ int main() {
     // the floor is capped at 4 ms
     CHECK(framecap::Sleeper(9u * ms).spinNs() == framecap::Sleeper::MaxSpinNs);
   }
+  // --- the oversleep estimator (driver/util/util_oversleep.h) on its own
+  {
+    using Est = OversleepEstimator;
+    Est e(200000u);
+    CHECK(e.lateNs() == 0u && e.tailNs() == 200000u);
+    e.wake(5u * ms, 5u * ms);                          // on time, or early
+    e.wake(5u * ms, 4u * ms);
+    CHECK(e.lateNs() == 0u);
+    e.wake(5u * ms, 6u * ms);                          // up at once
+    CHECK(e.lateNs() == 1u * ms && e.tailNs() == 1350000u);
+
+    // jitter between 0.1 and 0.9 ms: the tail always covers the next wake-up, and stays bounded
+    Est j(200000u);
+    j.wake(0u, 900000u);
+    for (uint64_t i = 0; i < 2000u; i++) {
+      const uint64_t late = 100000u + (i * 7919u % 9u) * 100000u;
+      CHECK(j.tailNs() > late);
+      j.wake(0u, late);
+      CHECK(j.tailNs() <= 1225000u);
+    }
+
+    // one spike: the tail stops at 4 ms, only falls afterwards, and is back at the floor
+    Est s(200000u);
+    s.wake(0u, 50u * ms);
+    CHECK(s.lateNs() == 50u * ms && s.tailNs() == Est::MaxTailNs);
+    uint64_t prev = s.lateNs();
+    int half = 0, floor = 0;
+    for (int i = 1; i <= 1000; i++) {
+      s.wake(0u, 0u);
+      CHECK(s.lateNs() <= prev);
+      prev = s.lateNs();
+      if (!half && prev <= 25u * ms) half = i;
+      if (!floor && s.tailNs() == 200000u) floor = i;
+    }
+    CHECK(half == 45);
+    CHECK(floor > half && floor < 500);
+    CHECK(Est(9u * ms).tailNs() == Est::MaxTailNs);
+    // any time line: only the difference counts
+    Est f(0u);
+    f.wake(~0ull - 5u * ms, ~0ull - 3u * ms);
+    CHECK(f.lateNs() == 2u * ms);
+  }
+  { // one wake-up a whole interval late doesn't latch the cap at half rate: that frame is late, the
+    // next ones are back on the grid
+    uint64_t now = 0u, over = 0u;
+    framecap::Sleeper s(200000u);
+    framecap::Cadence c;
+    const uint64_t interval = 16u * ms;
+    uint64_t prev = 0u;
+    int slow = 0;
+    for (int i = 0; i < 600; i++) {
+      now += 6u * ms;                                  // the frame's work
+      over = i == 100 ? 17u * ms : 50000u;
+      if (const uint64_t until = c.next(now, interval))
+        now = s.sleepUntil(now, until, [&] { return now += 1000u; }, [&] (uint64_t ns) { now += ns + over; });
+      if (i > 1 && now - prev > interval * 3u / 2u) slow++;
+      if (i > 102) CHECK(now - prev >= interval - 10000u && now - prev <= interval + 10000u);
+      prev = now;
+    }
+    CHECK(slow == 1);
+    CHECK(s.spinNs() == 200000u);
+  }
+
   { // the real one (std::this_thread::sleep_for natively)
     auto clock = [] {
       return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(

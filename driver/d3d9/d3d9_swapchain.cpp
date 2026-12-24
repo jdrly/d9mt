@@ -509,7 +509,7 @@ namespace dxvk {
       if (capped)
         m_capUntilNs = m_capCadence.next(clockNs(), m_capPlan.intervalNs);
       else
-        m_fpsLimiter.delay();
+        m_fpsLimiter.delay(m_parent->LimiterStats());
       return D3D_OK;
     } catch (const DxvkError& e) {
       Logger::err(e.message());

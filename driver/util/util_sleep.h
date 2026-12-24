@@ -13,13 +13,15 @@ namespace dxvk {
 
     ~Sleep();
 
+    // `pollStart`, if given, gets the time the final busy-wait began: the last return from the
+    // system's sleep, or t0 without one.
     template<typename Rep, typename Period>
-    static TimePoint sleepFor(TimePoint t0, std::chrono::duration<Rep, Period> duration) {
-      return s_instance.sleep(t0, std::chrono::duration_cast<TimerDuration>(duration));
+    static TimePoint sleepFor(TimePoint t0, std::chrono::duration<Rep, Period> duration, TimePoint* pollStart = nullptr) {
+      return s_instance.sleep(t0, std::chrono::duration_cast<TimerDuration>(duration), pollStart);
     }
 
-    static TimePoint sleepUntil(TimePoint t0, TimePoint t1) {
-      return sleepFor(t0, t1 - t0);
+    static TimePoint sleepUntil(TimePoint t0, TimePoint t1, TimePoint* pollStart = nullptr) {
+      return sleepFor(t0, t1 - t0, pollStart);
     }
 
   private:
@@ -48,7 +50,7 @@ namespace dxvk {
 
     void initializePlatformSpecifics();
 
-    TimePoint sleep(TimePoint t0, TimerDuration duration);
+    TimePoint sleep(TimePoint t0, TimerDuration duration, TimePoint* pollStart);
 
     void systemSleep(TimerDuration duration);
 
