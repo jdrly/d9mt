@@ -47,6 +47,7 @@
 #include "present_ring.h"
 #include "overlay_timing.h"
 #include "exit_trace.h"
+#include "heat_prof.h"
 #include "pso_health.h"
 #include "metal_cache.h"
 #include "air_cache_lineage.h"
@@ -7797,6 +7798,11 @@ _MTLResidencySet_removeAllAllocations(void *obj) {
   return STATUS_SUCCESS;
 }
 
+__attribute__((constructor)) static void
+heat_prof_load(void) {
+  heat_prof_init();
+}
+
 static NTSTATUS
 _MetalDrawable_present(void *obj) {
   struct unixcall_generic_obj_noret *params = obj;
@@ -7805,6 +7811,7 @@ _MetalDrawable_present(void *obj) {
   if (k < 16 || (k % 100) == 0)
     D9MT_WSILOG("present #%u drawable=%p", k, (void *)params->handle);
   [(id<MTLDrawable>)params->handle present];
+  heat_prof_presented();
   return STATUS_SUCCESS;
 }
 
@@ -7812,6 +7819,7 @@ static NTSTATUS
 _MetalDrawable_presentAfterMinimumDuration(void *obj) {
   struct unixcall_generic_obj_obj_double_noret *params = obj;
   [(id<MTLDrawable>)params->handle presentAfterMinimumDuration:params->arg1];
+  heat_prof_presented();
   return STATUS_SUCCESS;
 }
 
@@ -7859,6 +7867,7 @@ _MetalDrawable_presentTracked(void *obj) {
     [drawable presentAfterMinimumDuration:params->after];
   else
     [drawable present];
+  heat_prof_presented();
   return STATUS_SUCCESS;
 }
 

@@ -291,6 +291,7 @@ cp -R test/native/fps_limiter_stubs/. driver/util/util_fps_limiter.h driver/util
   driver/util/util_sleep.h driver/util/util_sleep.cpp "$OUT/fps_limiter_test.src" || exit 1
 host fps_limiter_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/fps_limiter_test.src" -I driver/util -I driver/d3d9 test/native/fps_limiter_test.cpp
 host fps_limiter_test_tsan -g -O1 -fsanitize=thread -I "$OUT/fps_limiter_test.src" -I driver/util -I driver/d3d9 test/native/fps_limiter_test.cpp
+host heat_prof_test -rdynamic -I bridge/unix test/native/heat_prof_test.cpp
 host hitch_test -I driver/d3d9 test/native/hitch_test.cpp
 host memory_profile_test -I driver/mtl test/native/memory_profile_test.cpp
 host metal_cache_test -I bridge/unix -I driver/backend test/native/metal_cache_test.cpp
