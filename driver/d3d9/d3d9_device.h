@@ -780,7 +780,7 @@ namespace dxvk {
             D3D9CommonTexture*      pResource,
             UINT                    Subresource);
 
-    void UpdateTextureFromBuffer(
+    HRESULT UpdateTextureFromBuffer(
             D3D9CommonTexture*      pDestTexture,
             D3D9CommonTexture*      pSrcTexture,
             UINT                    DestSubresource,
@@ -789,7 +789,7 @@ namespace dxvk {
             MtlExtent3D             SrcExtent,
             MtlOrigin               DestOffset);
 
-    void EmitGenerateMips(
+    HRESULT EmitGenerateMips(
             D3D9CommonTexture* pResource);
 
     HRESULT LockBuffer(
@@ -804,6 +804,9 @@ namespace dxvk {
             stats::StagingUse       Use);
 
     HRESULT UnlockBuffer(
+            D3D9CommonBuffer*       pResource);
+
+    void MarkBufferNeedsUpload(
             D3D9CommonBuffer*       pResource);
 
     void UploadPerDrawData(
@@ -862,15 +865,17 @@ namespace dxvk {
 
     void UpdateActiveFetch4(uint32_t stateSampler);
 
-    void UploadManagedTexture(D3D9CommonTexture* pResource);
+    HRESULT UploadManagedTexture(D3D9CommonTexture* pResource);
 
-    void UploadManagedTextures(uint32_t mask);
+    HRESULT UploadManagedTextures(uint32_t mask);
 
-    void GenerateTextureMips(uint32_t mask);
+    HRESULT GenerateTextureMips(uint32_t mask);
 
     void MarkTextureMipsDirty(D3D9CommonTexture* pResource);
 
     void MarkTextureMipsUnDirty(D3D9CommonTexture* pResource);
+
+    void MarkTextureNeedsUpload(D3D9CommonTexture* pResource, UINT Subresource);
 
     void MarkTextureUploaded(D3D9CommonTexture* pResource);
 
@@ -955,7 +960,7 @@ namespace dxvk {
 
     uint32_t GetInstanceCount() const;
 
-    void PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs, bool Indexed = false);
+    HRESULT PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs, bool Indexed = false);
 
     /// The draw's effective flat shading: D3DSHADE_FLAT on a topology d9mt
     /// draws flat (triangle lists and strips, line lists and strips). Triangle

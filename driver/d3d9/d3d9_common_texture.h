@@ -223,11 +223,16 @@ namespace dxvk {
 
     bool IsAnySubresourceLocked() const { return m_locked.any(); }
 
-    void SetNeedsReadback(UINT Subresource, bool value) { m_needsReadback.set(Subresource, value); }
+    // A GPU write also supersedes the upload a failed Unlock left pending.
+    void SetNeedsReadback(UINT Subresource, bool value) {
+      m_needsReadback.set(Subresource, value);
+      if (value)
+        m_needsUpload.set(Subresource, false);
+    }
 
     bool NeedsReadback(UINT Subresource) const { return m_needsReadback.get(Subresource); }
 
-    void MarkAllNeedReadback() { m_needsReadback.setAll(); }
+    void MarkAllNeedReadback() { m_needsReadback.setAll(); m_needsUpload.clearAll(); }
 
     const Rc<MtlTextureView>& GetSampleView(bool srgb) const {
       return m_sampleView.Pick(srgb && IsSrgbCompatible());

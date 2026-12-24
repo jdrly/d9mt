@@ -453,7 +453,8 @@ namespace dxvk::backend {
     Rc<MtlAllocationImpl> storage = new MtlAllocationImpl();
     storage->owned = WmtBuffer::adopt(handle);
     storage->handle.buf = MtlObjectHandle(handle);
-    storage->mapPtr = bufferInfo.memory.get();
+    // Null when Metal's own memory is out of a 32-bit process's reach.
+    storage->mapPtr = bufferInfo.memory.get_accessible_or_null();
     storage->hostMem = hostMem;
     storage->gpuAddress = bufferInfo.gpu_address;
     storage->size = info.size;

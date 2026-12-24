@@ -256,10 +256,10 @@ signed-zero case on the IR after `legalizeIr`, and
 stays that one condition (`patches/dxbc-spirv/0004`).
 
 `staging_window_test` (in `run-native-tests.sh`) runs the driver's own staging throttle, staging
-allocator, buffer upload, buffer `Lock` and flush (`test/native/staging_window_extract.py` cuts them
-out) against a fake CS thread and GPU: a flush signals exactly the bytes whose commands it contains,
-no draw reads memory the CPU got back too early, and a DISCARD that gets no new backing fails without
-changing the buffer. `residency_pso_test` (`scripts/test-residency.sh`) covers the backend's side of
+allocator, buffer and texture uploads, buffer `Lock` and flush (`test/native/staging_window_extract.py`
+cuts them out) against a fake CS thread and GPU: a flush signals exactly the bytes whose commands it contains,
+no draw reads memory the CPU got back too early, a DISCARD that gets no new backing fails without
+changing the buffer, and an upload that gets no staging block fails, charges nothing and stays pending. `residency_pso_test` (`scripts/test-residency.sh`) covers the backend's side of
 that failure: who owns the host memory. `test/code_staging_window.c` is its counterpart
 on the GPU: dynamic vertex and index rings with managed uploads in between, past the window in every
 frame, each draw's pixel checked.

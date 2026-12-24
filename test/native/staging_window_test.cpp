@@ -1,5 +1,6 @@
 // The staging window (D3D9DeviceEx::ThrottleAllocation, AllocStagingBuffer, FlushBuffer, LockBuffer,
-// D3D9CommonBuffer::DiscardMapSlice, EmitStagingCs, ExecuteFlush), run against a fake CS thread and GPU. The code under
+// D3D9CommonBuffer::DiscardMapSlice, EmitStagingCs, ExecuteFlush) and the uploads that take their slices from it
+// (buffers, textures, compressed fills, a draw's), run against a fake CS thread and GPU. The code under
 // test is the driver's own: test/native/staging_window_extract.py cuts it out into the .inc files.
 // The byte sizes are the driver's divided by 1024: 4 KiB staging blocks and a 90 KiB window.
 //
@@ -12,6 +13,8 @@
 //  - the bytes in flight before a charge never exceed the window;
 //  - every wait ends (a target nothing submitted would signal is a hang);
 //  - a DISCARD that gets no backing fails and changes nothing: the old backing still draws;
+//  - an upload that gets no staging block fails, charges nothing and stays pending; what a draw
+//    uploaded before the failure isn't copied again by the next one;
 //  - D9MT_PROFILE's counting changes nothing.
 //
 //   scripts/run-native-tests.sh
@@ -33,9 +36,13 @@
 #include "../../driver/d3d9/d3d9_buffer_tracking.h"
 #include "../../driver/d3d9/d3d9_staging_stats.h"
 #include "../../driver/util/util_bit.h"
+#include "../../driver/mtl/mtl_types.h"
 #include "../../driver/util/util_fenced_pool.h"
 #include "../../driver/util/util_flush.h"
+#include "../../driver/util/util_image_math.h"
 #include "../../driver/util/util_likely.h"
+
+#define CONST const
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { if (g_fail++ < 20) std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -46,29 +53,37 @@ namespace dxvk {
   using DWORD = uint32_t;
   using HRESULT = int32_t;
   using high_resolution_clock = std::chrono::steady_clock;
+  inline bool FAILED(HRESULT hr) { return hr < 0; }
+  inline bool SUCCEEDED(HRESULT hr) { return hr >= 0; }
   constexpr HRESULT D3D_OK = 0, D3DERR_OUTOFVIDEOMEMORY = -1, D3DERR_INVALIDCALL = -2, D3DERR_WASSTILLDRAWING = -3;
   constexpr DWORD D3DLOCK_READONLY = 0x10u, D3DLOCK_NOOVERWRITE = 0x1000u, D3DLOCK_DISCARD = 0x2000u,
                   D3DLOCK_DONOTWAIT = 0x4000u, D3DLOCK_NO_DIRTY_UPDATE = 0x8000u;
   constexpr DWORD D3DUSAGE_WRITEONLY = 0x8u, D3DUSAGE_DYNAMIC = 0x200u;
   enum D3DPOOL { D3DPOOL_DEFAULT, D3DPOOL_MANAGED };
   inline bool IsPoolManaged(D3DPOOL pool) { return pool == D3DPOOL_MANAGED; }
-  using MtlDeviceSize = uint64_t;
+  struct D3DBOX { UINT Left, Top, Right, Bottom, Front, Back; };
+  enum D3DRESOURCETYPE { D3DRTYPE_TEXTURE, D3DRTYPE_CUBETEXTURE };
   template<typename T> using Rc = std::shared_ptr<T>;
   class RcObject { };
 
-  struct Logger { static void err(const std::string& s) { std::printf("%s\n", s.c_str()); g_fail++; } };
+  bool g_oom = false;                // an allocation failure is due: only then may the driver log one
+  struct Logger {
+    static void err(const std::string& s) { if (!g_oom) { std::printf("%s\n", s.c_str()); g_fail++; } }
+    static void info(const std::string&) { }
+  };
+  namespace str { template<typename... T> std::string format(const T&...) { return { }; } }
 
   namespace hitch {
     bool g_enabled = false;
-    enum Cat : uint32_t { Throttle, BufLock };
+    enum Cat : uint32_t { Throttle, BufLock, TexLock, TexUpload };
     struct Profiler { };
-    struct Scope { Scope(Profiler&, Cat) { } void addAux() { } };
+    struct Scope { Scope(Profiler&, Cat) { } void addAux() { } void addBytes(uint64_t) { } void noCount() { } };
     uint64_t nowNs() { static uint64_t t = 0u; return t += 1000u; }
   }
 
   namespace stats {
-    enum class LockWait : uint32_t { Buffer, StaticBuffer };
-    enum class FlushOrigin : uint32_t { ChunkFull, RenderTarget, EndScene, Buffer, Throttle, Present, Count };
+    enum class LockWait : uint32_t { Buffer, StaticBuffer, Readback };
+    enum class FlushOrigin : uint32_t { ChunkFull, RenderTarget, EndScene, Buffer, Texture, Throttle, Present, Count };
     struct FlushCounts {
       uint64_t flushed[uint32_t(FlushOrigin::Count)] = { };
       void noteFlushed(FlushOrigin o) { flushed[uint32_t(o)]++; }
@@ -76,12 +91,8 @@ namespace dxvk {
     };
   }
 
-  enum class MtlUsage { Staging };
-  enum class MtlCpuAccess { Write };
   enum class MtlMemCategory { Staging };
   struct MtlBufferCreateInfo { MtlDeviceSize size; MtlUsage usage; MtlCpuAccess cpuAccess; MtlMemCategory category; };
-  struct MtlStagingBufferStats { uint64_t allocated = 0u, used = 0u; };
-  struct MtlSubmitStatus { };
 
   struct MtlAllocation {
     explicit MtlAllocation(size_t n) : mem(n), mapPtr(mem.data()), size(n) { }
@@ -92,8 +103,8 @@ namespace dxvk {
     bool                 recycled = false;
   };
 
-  // What a rename's allocation runs into: hostAlloc fails after its drain and retry, Metal refuses the
-  // buffer (both null: test/native/residency_pso_test.cpp), or the backing lacks a mapping or a handle.
+  // What an allocation runs into: hostAlloc fails after its drain and retry, Metal refuses the buffer
+  // (both null: test/native/residency_pso_test.cpp), or the backing lacks a mapping or a handle.
   enum class Fail { None, Host, Metal, NoMapping, NoHandle };
   struct Failures {
     Fail                   next = Fail::None;
@@ -107,6 +118,11 @@ namespace dxvk {
     std::vector<Rc<MtlAllocation>> retired;
     Failures*                      failures = nullptr;
     size_t                         maxSpares = 4u;   // the memory profile's recycledPerBuffer
+    uint64_t                       handle = 1u;
+
+    void* mapPtr(MtlDeviceSize o) const {
+      return storage->mapPtr ? static_cast<uint8_t*>(storage->mapPtr) + o : nullptr;
+    }
 
     Rc<MtlAllocation> tryAllocateStorage() {
       const Fail fail = failures ? failures->next : Fail::None;
@@ -144,7 +160,7 @@ namespace dxvk {
     bool defined() const { return m_buffer != nullptr; }
     const Rc<MtlBuffer>& buffer() const { return m_buffer; }
     MtlDeviceSize offset() const { return m_offset; }
-    void* mapPtr(MtlDeviceSize o) const { return m_buffer->storage->mem.data() + m_offset + o; }
+    void* mapPtr(MtlDeviceSize o) const { return m_buffer ? m_buffer->mapPtr(m_offset + o) : nullptr; }
   private:
     Rc<MtlBuffer> m_buffer;
     MtlDeviceSize m_offset = 0u;
@@ -157,7 +173,21 @@ namespace dxvk {
         resourceGpuWaits = { 0u }, bufferLockWaits = { 0u }, bufferLockWaitUs = { 0u }, bufferLockFree = { 0u };
     };
     bool open = false;
-    Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo& info) { return std::make_shared<MtlBuffer>(size_t(info.size)); }
+    Failures blocks;                   // of staging blocks, until next is None again
+    Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo& info) {
+      const Fail fail = blocks.next;
+      blocks.hits += fail != Fail::None;
+      if (fail == Fail::Host)
+        blocks.drain();
+      if (fail == Fail::Host || fail == Fail::Metal)
+        return nullptr;
+      auto buffer = std::make_shared<MtlBuffer>(size_t(info.size));
+      if (fail == Fail::NoMapping)
+        buffer->storage->mapPtr = nullptr;
+      if (fail == Fail::NoHandle)
+        buffer->handle = 0u;
+      return buffer;
+    }
     FrontendStats& frontendStats() { return m_stats; }
     bool carryOpen() const { return open; }
   private:
@@ -169,6 +199,27 @@ namespace dxvk {
 #include "flush_pacer.inc"
 
   struct D3D9BufferSlice { MtlBufferSlice slice; void* mapPtr = nullptr; };
+
+  // Two bytes a texel in the app's memory; the image has them too, or four where the format converts.
+  const MtlFormatInfo* lookupFormatInfo(MtlFormat format) {
+    static const MtlFormatInfo two = { 2u }, four = { 4u };
+    return format == MtlFormat::RGBA8Unorm ? &four : &two;
+  }
+
+  struct MtlTextureView { };
+  struct MtlTexture {
+    struct Info { MtlFormat format; MtlExtent3D extent; uint32_t mipLevels, numLayers; } m_info;
+    std::vector<std::vector<uint8_t>> mem;   // per layer and mip
+    MtlTexture(const Info& i) : m_info(i), mem(i.numLayers * i.mipLevels) {
+      for (size_t n = 0u; n < mem.size(); n++) {
+        const MtlExtent3D e = mipLevelExtent(uint32_t(n) % i.mipLevels);
+        mem[n].resize(size_t(e.width) * e.height * formatInfo()->elementSize);
+      }
+    }
+    const Info& info() const { return m_info; }
+    const MtlFormatInfo* formatInfo() const { return lookupFormatInfo(m_info.format); }
+    MtlExtent3D mipLevelExtent(uint32_t mip) const { return util::computeMipLevelExtent(m_info.extent, mip); }
+  };
 
   struct Sim;
   namespace sync {
@@ -187,7 +238,12 @@ namespace dxvk {
     void copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOffset, const Rc<MtlBuffer>& src,
                     MtlDeviceSize srcOffset, MtlDeviceSize length);
     void invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& old);
+    void copyBufferToTexture(const Rc<MtlTexture>& dst, const MtlSubresourceLayers& layers, MtlOrigin offset,
+                             MtlExtent3D extent, const Rc<MtlBuffer>& src, MtlDeviceSize srcOffset,
+                             uint32_t, uint32_t, MtlFormat);
+    void generateMipmaps(const Rc<MtlTextureView>&, int);
     void draw(const Rc<MtlBuffer>& buffer, size_t offset, const std::vector<uint8_t>& expected);
+    void draw(const Rc<MtlTexture>& image, uint32_t subresource, const std::vector<uint8_t>& expected);
   };
 
   struct DxvkCsChunk {
@@ -221,6 +277,7 @@ namespace dxvk {
     Rc<sync::Fence>        staging = std::make_shared<sync::Fence>();
     uint64_t               recorded = 0u, completed = 0u;   // charged bytes, by the commands that use them
     bool                   carry = false;
+    uint64_t               copies = 0u, mipGens = 0u;
     uint64_t               waits = 0u, hangs = 0u, trace = 14695981039346656037ull;
 
     Sim() { staging->sim = this; }
@@ -300,10 +357,29 @@ namespace dxvk {
     sim->open.work.push_back([d = dst->storage, s = src->storage, dstOffset, srcOffset, length] {
       std::memcpy(d->mem.data() + dstOffset, s->mem.data() + srcOffset, size_t(length));
     });
+    sim->copies++;
     sim->open.bytes += length;
     sim->recorded   += length;
     sim->note(length);
   }
+
+  void MtlContext::copyBufferToTexture(const Rc<MtlTexture>& dst, const MtlSubresourceLayers& layers,
+                                       MtlOrigin offset, MtlExtent3D extent, const Rc<MtlBuffer>& src,
+                                       MtlDeviceSize srcOffset, uint32_t, uint32_t, MtlFormat) {
+    const size_t bytes = dst->formatInfo()->elementSize, row = extent.width * bytes;
+    sim->open.work.push_back([=, s = src->storage] {
+      const size_t pitch = dst->mipLevelExtent(layers.mipLevel).width * bytes;
+      auto& mem = dst->mem[layers.baseLayer * dst->info().mipLevels + layers.mipLevel];
+      for (size_t y = 0u; y < extent.height; y++)
+        std::memcpy(&mem[(size_t(offset.y) + y) * pitch + size_t(offset.x) * bytes],
+          s->mem.data() + srcOffset + y * row, row);
+    });
+    sim->copies++;
+    sim->open.bytes += row * extent.height;
+    sim->recorded   += row * extent.height;
+  }
+
+  void MtlContext::generateMipmaps(const Rc<MtlTextureView>&, int) { sim->mipGens++; }
 
   void MtlContext::invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& old) {
     sim->open.bytes += old->size;
@@ -318,18 +394,25 @@ namespace dxvk {
     });
   }
 
+  void MtlContext::draw(const Rc<MtlTexture>& image, uint32_t subresource, const std::vector<uint8_t>& expected) {
+    sim->open.work.push_back([=] { CHECK(image->mem[subresource] == expected); });
+  }
+
   enum D3D9_COMMON_BUFFER_TYPE { D3D9_COMMON_BUFFER_TYPE_MAPPING, D3D9_COMMON_BUFFER_TYPE_REAL };
   enum D3D9_COMMON_BUFFER_MAP_MODE { D3D9_COMMON_BUFFER_MAP_MODE_BUFFER, D3D9_COMMON_BUFFER_MAP_MODE_DIRECT };
   struct D3D9_BUFFER_DESC { UINT Size; DWORD Usage; D3DPOOL Pool; };
 
 #include "range.inc"
 
+  class D3D9DeviceEx;
+
   // Directly mapped (no staging copy), or with one that FlushBuffer uploads.
   class D3D9CommonBuffer {
   public:
-    D3D9CommonBuffer(UINT size, bool direct)
-    : m_desc { size, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DPOOL_DEFAULT }, m_real(std::make_shared<MtlBuffer>(size)),
-      m_map(direct ? m_real : std::make_shared<MtlBuffer>(size)), m_allocation(m_map->storage), app(size) { }
+    D3D9CommonBuffer(UINT size, bool direct, D3DPOOL pool = D3DPOOL_DEFAULT, D3D9DeviceEx* parent = nullptr)
+    : m_parent(parent), m_desc { size, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, pool }, m_real(std::make_shared<MtlBuffer>(size)),
+      m_map(direct ? m_real : std::make_shared<MtlBuffer>(size)), m_allocation(m_map->storage),
+      m_mapMode(direct ? D3D9_COMMON_BUFFER_MAP_MODE_DIRECT : D3D9_COMMON_BUFFER_MAP_MODE_BUFFER), app(size) { }
 
     template<D3D9_COMMON_BUFFER_TYPE Type> const Rc<MtlBuffer>& GetBuffer() const {
       return Type == D3D9_COMMON_BUFFER_TYPE_MAPPING ? m_map : m_real;
@@ -339,10 +422,8 @@ namespace dxvk {
     }
     const D3D9_BUFFER_DESC* Desc() const { return &m_desc; }
     Rc<MtlAllocation> GetMappedSlice() const { return m_allocation; }
-#include "discard_slice.inc"
-    D3D9_COMMON_BUFFER_MAP_MODE GetMapMode() const {
-      return m_map == m_real ? D3D9_COMMON_BUFFER_MAP_MODE_DIRECT : D3D9_COMMON_BUFFER_MAP_MODE_BUFFER;
-    }
+#include "buffer_state.inc"
+    D3D9_COMMON_BUFFER_MAP_MODE GetMapMode() const { return m_mapMode; }
     bool TracksUses() const { return m_map == m_real; }
     bool IsDemotable() const { return false; }
     void DemoteToBufferMode() { CHECK(!"no buffer here is demotable"); }
@@ -353,17 +434,24 @@ namespace dxvk {
     uint32_t GetLockCount() const { return m_lockCount; }
     uint32_t IncrementLockCount() { return ++m_lockCount; }
     void unlock() { CHECK(m_lockCount == 1u); m_lockCount--; }
-    D3D9Range& DirtyRange() { return m_range; }
+    uint32_t DecrementLockCount() { return m_lockCount ? --m_lockCount : 0u; }
+    void PreLoad();
+    void breakMapping() { m_allocation->mapPtr = nullptr; }
+    void fixMapping() { m_allocation->mapPtr = m_allocation->mem.data(); }
+    D3D9Range& DirtyRange() { return m_dirtyRange; }
     bool NeedsReadback() const { return m_readback; }
     void SetNeedsReadback(bool state) { m_readback = state; }
 
   private:
     const Rc<MtlBuffer>& GetMapBuffer() const { return m_map; }
 
+    D3D9DeviceEx*     m_parent;
     D3D9_BUFFER_DESC  m_desc;
     Rc<MtlBuffer>     m_real, m_map;
     Rc<MtlAllocation> m_allocation;
-    D3D9Range         m_range;
+    D3D9Range         m_dirtyRange;
+    D3D9_COMMON_BUFFER_MAP_MODE m_mapMode;
+    bool              m_uploadAtDraw = false, m_uploadPending = false;
     D3D9DirectBufferTracker m_tracker;
     DWORD             m_mapFlags = 0u;
     uint32_t          m_lockCount = 0u;
@@ -373,6 +461,99 @@ namespace dxvk {
   };
 
   inline D3D9CommonBuffer* GetCommonBuffer(D3D9CommonBuffer* buffer) { return buffer; }
+
+  enum D3D9ConversionFormat { D3D9ConversionFormat_None, D3D9ConversionFormat_Doubled };
+  struct D3D9BumpFormat {
+    static D3D9BumpFormat Get(D3D9ConversionFormat) { return { }; }
+    void PackReadback(void*, MtlExtent3D) { }
+    // Each texel twice.
+    void Expand(void* dst, const void* src, MtlExtent3D extent, MtlDeviceSize pitch, MtlDeviceSize) {
+      for (size_t y = 0u; y < extent.height; y++)
+        for (size_t x = 0u; x < 2u * extent.width; x++)
+          std::memcpy(static_cast<uint8_t*>(dst) + 2u * (y * 2u * extent.width + x),
+            static_cast<const uint8_t*>(src) + y * pitch + x / 2u * 2u, 2u);
+    }
+  };
+  inline MtlFormat GetPackedDepthStencilFormat(int) { return MtlFormat::Invalid; }
+  inline int DecodeFilter(int filter) { return filter; }
+  enum D3D9_COMMON_TEXTURE_MAP_MODE { D3D9_COMMON_TEXTURE_MAP_MODE_BACKED };
+
+  // Even widths, so that a row's pitch is its texels. All subresources are in one CPU buffer.
+  struct D3D9_COMMON_TEXTURE_DESC { UINT Width, Height, Depth, MipLevels, ArraySize; D3DPOOL Pool; int Format; };
+  class D3D9CommonTexture {
+  public:
+    D3D9CommonTexture(D3D9DeviceEx* device, UINT size, UINT mips, UINT faces, D3DPOOL pool,
+                      bool autogen = false, bool convert = false)
+    : m_device(device), m_desc { size, size, 1u, mips, faces, pool, 0 }, m_autogen(autogen), m_convert(convert) {
+      const MtlFormat format = convert ? MtlFormat::RGBA8Unorm : MtlFormat::R16Unorm;
+      m_image = std::make_shared<MtlTexture>(MtlTexture::Info { format, GetExtent(), mips, faces });
+      for (UINT i = 0u; i < CountSubresources(); i++) {
+        m_offsets.push_back(m_total);
+        m_total += GetExtentMip(i).width * GetExtentMip(i).height * 2u;
+      }
+      app.resize(m_total);
+      m_unwritten = true;
+      CreateBuffer();
+      ClearDirtyBoxes();
+    }
+
+    void CreateBuffer() { if (!m_buffer) m_buffer = std::make_shared<MtlBuffer>(m_total); }
+    const D3D9_COMMON_TEXTURE_DESC* Desc() const { return &m_desc; }
+    const Rc<MtlTexture>& GetImage() const { return m_image; }
+    const Rc<MtlBuffer>& GetBuffer() const { return m_buffer; }
+    void* GetData(UINT i) const { return m_buffer ? m_buffer->mapPtr(m_offsets[i]) : nullptr; }
+    size_t offset(UINT i) const { return m_offsets[i]; }
+    UINT CountSubresources() const { return m_desc.MipLevels * m_desc.ArraySize; }
+    UINT CalcSubresource(UINT face, UINT mip) const { return face * m_desc.MipLevels + mip; }
+    MtlExtent3D GetExtent() const { return { m_desc.Width, m_desc.Height, 1u }; }
+    MtlExtent3D GetExtentMip(UINT i) const { return util::computeMipLevelExtent(GetExtent(), i % m_desc.MipLevels); }
+    MtlSubresourceLayers GetSubresourceFromIndex(MtlAspectMask aspects, UINT i) const {
+      return { aspects, i % m_desc.MipLevels, i / m_desc.MipLevels, 1u };
+    }
+    struct Mapping { MtlFormat FormatColor; struct { D3D9ConversionFormat FormatType; } ConversionFormatInfo; };
+    Mapping GetFormatMapping() const {
+      return { MtlFormat::R16Unorm, { m_convert ? D3D9ConversionFormat_Doubled : D3D9ConversionFormat_None } };
+    }
+    D3DRESOURCETYPE GetType() const { return m_desc.ArraySize > 1u ? D3DRTYPE_CUBETEXTURE : D3DRTYPE_TEXTURE; }
+    D3D9_COMMON_TEXTURE_MAP_MODE GetMapMode() const { return D3D9_COMMON_TEXTURE_MAP_MODE_BACKED; }
+    bool IsManaged() const { return IsPoolManaged(m_desc.Pool); }
+    bool IsDynamic() const { return false; }
+    bool IsAutomaticMip() const { return m_autogen; }
+    Rc<MtlTextureView> GetSampleView(bool) const { return nullptr; }
+    int GetMipFilter() const { return 0; }
+
+    void SetLocked(UINT i, bool v) { m_locked.set(i, v); }
+    bool GetLocked(UINT i) const { return m_locked.get(i); }
+    bool IsAnySubresourceLocked() const { return m_locked.any(); }
+    bool NeedsReadback(UINT i) const { return m_needsReadback.get(i); }
+    void SetNeedsUpload(UINT i, bool v) { m_needsUpload.set(i, v); }
+    bool NeedsUpload(UINT i) const { return m_needsUpload.get(i); }
+    bool NeedsAnyUpload() const { return m_needsUpload.any(); }
+    void ClearNeedsUpload() { m_needsUpload.clearAll(); }
+    void SetNeedsMipGen(bool v) { m_needsMipGen = v; }
+    bool NeedsMipGen() const { return m_needsMipGen; }
+    bool IsUnwritten() const { return m_unwritten; }
+    bool MarkWritten() { return std::exchange(m_unwritten, false); }
+    uint64_t GetMappingBufferSequenceNumber(UINT) const { return 0u; }
+    void PreLoadAll();
+    void PreLoadSubresource(UINT Subresource);
+#include "texture_state.inc"
+
+  private:
+    D3D9DeviceEx*        m_device;
+    D3D9_COMMON_TEXTURE_DESC m_desc;
+    bool                 m_autogen, m_convert, m_needsMipGen = false, m_unwritten = false;
+    Rc<MtlTexture>       m_image;
+    Rc<MtlBuffer>        m_buffer;
+    std::vector<UINT>    m_offsets;
+    UINT                 m_total = 0u;
+    bit::bitset<96>      m_locked, m_needsReadback, m_needsUpload;
+    std::array<D3DBOX, 6> m_dirtyBoxes;
+  public:
+    std::vector<uint8_t> app;   // what the app has written
+  };
+
+  inline D3D9CommonTexture* GetCommonTexture(D3D9CommonTexture* texture) { return texture; }
 
   enum class D3D9CmdType { None };
   enum class D3D9DeviceLostState { Ok };
@@ -387,15 +568,25 @@ namespace dxvk {
     Failures       failures;
     uint64_t       maxInFlight = 0u;   // before a charge
 
-    explicit D3D9DeviceEx(uint32_t seed = 1u, MtlDeviceSize window = 90u << 10, size_t chunkCommands = 8u)
+    explicit D3D9DeviceEx(uint32_t seed = 1u, MtlDeviceSize window = 90u << 10, size_t chunkCommands = 8u,
+                          Fail firstBlock = Fail::None)
     : rng(seed), m_chunkCommands(chunkCommands), m_stagingBufferFence(sim.staging), m_stagingPool(8u),
       m_stagingMaxInFlight(window), m_flushTracker(GpuFlushType::ImplicitWeakHint) {
       m_dxvkDevice = sim.device;
       m_csThread.sim = &sim;
       m_csChunk = AllocCsChunk();
-      m_stagingBuffer.reinit(m_dxvkDevice, StagingBufferSize);
       failures.drain = [this] { while (sim.runGpu()) { } };   // hostAlloc waits for what is submitted
+      sim.device->blocks.drain = failures.drain;
+      sim.device->blocks.next = firstBlock;
+      m_stagingBuffer.reinit(m_dxvkDevice, StagingBufferSize);
+      sim.device->blocks.next = Fail::None;
     }
+
+    // No new staging block can be had. What is left of the current one, and the pool, still work.
+    void failBlocks(Fail fail) { sim.device->blocks.next = fail; g_oom = fail != Fail::None; }
+
+    // Leaves this much of the first block for what comes next.
+    void leave(D3D9CommonBuffer& filler, size_t size) { upload(filler, 0u, StagingBufferSize - size); }
 
     void inject(D3D9CommonBuffer& b, size_t maxSpares = 4u) {
       const Rc<MtlBuffer>& map = b.GetBuffer<D3D9_COMMON_BUFFER_TYPE_MAPPING>();
@@ -483,6 +674,104 @@ namespace dxvk {
       checkWindow(before);
     }
 
+    // A buffer the draws or an Unlock upload: what the app writes stays dirty until then.
+    void writeDirty(D3D9CommonBuffer& b, size_t offset, size_t size) {
+      write(static_cast<uint8_t*>(b.GetMappedSlice()->mapPtr), b, offset, size);
+      b.DirtyRange().Conjoin(D3D9Range(uint32_t(offset), uint32_t(offset + size)));
+      MarkBufferNeedsUpload(&b);
+    }
+
+    // What LockImage leaves behind: the box, the bits and the bytes.
+    void lockTexture(D3D9CommonTexture& t, UINT face, UINT mip) {
+      const UINT i = t.CalcSubresource(face, mip);
+      CHECK(!t.GetLocked(i));
+      t.CreateBuffer();
+      t.SetNeedsReadback(i, false);
+      t.SetLocked(i, true);
+      t.AddDirtyBox(nullptr, face);
+      t.IsManaged() ? MarkTextureNeedsUpload(&t, i) : t.SetNeedsUpload(i, false);
+      const size_t size = size_t(t.GetExtentMip(i).width) * t.GetExtentMip(i).height * 2u;
+      for (size_t n = 0u; n < size; n++)
+        static_cast<uint8_t*>(t.GetData(i))[n] = t.app[t.offset(i) + n] = uint8_t(rng());
+    }
+    HRESULT unlockTexture(D3D9CommonTexture& t, UINT face, UINT mip) { return balanced(UnlockImage(&t, face, mip)); }
+
+    HRESULT updateTexture(D3D9CommonTexture* dstTexInfo, D3D9CommonTexture* srcTexInfo) {
+      const uint32_t srcMipOffset = 0u, arraySlices = dstTexInfo->Desc()->ArraySize;
+      const uint32_t dstMipLevels = dstTexInfo->IsAutomaticMip() ? 1u : dstTexInfo->Desc()->MipLevels;
+      auto run = [&] () -> HRESULT {
+#include "update_texture.inc"
+        return D3D_OK;
+      };
+      const HRESULT hr = balanced(run());
+      if (SUCCEEDED(hr))
+        dstTexInfo->app = srcTexInfo->app;
+      return hr;
+    }
+
+    // A fill of whole blocks from (0, 0), a texel each here.
+    HRESULT colorFill(Rc<MtlTexture> image, uint32_t bx1, uint32_t by1, const uint8_t* block, uint32_t blockBytes) {
+      const MtlExtent3D blockSize = { 1u, 1u, 1u }, mipExtent = image->info().extent;
+      const MtlSubresourceLayers subresource = { };
+      const uint32_t bx0 = 0u, by0 = 0u, blocks = bx1 * by1;
+#include "color_fill.inc"
+      return D3D_OK;
+    }
+
+    void bindTexture(uint32_t slot, D3D9CommonTexture* t) {
+      m_state.textures[slot] = t;
+      m_textureSlotTracking.bound |= 1u << slot;
+      m_textureSlotTracking.needsUpload |= t->NeedsAnyUpload() ? 1u << slot : 0u;
+      m_textureSlotTracking.needsMipGen |= t->NeedsMipGen() ? 1u << slot : 0u;
+    }
+    void bindIndexBuffer(D3D9CommonBuffer* b) { m_state.indices = b; }
+    uint32_t texturesToUpload() const { return m_textureSlotTracking.needsUpload; }
+    uint32_t texturesToGenerate() const { return m_textureSlotTracking.needsMipGen; }
+
+    HRESULT prepareDraw() { return balanced(PrepareDraw(true, true)); }
+
+    // A draw that reads every bound buffer and texture, if its uploads succeed.
+    HRESULT drawBound() {
+      const HRESULT hr = prepareDraw();
+      if (FAILED(hr))
+        return hr;
+      for (uint32_t i : bit::BitMask(m_vbSlotTracking.bound))
+        draw(*m_state.vertexBuffers[i].vertexBuffer, 0u, m_state.vertexBuffers[i].vertexBuffer->app.size());
+      if (m_state.indices)
+        draw(*m_state.indices, 0u, m_state.indices->app.size());
+      for (uint32_t i : bit::BitMask(m_textureSlotTracking.bound))
+        drawTexture(*m_state.textures[i]);
+      return hr;
+    }
+
+    void drawTexture(D3D9CommonTexture& t) {
+      for (uint32_t i = 0u; i < (t.IsAutomaticMip() ? 1u : t.CountSubresources()); i++) {
+        const MtlExtent3D e = t.GetExtentMip(i);
+        std::vector<uint8_t> expected(t.app.begin() + t.offset(i), t.app.begin() + t.offset(i) + e.width * e.height * 2u);
+        if (t.GetFormatMapping().ConversionFormatInfo.FormatType != D3D9ConversionFormat_None) {
+          std::vector<uint8_t> doubled(2u * expected.size());
+          D3D9BumpFormat().Expand(doubled.data(), expected.data(), e, e.width * 2u, 0u);
+          expected = doubled;
+        }
+        EmitCs([cImage = t.GetImage(), i, expected] (MtlContext* ctx) { ctx->draw(cImage, i, expected); });
+      }
+    }
+
+    // Runs what was recorded, so that the backend's counts are up to date.
+    uint64_t copies() { FlushCsChunk(); while (sim.runCs()) { } return sim.copies; }
+    uint64_t mipGens() { copies(); return sim.mipGens; }
+    uint64_t recorded() const { return m_stagingMemoryRecorded; }
+    uint64_t newBlocks() { return m_dxvkDevice->frontendStats().stagingNew; }
+
+    D3D9DeviceLock LockDevice() { return { }; }
+    HRESULT UnlockBuffer(D3D9CommonBuffer* pResource);
+    void MarkBufferNeedsUpload(D3D9CommonBuffer* pResource);
+    HRESULT FlushBuffer(D3D9CommonBuffer* pResource, stats::StagingUse Use);
+    HRESULT EmitGenerateMips(D3D9CommonTexture* pResource);
+    HRESULT FlushImage(D3D9CommonTexture* pResource, UINT Subresource);
+    HRESULT UploadManagedTexture(D3D9CommonTexture* pResource);
+    void MarkTextureUploaded(D3D9CommonTexture* pResource);
+
     void draw(D3D9CommonBuffer& b, size_t offset, size_t size) {
       std::vector<uint8_t> expected(b.app.begin() + offset, b.app.begin() + offset + size);
       EmitCs([cBuffer = b.GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>(), offset, cExpected = std::move(expected)]
@@ -517,10 +806,29 @@ namespace dxvk {
       CHECK(before - std::min(before, sim.completed) <= m_stagingMaxInFlight);
     }
 
-    D3D9DeviceLock LockDevice() { return { }; }
     const Rc<MtlDevice>& GetDXVKDevice() { return m_dxvkDevice; }
     void TrackBufferMappingBufferSequenceNumber(D3D9CommonBuffer*) { }
-    void UnmapTextures() { }
+    bool m_mapped = false;
+    void* MapTexture(D3D9CommonTexture* t, UINT i) { m_mapped = true; return t->GetData(i); }
+    void UnmapTextures() { m_mapped = false; }
+    HRESULT balanced(HRESULT hr) { CHECK(!m_mapped); return hr; }
+    void TrackTextureMappingBufferSequenceNumber(D3D9CommonTexture*, UINT) { }
+    bool IsTextureBoundAsAttachment(D3D9CommonTexture*) const { return false; }
+    struct Masks { uint32_t samplerMask = ~0u; };
+    Masks PSShaderMasks() const { return { }; }
+    Masks VSShaderMasks() const { return { }; }
+    HRESULT PrepareDraw(bool UploadVBOs, bool UploadIBO) {
+#include "prepare_draw.inc"
+      return D3D_OK;
+    }
+    HRESULT UnlockImage(D3D9CommonTexture* pResource, UINT Face, UINT MipLevel);
+    HRESULT UpdateTextureFromBuffer(D3D9CommonTexture* pDestTexture, D3D9CommonTexture* pSrcTexture,
+      UINT DestSubresource, UINT SrcSubresource, MtlOrigin SrcOffset, MtlExtent3D SrcExtent, MtlOrigin DestOffset);
+    HRESULT UploadManagedTextures(uint32_t mask);
+    HRESULT GenerateTextureMips(uint32_t mask);
+    void MarkTextureMipsDirty(D3D9CommonTexture* pResource);
+    void MarkTextureNeedsUpload(D3D9CommonTexture* pResource, UINT Subresource);
+    void MarkTextureWritten(D3D9CommonTexture* pResource);
     GpuFlushType GetMaxFlushType() const { return GpuFlushType::ImplicitWeakHint; }
     uint64_t GetCurrentSequenceNumber() { return m_csSeqNum + (m_csChunk->empty() ? 0u : 1u); }
 
@@ -534,7 +842,6 @@ namespace dxvk {
     bool CanOnlySWVP() const { return false; }
     bool WaitForResource(const MtlBuffer&, uint64_t, DWORD, stats::LockWait) { sim.drain(); return true; }
     HRESULT LockBuffer(D3D9CommonBuffer* pResource, UINT OffsetToLock, UINT SizeToLock, void** ppbData, DWORD Flags);
-    HRESULT FlushBuffer(D3D9CommonBuffer* pResource, stats::StagingUse Use);
     void ConsiderFlush(GpuFlushType FlushType, stats::FlushOrigin Origin, bool AllowDefer = false);
     void ExecuteFlush(stats::FlushOrigin Origin, bool Synchronize9On12, bool Deferrable = false);
 
@@ -560,8 +867,16 @@ namespace dxvk {
     GpuFlushTracker           m_flushTracker;
     FlushPacer                m_flushPacer;
     Initializer*              m_initializer = &m_init;
-    struct { bool allowDiscard = true, ignoreDefaultBufferLockRange = false; uint32_t writeOnlyDemoteLocks = 0u; } m_d3d9Options;
-    struct { struct { D3D9CommonBuffer* vertexBuffer = nullptr; } vertexBuffers[16]; } m_state;
+    struct { bool allowDiscard = true, ignoreDefaultBufferLockRange = false; uint32_t writeOnlyDemoteLocks = 0u;
+             bool forceDrawTimeBufferUpload = false; } m_d3d9Options;
+    struct Decl { uint32_t GetStreamMask() const { return ~0u; } } m_decl;
+    struct {
+      struct { D3D9CommonBuffer* vertexBuffer = nullptr; } vertexBuffers[16];
+      D3D9CommonBuffer*  indices = nullptr;
+      D3D9CommonTexture* textures[16] = { };
+      Decl*              vertexDecl = nullptr;
+    } m_state;
+    struct { uint32_t bound = 0u, needsUpload = 0u, needsMipGen = 0u, textureDirty = 0u; } m_textureSlotTracking;
     struct { uint32_t bound = 0u, needsUpload = 0u; } m_vbSlotTracking;
     struct { uint32_t demoted = 0u; } m_lockWaits;
     D3D9DeviceLostState       m_deviceLostState = D3D9DeviceLostState::Ok;
@@ -571,6 +886,7 @@ namespace dxvk {
   };
 
 #include "device.inc"
+#include "preload.inc"
 
 }
 
@@ -849,6 +1165,352 @@ static void equalFillsEqualCharges() {
   }
 }
 
+constexpr Fail kFails[] = { Fail::Host, Fail::Metal, Fail::NoMapping, Fail::NoHandle };
+
+// An upload larger than a block, which can't be created. Its bytes must not turn up in the next upload's
+// charge, however often it fails, and nothing already signaled is lost.
+static void failedBlockChargesNothing(Fail fail, bool carry) {
+  hitch::g_enabled = true;
+  D3D9DeviceEx dev(29u);
+  dev.sim.carry = carry;
+  D3D9CommonBuffer a(8u * K, false), b(1u * K, false);
+  dev.writeDirty(a, 0u, 8u * K);
+  dev.writeDirty(b, 0u, 1u * K);
+  dev.failBlocks(fail);
+  for (uint32_t i = 0u; i < 50u; i++) {
+    CHECK(dev.FlushBuffer(&a, StagingUse::BufferUnlock) == D3DERR_OUTOFVIDEOMEMORY);
+    CHECK(dev.charged() == 0u && dev.recorded() == 0u && dev.newBlocks() == 0u && dev.submissions() == 0u);
+    CHECK(a.DirtyRange().min == 0u && a.DirtyRange().max == 8u * K);
+  }
+  dev.failBlocks(Fail::None);
+  CHECK(dev.FlushBuffer(&b, StagingUse::BufferUnlock) == D3D_OK);
+  CHECK(dev.charged() == 1u * K && dev.recorded() == 1u * K && dev.newBlocks() == 0u);   // the pool's first block
+  dev.draw(b, 0u, 1u * K);
+  dev.present();
+
+  // With that submission still to run: what it signals stays what it was.
+  dev.failBlocks(fail);
+  for (uint32_t i = 0u; i < 3u; i++) {
+    CHECK(dev.FlushBuffer(&a, StagingUse::BufferUnlock) == D3DERR_OUTOFVIDEOMEMORY);
+    dev.present();
+  }
+  CHECK(dev.charged() == 1u * K && dev.recorded() == 1u * K);
+  dev.failBlocks(Fail::None);
+  CHECK(dev.FlushBuffer(&a, StagingUse::BufferUnlock) == D3D_OK);
+  CHECK(dev.charged() == 9u * K && a.DirtyRange().IsDegenerate() && dev.newBlocks() == 1u);
+  dev.draw(a, 0u, 8u * K);
+  uint64_t charged = 0u;
+  for (const auto& u : dev.counts().use) {
+    CHECK(u.requested == u.charged);
+    charged += u.charged;
+  }
+  CHECK(charged == 9u * K);
+  hitch::g_enabled = false;
+  dev.finish();
+}
+
+// The full block a failure retires is folded into the total once and comes back from the pool once the GPU
+// is done with it, not before; the failed one never does.
+static void failedBlockAfterAFullOne(Fail fail) {
+  for (uint32_t nops = 0u; nops < 10u; nops++) {   // every fill of the CS chunk
+    D3D9DeviceEx dev(31u + nops);
+    D3D9CommonBuffer a(4u * K, false), b(4u * K, false);
+    dev.upload(a, 0u, 4u * K);
+    dev.draw(a, 0u, 4u * K);
+    for (uint32_t i = 0u; i < nops; i++)
+      dev.nop();
+    dev.writeDirty(b, 0u, 4u * K);
+    dev.failBlocks(fail);
+    for (uint32_t i = 0u; i < 3u; i++) {
+      CHECK(dev.FlushBuffer(&b, StagingUse::BufferUnlock) == D3DERR_OUTOFVIDEOMEMORY);
+      CHECK(dev.charged() == 4u * K && dev.recorded() == 4u * K);
+    }
+    dev.present();
+    dev.sim.drain();                 // the first block is back: no new one is needed
+    CHECK(dev.FlushBuffer(&b, StagingUse::BufferUnlock) == D3D_OK);
+    CHECK(dev.newBlocks() == 0u && dev.sim.device->frontendStats().stagingReused == 1u);
+    CHECK(dev.charged() == 8u * K);
+    dev.draw(b, 0u, 4u * K);
+    dev.failBlocks(Fail::None);
+    dev.finish();
+  }
+}
+
+// The device's first block can't be had: the device works from the first one that can.
+static void failedFirstBlock(Fail fail) {
+  D3D9DeviceEx dev(37u, 90u * K, 8u, fail);
+  D3D9CommonBuffer a(1u * K, false);
+  CHECK(dev.charged() == 0u);
+  dev.upload(a, 0u, 1u * K);
+  CHECK(dev.newBlocks() == 1u && dev.charged() == 1u * K);
+  dev.draw(a, 0u, 1u * K);
+  dev.finish();
+}
+
+// Unlock reports the failure. Called again, or after another Lock, it uploads all that is dirty; if it
+// isn't, a draw does, but not under a Lock that is still open.
+static void failedUnlockBuffer() {
+  D3D9DeviceEx dev(41u);
+  D3D9CommonBuffer a(8u * K, false), filler(4u * K, false);
+  dev.upload(filler, 0u, 4u * K);
+  dev.writeDirty(a, 0u, 4u * K);
+  a.IncrementLockCount();
+  dev.failBlocks(Fail::Metal);
+  for (uint32_t i = 0u; i < 2u; i++)
+    CHECK(dev.UnlockBuffer(&a) == D3DERR_OUTOFVIDEOMEMORY && a.GetLockCount() == 0u);
+  dev.failBlocks(Fail::None);
+  dev.writeDirty(a, 6u * K, 2u * K);
+  a.IncrementLockCount();
+  CHECK(dev.UnlockBuffer(&a) == D3D_OK && dev.charged() == 12u * K);
+  dev.draw(a, 0u, 4u * K);
+  dev.draw(a, 6u * K, 2u * K);
+
+  // Nothing to copy from: no slice is taken.
+  dev.writeDirty(a, 0u, 1u * K);
+  a.breakMapping();
+  g_oom = true;
+  CHECK(dev.UnlockBuffer(&a) == D3DERR_OUTOFVIDEOMEMORY && dev.charged() == 12u * K);
+  g_oom = false;
+  a.fixMapping();
+  CHECK(dev.UnlockBuffer(&a) == D3D_OK && dev.charged() == 13u * K);
+
+  for (bool index : { false, true }) {
+    D3D9CommonBuffer b(4u * K, false);
+    index ? dev.bindIndexBuffer(&b) : dev.bindVertexBuffer(3u, &b);
+    b.IncrementLockCount();
+    dev.writeDirty(b, 0u, 4u * K);
+    dev.clearNeedsUpload();          // as a draw under the Lock leaves them
+    dev.failBlocks(Fail::Metal);
+    CHECK(dev.UnlockBuffer(&b) == D3DERR_OUTOFVIDEOMEMORY);
+    CHECK(dev.needsUpload() == (index ? 0u : 1u << 3u));
+    CHECK(dev.drawBound() == D3DERR_OUTOFVIDEOMEMORY);
+    b.IncrementLockCount();
+    CHECK(dev.prepareDraw() == D3D_OK && !b.DirtyRange().IsDegenerate());
+    b.unlock();
+    dev.MarkBufferNeedsUpload(&b);
+    dev.failBlocks(Fail::None);
+    CHECK(dev.drawBound() == D3D_OK && b.DirtyRange().IsDegenerate() && dev.needsUpload() == 0u);
+    index ? dev.bindIndexBuffer(nullptr) : dev.bindVertexBuffer(3u, nullptr);
+  }
+  dev.finish();
+}
+
+// A draw whose second vertex buffer, or whose index buffer, can't be uploaded. The first one, bound twice, is
+// uploaded once in all; the next draw needs no rebinding.
+static void failedDrawBuffers(Fail fail, bool index) {
+  D3D9DeviceEx dev(43u);
+  D3D9CommonBuffer v0(3u * K, false, D3DPOOL_MANAGED), v1(3u * K, false, D3DPOOL_MANAGED), clean(1u * K, false);
+  dev.bindVertexBuffer(0u, &v0);
+  dev.bindVertexBuffer(2u, &v0);
+  dev.bindVertexBuffer(5u, index ? &clean : &v1);
+  if (index)
+    dev.bindIndexBuffer(&v1);
+  dev.writeDirty(v0, 0u, 3u * K);
+  dev.writeDirty(v1, 0u, 3u * K);
+  dev.failBlocks(fail);
+  for (uint32_t i = 0u; i < 3u; i++) {
+    CHECK(dev.drawBound() == D3DERR_OUTOFVIDEOMEMORY);
+    CHECK(!v0.NeedsUpload() && v1.NeedsUpload() && dev.copies() == 1u && dev.charged() == 3u * K);
+    CHECK(index || (dev.needsUpload() & 1u << 5u));
+  }
+  dev.failBlocks(Fail::None);
+  CHECK(dev.drawBound() == D3D_OK && dev.copies() == 2u && dev.needsUpload() == 0u);
+  CHECK(dev.drawBound() == D3D_OK && dev.copies() == 2u && dev.charged() == 6u * K);
+
+  // The first stream fails: the ones after it stay pending, bound or bound again.
+  dev.writeDirty(v0, 0u, 3u * K);
+  dev.writeDirty(v1, 0u, 1u * K);
+  dev.failBlocks(fail);
+  CHECK(dev.drawBound() == D3DERR_OUTOFVIDEOMEMORY && v0.NeedsUpload() && v1.NeedsUpload());
+  CHECK(dev.needsUpload() == (index ? 0x5u : 0x25u));
+  dev.bindVertexBuffer(2u, &clean);
+  dev.failBlocks(Fail::None);
+  CHECK(dev.drawBound() == D3D_OK && dev.copies() == 4u && dev.needsUpload() == 0u);
+  dev.finish();
+}
+
+static void failedPreLoad() {
+  D3D9DeviceEx dev(47u);
+  D3D9CommonBuffer b(1u * K, false, D3DPOOL_MANAGED, &dev), filler(4u * K, false);
+  D3D9CommonTexture t(&dev, 16u, 2u, 1u, D3DPOOL_MANAGED);   // 512 and 128 bytes
+  dev.bindVertexBuffer(0u, &b);
+  dev.bindTexture(3u, &t);
+  dev.writeDirty(b, 0u, 1u * K);
+  for (UINT mip = 0u; mip < 2u; mip++) {
+    dev.lockTexture(t, 0u, mip);
+    CHECK(dev.unlockTexture(t, 0u, mip) == D3D_OK);
+  }
+  dev.leave(filler, 512u);
+  dev.failBlocks(Fail::Metal);
+  b.PreLoad();
+  CHECK(b.NeedsUpload() && b.DirtyRange().max == 1u * K && dev.needsUpload() == 1u);
+  dev.failBlocks(Fail::None);
+  b.PreLoad();
+  CHECK(!b.NeedsUpload());
+
+  dev.leave(filler, 512u);           // room for mip 0 only
+  const uint64_t copies = dev.copies();
+  dev.failBlocks(Fail::Metal);
+  for (uint32_t i = 0u; i < 2u; i++) {
+    t.PreLoadAll();
+    CHECK(!t.NeedsUpload(0u) && t.NeedsUpload(1u) && t.GetDirtyBox(0u).Right == 16u);
+    t.PreLoadSubresource(1u);
+    CHECK(t.NeedsUpload(1u) && dev.texturesToUpload() == 1u << 3u && dev.copies() == copies + 1u);
+  }
+  dev.failBlocks(Fail::None);
+  t.PreLoadSubresource(1u);
+  CHECK(!t.NeedsAnyUpload() && dev.texturesToUpload() == 0u && dev.copies() == copies + 2u);
+  CHECK(dev.drawBound() == D3D_OK);
+  dev.finish();
+}
+
+// Managed textures a draw uploads: a mip chain and a cube, one of them converted, bound twice. The failure
+// comes at each subresource in turn; those before it are copied once.
+static void failedManagedTexture(bool cube, bool convert, bool autogen) {
+  const UINT mips = cube || autogen ? 1u : 3u, faces = cube ? 6u : 1u, count = mips * faces;
+  for (UINT failAt = 0u; failAt < count; failAt++) {
+    D3D9DeviceEx dev(53u + failAt);
+    D3D9CommonBuffer filler(4u * K, false);
+    D3D9CommonTexture t(&dev, 8u, mips, faces, D3DPOOL_MANAGED, autogen, convert);
+    D3D9CommonTexture after(&dev, 8u, 1u, 1u, D3DPOOL_MANAGED);
+    dev.bindTexture(1u, &t);
+    dev.bindTexture(4u, &t);
+    dev.bindTexture(6u, &after);
+    for (UINT i = 0u; i < count; i++) {
+      dev.lockTexture(t, i / mips, i % mips);
+      CHECK(dev.unlockTexture(t, i / mips, i % mips) == D3D_OK);
+    }
+    dev.lockTexture(after, 0u, 0u);
+    CHECK(dev.unlockTexture(after, 0u, 0u) == D3D_OK);
+    failAt ? dev.leave(filler, 256u * failAt) : dev.upload(filler, 0u, 4u * K);   // slices are 256 apart
+    dev.failBlocks(Fail::Metal);
+    for (uint32_t n = 0u; n < 2u; n++) {
+      CHECK(dev.drawBound() == D3DERR_OUTOFVIDEOMEMORY);
+      CHECK(dev.copies() == 1u + failAt && dev.mipGens() == 0u);
+      for (UINT i = 0u; i < count; i++) {
+        CHECK(t.NeedsUpload(i) == (i >= failAt));
+        CHECK(t.GetDirtyBox(i / mips).Right == 8u);
+      }
+      CHECK(t.IsUnwritten() == (failAt == 0u) && dev.texturesToUpload() == 0x52u);
+      CHECK(!autogen || (!t.NeedsMipGen() && dev.texturesToGenerate() == 0u));
+    }
+    CHECK(FAILED(dev.EmitGenerateMips(&t)) && dev.mipGens() == 0u);
+    dev.failBlocks(Fail::None);
+    CHECK(dev.drawBound() == D3D_OK && dev.copies() == 2u + count && dev.texturesToUpload() == 0u);
+    CHECK(!t.NeedsAnyUpload() && t.GetDirtyBox(0u).Right == 0u && dev.mipGens() == (autogen ? 1u : 0u));
+    dev.finish();
+  }
+}
+
+// A texture whose Unlock uploads. A failed one keeps the only copy of the bytes through another mip's
+// successful Unlock, until it is called again, locked again, drawn, or a GPU write supersedes it.
+static void failedUnlockTexture(uint32_t retry, bool convert, bool cube) {
+  D3D9DeviceEx dev(59u + retry);
+  D3D9CommonTexture t(&dev, 16u, 2u, cube ? 6u : 1u, D3DPOOL_DEFAULT, false, convert);
+  for (UINT i = 0u; i < t.CountSubresources(); i++) {
+    dev.lockTexture(t, i / 2u, i % 2u);
+    CHECK(dev.unlockTexture(t, i / 2u, i % 2u) == D3D_OK);
+    CHECK(convert || t.GetBuffer() == nullptr);
+  }
+  dev.bindTexture(0u, &t);
+  dev.sim.drain();
+  dev.present();
+  dev.sim.drain();
+  const uint64_t charged = dev.charged(), copies = dev.copies();
+  std::vector<uint8_t> old = t.app;
+  dev.failBlocks(Fail::NoMapping);
+  while (dev.sim.device->blocks.hits == 0u) {   // past the blocks that come back from the pool
+    D3D9CommonBuffer eat(4u * K, false);
+    dev.writeDirty(eat, 0u, 4u * K);
+    dev.FlushBuffer(&eat, StagingUse::BufferUnlock);
+  }
+  const uint64_t eaten = dev.copies() - copies;
+  CHECK(dev.charged() == charged + eaten * 4u * K);
+  dev.lockTexture(t, 0u, 0u);
+  CHECK(dev.unlockTexture(t, 0u, 0u) == D3DERR_OUTOFVIDEOMEMORY);
+  CHECK(!t.GetLocked(0u) && t.NeedsUpload(0u) && t.GetBuffer() != nullptr && t.GetDirtyBox(0u).Right == 16u);
+  CHECK(dev.texturesToUpload() == 1u && dev.copies() == copies + eaten);
+  CHECK(dev.drawBound() == D3DERR_OUTOFVIDEOMEMORY);
+  dev.lockTexture(t, 0u, 1u);
+  dev.failBlocks(Fail::None);
+  CHECK(dev.unlockTexture(t, 0u, 1u) == D3D_OK);
+  CHECK(t.NeedsUpload(0u) && t.GetBuffer() != nullptr && t.GetDirtyBox(0u).Right == 16u);
+  switch (retry) {
+    case 0u:
+      CHECK(dev.unlockTexture(t, 0u, 0u) == D3D_OK);
+      break;
+    case 1u:
+      dev.lockTexture(t, 0u, 0u);
+      CHECK(dev.unlockTexture(t, 0u, 0u) == D3D_OK);
+      break;
+    case 2u:                         // a draw, with a Lock open on the other mip: its box stays
+      dev.lockTexture(t, 0u, 1u);
+      CHECK(dev.prepareDraw() == D3D_OK && t.GetDirtyBox(0u).Right == 16u);
+      CHECK(dev.unlockTexture(t, 0u, 1u) == D3D_OK);
+      break;
+    default:                         // as UpdateSurface: what it wrote is newer than the pending bytes
+      t.SetNeedsReadback(0u, true);
+      std::copy(old.begin(), old.begin() + t.offset(1u), t.app.begin());
+      break;
+  }
+  CHECK(!t.NeedsAnyUpload());
+  CHECK(dev.unlockTexture(t, 0u, 0u) == (cube ? D3DERR_INVALIDCALL : D3D_OK));   // nothing to unlock
+  CHECK(dev.copies() == copies + eaten + (retry == 2u ? 3u : retry == 3u ? 1u : 2u));
+  CHECK(retry > 1u || convert || (t.GetBuffer() == nullptr && t.GetDirtyBox(0u).Right == 0u));
+  CHECK(dev.drawBound() == D3D_OK && dev.texturesToUpload() == 0u);
+  dev.finish();
+}
+
+// UpdateTexture fails at the second face or mip: the source keeps every box, the destination counts as written
+// only where it is, and no mipmaps are generated. Another call copies everything.
+static void failedUpdateTexture(bool cube, bool convert, bool autogen) {
+  D3D9DeviceEx dev(61u);
+  const UINT mips = cube || autogen ? 1u : 3u, faces = cube ? 6u : 1u, count = mips * faces;
+  D3D9CommonBuffer filler(4u * K, false);
+  D3D9CommonTexture src(&dev, 8u, mips, faces, D3DPOOL_MANAGED, autogen, convert);
+  D3D9CommonTexture dst(&dev, 8u, autogen ? 3u : mips, faces, D3DPOOL_DEFAULT, autogen, convert);
+  dev.bindTexture(0u, &dst);
+  for (UINT i = 0u; i < count; i++) {
+    dev.lockTexture(src, i / mips, i % mips);
+    src.SetLocked(i, false);
+  }
+  const UINT done = count > 1u ? 1u : 0u;
+  done ? dev.leave(filler, 256u) : dev.upload(filler, 0u, 4u * K);
+  dev.failBlocks(Fail::Host);
+  CHECK(dev.updateTexture(&dst, &src) == D3DERR_OUTOFVIDEOMEMORY);
+  CHECK(dev.copies() == 1u + done && dst.IsUnwritten() == !done && !dst.NeedsMipGen());
+  for (UINT i = 0u; i < count; i++)
+    CHECK(dst.NeedsReadback(i) == (i < done) && src.GetDirtyBox(i / mips).Right == 8u);
+  dev.failBlocks(Fail::None);
+
+  auto map = src.GetBuffer()->storage;
+  const uint64_t charged = dev.charged();
+  map->mapPtr = nullptr;             // nothing to read from: no slice is taken
+  CHECK(dev.updateTexture(&dst, &src) == D3DERR_OUTOFVIDEOMEMORY && dev.charged() == charged);
+  map->mapPtr = map->mem.data();
+
+  CHECK(dev.updateTexture(&dst, &src) == D3D_OK && dev.copies() == 1u + done + count);
+  CHECK(src.GetDirtyBox(0u).Right == 0u && dst.NeedsMipGen() == autogen);
+  CHECK(dev.drawBound() == D3D_OK && dev.mipGens() == (autogen ? 1u : 0u));
+  dev.finish();
+}
+
+static void failedColorFill(Fail fail) {
+  D3D9DeviceEx dev(67u);
+  D3D9CommonBuffer filler(4u * K, false);
+  auto image = std::make_shared<MtlTexture>(MtlTexture::Info { MtlFormat::RGBA8Unorm, { 40u, 40u, 1u }, 1u, 1u });
+  const uint8_t block[4] = { 1u, 2u, 3u, 4u };
+  dev.upload(filler, 0u, 4u * K);
+  dev.failBlocks(fail);
+  CHECK(dev.colorFill(image, 40u, 40u, block, 4u) == D3DERR_OUTOFVIDEOMEMORY);
+  CHECK(dev.charged() == 4u * K && dev.copies() == 1u);
+  dev.failBlocks(Fail::None);
+  CHECK(dev.colorFill(image, 40u, 40u, block, 4u) == D3D_OK && dev.charged() == 4u * K + 6400u);
+  dev.finish();
+  for (size_t i = 0u; i < image->mem[0].size(); i++)
+    CHECK(image->mem[0][i] == block[i % 4u]);
+}
+
 // Everything at once, in any order the CS thread and the GPU can take. Returns the trace of what the
 // backend was given.
 static uint64_t soak(uint32_t seed, bool profiled) {
@@ -940,13 +1602,35 @@ int main() {
   largerThanTheWindow();
   carriedFlush();
   belowTheWindow();
-  for (Fail fail : { Fail::Host, Fail::Metal, Fail::NoMapping, Fail::NoHandle })
+  for (Fail fail : kFails)
     for (bool carry : { false, true })
       for (bool readback : { false, true })
         failedRename(fail, carry, readback);
   spareSurvivesFailure();
   releaseAfterFailure();
   equalFillsEqualCharges();
+  for (Fail fail : kFails) {
+    for (bool carry : { false, true })
+      failedBlockChargesNothing(fail, carry);
+    failedBlockAfterAFullOne(fail);
+    failedFirstBlock(fail);
+    failedDrawBuffers(fail, false);
+    failedDrawBuffers(fail, true);
+    failedColorFill(fail);
+  }
+  failedUnlockBuffer();
+  failedPreLoad();
+  for (bool convert : { false, true }) {
+    failedManagedTexture(false, convert, false);
+    failedManagedTexture(true, convert, false);
+    failedManagedTexture(false, convert, true);
+    failedUpdateTexture(false, convert, false);
+    failedUpdateTexture(true, convert, false);
+    failedUpdateTexture(false, convert, true);
+    for (uint32_t retry = 0u; retry < 4u; retry++)
+      for (bool cube : { false, true })
+        failedUnlockTexture(retry, convert, cube);
+  }
   for (uint32_t seed = 1u; seed <= 9u; seed++)
     CHECK(soak(seed, false) == soak(seed, true));
   line();

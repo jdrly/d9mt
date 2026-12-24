@@ -980,7 +980,9 @@ namespace dxvk {
     }
 
     ProfApi(rstore::Api::UpdateSurface);
-    UpdateTextureFromBuffer(dstTextureInfo, srcTextureInfo, dst->GetSubresource(), src->GetSubresource(), srcOffset, extent, dstOffset);
+    HRESULT hr = UpdateTextureFromBuffer(dstTextureInfo, srcTextureInfo, dst->GetSubresource(), src->GetSubresource(), srcOffset, extent, dstOffset);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     dstTextureInfo->SetNeedsReadback(dst->GetSubresource(), true);
 
@@ -1066,7 +1068,10 @@ namespace dxvk {
         MtlExtent3D extent = util::computeMipLevelExtent(mip0Extent, srcMip);
         MtlOrigin offset = util::computeMipLevelOffset(mip0Offset, srcMip);
 
-        UpdateTextureFromBuffer(dstTexInfo, srcTexInfo, dstSubresource, srcSubresource, offset, extent, offset);
+        // The source keeps its dirty boxes, so another UpdateTexture copies all of them.
+        HRESULT hr = UpdateTextureFromBuffer(dstTexInfo, srcTexInfo, dstSubresource, srcSubresource, offset, extent, offset);
+        if (unlikely(FAILED(hr)))
+          return hr;
 
         dstTexInfo->SetNeedsReadback(dstSubresource, true);
       }
@@ -1675,6 +1680,9 @@ namespace dxvk {
 
       ThrottleAllocation(stats::StagingUse::Fill);
       D3D9BufferSlice slice = AllocStagingBuffer(MtlDeviceSize(blocks) * blockBytes);
+      if (unlikely(slice.mapPtr == nullptr))
+        return D3DERR_OUTOFVIDEOMEMORY;
+
       for (uint32_t i = 0u; i < blocks; i++)
         std::memcpy(static_cast<uint8_t*>(slice.mapPtr) + size_t(i) * blockBytes, block, blockBytes);
 
@@ -3207,7 +3215,9 @@ namespace dxvk {
     UploadPerDrawData(StartVertex, vertexCount, firstIndex, 0,
       baseVertexIndex, &dynamicSysmemVBOs, nullptr);
 
-    PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, false);
+    HRESULT hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, false);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     if (unlikely(m_dbg.hooks))
       DebugOnDraw(PrimitiveType, PrimitiveCount, "DP", 1u);
@@ -3272,7 +3282,9 @@ namespace dxvk {
       StartIndex = 0u;
     }
 
-    PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO && !isFan, true);
+    HRESULT hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO && !isFan, true);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     if (unlikely(m_dbg.hooks))
       DebugOnDraw(PrimitiveType, PrimitiveCount, "DIP", GetInstanceCount());
@@ -3325,7 +3337,9 @@ namespace dxvk {
     if (unlikely(!PrimitiveCount))
       return D3D_OK;
 
-    PrepareDraw(PrimitiveType, false, false);
+    HRESULT hr = PrepareDraw(PrimitiveType, false, false);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     if (unlikely(m_dbg.hooks))
       DebugOnDraw(PrimitiveType, PrimitiveCount, "DPUP", 1u);
@@ -3384,7 +3398,9 @@ namespace dxvk {
     if (unlikely(!PrimitiveCount || !NumVertices))
       return D3D_OK;
 
-    PrepareDraw(PrimitiveType, false, false, true);
+    HRESULT hr = PrepareDraw(PrimitiveType, false, false, true);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     if (unlikely(m_dbg.hooks))
       DebugOnDraw(PrimitiveType, PrimitiveCount, "DIPUP", GetInstanceCount());
@@ -3494,7 +3510,9 @@ namespace dxvk {
       nullptr
     );
 
-    PrepareDraw(D3DPT_FORCE_DWORD, !dynamicSysmemVBOs, false);
+    HRESULT hr = PrepareDraw(D3DPT_FORCE_DWORD, !dynamicSysmemVBOs, false);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     if (decl == nullptr) {
       DWORD FVF = dst->Desc()->FVF;
@@ -4969,8 +4987,8 @@ namespace dxvk {
         m_dxvkDevice->frontendStats().stagingReused.fetch_add(1u, std::memory_order_relaxed);
       } else {
         MtlDeviceSize newSize = std::max<MtlDeviceSize>(size, StagingBufferSize);
-        m_stagingBuffer.reinit(GetDXVKDevice(), newSize);
-        m_dxvkDevice->frontendStats().stagingNew.fetch_add(1u, std::memory_order_relaxed);
+        if (likely(m_stagingBuffer.reinit(GetDXVKDevice(), newSize)))
+          m_dxvkDevice->frontendStats().stagingNew.fetch_add(1u, std::memory_order_relaxed);
       }
       result.slice = m_stagingBuffer.alloc(size);
     }
@@ -5331,6 +5349,8 @@ namespace dxvk {
     }
 
     pResource->SetLocked(Subresource, true);
+    if (!IsPoolManaged(desc.Pool))
+      pResource->SetNeedsUpload(Subresource, false);   // this Lock's Unlock uploads what one before it couldn't
 
     UnmapTextures();
 
@@ -5352,15 +5372,7 @@ namespace dxvk {
     }
 
     if (IsPoolManaged(desc.Pool) && !readOnly) {
-      pResource->SetNeedsUpload(Subresource, true);
-
-      for (uint32_t i : bit::BitMask(m_textureSlotTracking.bound)) {
-        auto texInfo = GetCommonTexture(m_state.textures[i]);
-
-        if (texInfo == pResource) {
-          m_textureSlotTracking.needsUpload |= 1 << i;
-        }
-      }
+      MarkTextureNeedsUpload(pResource, Subresource);
     }
 
     const uint32_t offset = CalcImageLockOffset(
@@ -5386,7 +5398,9 @@ namespace dxvk {
 
     UINT Subresource = pResource->CalcSubresource(Face, MipLevel);
 
-    if (unlikely(!pResource->GetLocked(Subresource))) {
+    // A failed Unlock can be called again: its upload is pending.
+    if (unlikely(!pResource->GetLocked(Subresource)
+              && (pResource->IsManaged() || !pResource->NeedsUpload(Subresource)))) {
       if (pResource->GetType() == D3DRTYPE_TEXTURE)
         return D3D_OK;
       else
@@ -5401,9 +5415,17 @@ namespace dxvk {
          shouldFlush &= box.Left < box.Right && box.Top < box.Bottom && box.Front < box.Back;
          shouldFlush &= !pResource->IsManaged();
 
+    HRESULT hr = D3D_OK;
     if (shouldFlush) {
-        this->FlushImage(pResource, Subresource);
-        if (!pResource->IsAnySubresourceLocked())
+        hr = this->FlushImage(pResource, Subresource);
+        // The CPU copy and the face's box stay until the next Unlock of this subresource or a draw
+        // that samples the texture has uploaded them.
+        if (unlikely(FAILED(hr)))
+          MarkTextureNeedsUpload(pResource, Subresource);
+        else
+          pResource->SetNeedsUpload(Subresource, false);
+
+        if (!pResource->IsAnySubresourceLocked() && !pResource->NeedsAnyUpload())
           pResource->ClearDirtyBoxes();
     }
 
@@ -5411,6 +5433,7 @@ namespace dxvk {
          shouldToss &= !pResource->IsDynamic();
          shouldToss &= !pResource->IsManaged();
          shouldToss &= !pResource->IsAnySubresourceLocked();
+         shouldToss &= !pResource->NeedsAnyUpload();
 
     shouldToss &= pResource->GetFormatMapping().ConversionFormatInfo.FormatType == D3D9ConversionFormat_None;
 
@@ -5418,7 +5441,7 @@ namespace dxvk {
       pResource->DestroyBuffer();
 
     UnmapTextures();
-    return D3D_OK;
+    return hr;
   }
 
 
@@ -5438,7 +5461,9 @@ namespace dxvk {
     MtlOrigin mip0Offset = { int32_t(box.Left), int32_t(box.Top), int32_t(box.Front) };
     MtlOrigin offset = util::computeMipLevelOffset(mip0Offset, subresource.mipLevel);
 
-    UpdateTextureFromBuffer(pResource, pResource, Subresource, Subresource, offset, extent, offset);
+    HRESULT hr = UpdateTextureFromBuffer(pResource, pResource, Subresource, Subresource, offset, extent, offset);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     if (pResource->IsAutomaticMip())
       MarkTextureMipsDirty(pResource);
@@ -5446,7 +5471,7 @@ namespace dxvk {
     return D3D_OK;
   }
 
-  void D3D9DeviceEx::UpdateTextureFromBuffer(
+  HRESULT D3D9DeviceEx::UpdateTextureFromBuffer(
     D3D9CommonTexture* pDestTexture,
     D3D9CommonTexture* pSrcTexture,
     UINT DestSubresource,
@@ -5479,9 +5504,15 @@ namespace dxvk {
        || uint32_t(SrcOffset.x) >= srcTexLevelExtent.width || uint32_t(SrcOffset.y) >= srcTexLevelExtent.height
        || uint32_t(SrcOffset.z) >= srcTexLevelExtent.depth || uint32_t(DestOffset.x) >= dstTexLevelExtent.width
        || uint32_t(DestOffset.y) >= dstTexLevelExtent.height || uint32_t(DestOffset.z) >= dstTexLevelExtent.depth)
-        return;
+        return D3D_OK;
       SrcExtent = util::snapExtent3D(SrcOffset, SrcExtent, srcTexLevelExtent);
       SrcExtent = util::snapExtent3D(DestOffset, SrcExtent, dstTexLevelExtent);
+    }
+
+    const void* mapPtr = MapTexture(pSrcTexture, SrcSubresource);
+    if (unlikely(mapPtr == nullptr)) {
+      UnmapTextures();
+      return D3DERR_OUTOFVIDEOMEMORY;
     }
 
     if (unlikely(pSrcTexture->NeedsReadback(SrcSubresource))) {
@@ -5520,12 +5551,15 @@ namespace dxvk {
           + srcOffsetBlockCount.y * pitch
           + srcOffsetBlockCount.x * formatInfo->elementSize;
 
-      const void* mapPtr = MapTexture(pSrcTexture, SrcSubresource);
       const uint32_t uploadBytes = convert ? image->formatInfo()->elementSize : formatInfo->elementSize;
       MtlDeviceSize dirtySize = MtlDeviceSize(extentBlockCount.width) * extentBlockCount.height
                               * extentBlockCount.depth * uploadBytes;
-      hs.addBytes(dirtySize);
       D3D9BufferSlice slice = AllocStagingBuffer(dirtySize);
+      if (unlikely(slice.mapPtr == nullptr)) {
+        UnmapTextures();
+        return D3DERR_OUTOFVIDEOMEMORY;
+      }
+      hs.addBytes(dirtySize);
       const void* srcData = reinterpret_cast<const uint8_t*>(mapPtr) + copySrcOffset;
       if (unlikely(convert)) {
         D3D9BumpFormat::Get(convertFormat.FormatType).Expand(
@@ -5558,13 +5592,17 @@ namespace dxvk {
     MarkTextureWritten(pDestTexture);
     UnmapTextures();
     ConsiderFlush(GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::Texture);
+    return D3D_OK;
   }
 
 
-  void D3D9DeviceEx::EmitGenerateMips(
+  HRESULT D3D9DeviceEx::EmitGenerateMips(
     D3D9CommonTexture* pResource) {
-    if (pResource->IsManaged())
-      UploadManagedTexture(pResource);
+    if (pResource->IsManaged()) {
+      HRESULT hr = UploadManagedTexture(pResource);
+      if (unlikely(FAILED(hr)))
+        return hr;
+    }
 
     EmitCs([
       cImageView = pResource->GetSampleView(false),
@@ -5572,6 +5610,7 @@ namespace dxvk {
     ] (MtlContext* ctx) {
       ctx->generateMipmaps(cImageView, DecodeFilter(cFilter));
     });
+    return D3D_OK;
   }
 
 
@@ -5649,13 +5688,7 @@ namespace dxvk {
         return;
 
       pResource->DirtyRange().Conjoin(lockRange);
-
-      for (uint32_t i : bit::BitMask(static_cast<uint32_t>(m_vbSlotTracking.bound))) {
-        auto commonBuffer = GetCommonBuffer(m_state.vertexBuffers[i].vertexBuffer);
-        if (commonBuffer == pResource) {
-          m_vbSlotTracking.needsUpload |= 1 << i;
-        }
-      }
+      MarkBufferNeedsUpload(pResource);
     };
 
     const bool directMapping = pResource->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT;
@@ -5772,8 +5805,11 @@ namespace dxvk {
 
     D3D9Range& range = pResource->DirtyRange();
 
+    if (unlikely(srcSlice == nullptr || srcSlice->mapPtr == nullptr))
+      return D3DERR_OUTOFVIDEOMEMORY;
+
     D3D9BufferSlice slice = AllocStagingBuffer(range.max - range.min);
-    if (unlikely(slice.mapPtr == nullptr || srcSlice->mapPtr == nullptr)) {
+    if (unlikely(slice.mapPtr == nullptr)) {
       Logger::err("D3D9DeviceEx::FlushBuffer: staging allocation failed (address space?)");
       return D3DERR_OUTOFVIDEOMEMORY;
     }
@@ -5823,9 +5859,22 @@ namespace dxvk {
     if (pResource->Desc()->Pool != D3DPOOL_DEFAULT || m_d3d9Options.forceDrawTimeBufferUpload)
       return D3D_OK;
 
-    FlushBuffer(pResource, stats::StagingUse::BufferUnlock);
+    HRESULT hr = FlushBuffer(pResource, stats::StagingUse::BufferUnlock);
+    pResource->SetUploadPending(FAILED(hr));
+    if (unlikely(FAILED(hr)))
+      MarkBufferNeedsUpload(pResource);
 
-    return D3D_OK;
+    return hr;
+  }
+
+
+  void D3D9DeviceEx::MarkBufferNeedsUpload(
+        D3D9CommonBuffer*       pResource) {
+    for (uint32_t i : bit::BitMask(static_cast<uint32_t>(m_vbSlotTracking.bound))) {
+      auto commonBuffer = GetCommonBuffer(m_state.vertexBuffers[i].vertexBuffer);
+      if (commonBuffer == pResource)
+        m_vbSlotTracking.needsUpload |= 1 << i;
+    }
   }
 
 
@@ -6782,33 +6831,48 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
+  HRESULT D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
     for (uint32_t subresource = 0; subresource < pResource->CountSubresources(); subresource++) {
       if (!pResource->NeedsUpload(subresource))
         continue;
 
-      this->FlushImage(pResource, subresource);
+      HRESULT hr = this->FlushImage(pResource, subresource);
+      if (unlikely(FAILED(hr)))
+        return hr;
+
+      pResource->SetNeedsUpload(subresource, false);
     }
 
-    pResource->ClearDirtyBoxes();
+    // A DEFAULT texture gets here with an upload its Unlock left pending: a Lock still open on
+    // another subresource needs the box.
+    if (likely(pResource->IsManaged() || !pResource->IsAnySubresourceLocked()))
+      pResource->ClearDirtyBoxes();
     pResource->ClearNeedsUpload();
+    return D3D_OK;
   }
 
 
-  void D3D9DeviceEx::UploadManagedTextures(uint32_t mask) {
-    for (uint32_t texIdx : bit::BitMask(mask))
-      UploadManagedTexture(GetCommonTexture(m_state.textures[texIdx]));
+  HRESULT D3D9DeviceEx::UploadManagedTextures(uint32_t mask) {
+    for (uint32_t texIdx : bit::BitMask(mask)) {
+      HRESULT hr = UploadManagedTexture(GetCommonTexture(m_state.textures[texIdx]));
+      if (unlikely(FAILED(hr)))
+        return hr;
+    }
 
     m_textureSlotTracking.needsUpload &= ~mask;
+    return D3D_OK;
   }
 
 
-  void D3D9DeviceEx::GenerateTextureMips(uint32_t mask) {
+  HRESULT D3D9DeviceEx::GenerateTextureMips(uint32_t mask) {
     for (uint32_t texIdx : bit::BitMask(mask)) {
       auto texInfo = GetCommonTexture(m_state.textures[texIdx]);
 
       if (likely(texInfo->NeedsMipGen())) {
-        this->EmitGenerateMips(texInfo);
+        HRESULT hr = this->EmitGenerateMips(texInfo);
+        if (unlikely(FAILED(hr)))
+          return hr;
+
         if (likely(!IsTextureBoundAsAttachment(texInfo))) {
           texInfo->SetNeedsMipGen(false);
         }
@@ -6816,6 +6880,7 @@ namespace dxvk {
     }
 
     m_textureSlotTracking.needsMipGen &= ~mask;
+    return D3D_OK;
   }
 
 
@@ -6844,6 +6909,18 @@ namespace dxvk {
           m_textureSlotTracking.needsMipGen &= ~(1 << i);
         }
       }
+    }
+  }
+
+
+  void D3D9DeviceEx::MarkTextureNeedsUpload(D3D9CommonTexture* pResource, UINT Subresource) {
+    pResource->SetNeedsUpload(Subresource, true);
+
+    for (uint32_t i : bit::BitMask(m_textureSlotTracking.bound)) {
+      auto texInfo = GetCommonTexture(m_state.textures[i]);
+
+      if (texInfo == pResource)
+        m_textureSlotTracking.needsUpload |= 1 << i;
     }
   }
 
@@ -7798,7 +7875,7 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO, bool Indexed) {
+  HRESULT D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO, bool Indexed) {
     if (unlikely(hitch::g_enabled)) {
       ProfApi(rstore::Api::Draw);
       if (PrimitiveType != D3DPT_FORCE_DWORD)
@@ -7822,13 +7899,18 @@ namespace dxvk {
     if (unlikely(m_textureSlotTracking.unresolvableHazardRT != 0 || m_textureSlotTracking.unresolvableHazardDS != 0))
       EmitFeedbackLoopBarriers();
 
+    // A failed upload ends the draw with every upload bit still set. What was uploaded before it is
+    // no longer dirty, so the next draw skips that and goes on with the rest.
     if (likely(UploadVBOs)) {
       const uint32_t usedBuffersMask = m_state.vertexDecl != nullptr ? m_state.vertexDecl->GetStreamMask() : ~0u;
       const uint32_t buffersToUpload = m_vbSlotTracking.needsUpload & usedBuffersMask;
       for (uint32_t bufferIdx : bit::BitMask(buffersToUpload)) {
         auto* vbo = GetCommonBuffer(m_state.vertexBuffers[bufferIdx].vertexBuffer);
-        if (likely(vbo != nullptr && vbo->NeedsUpload()))
-          FlushBuffer(vbo, stats::StagingUse::BufferDraw);
+        if (likely(vbo != nullptr && vbo->NeedsUpload())) {
+          HRESULT hr = FlushBuffer(vbo, stats::StagingUse::BufferDraw);
+          if (unlikely(FAILED(hr)))
+            return hr;
+        }
       }
       m_vbSlotTracking.needsUpload &= ~buffersToUpload;
     }
@@ -7837,16 +7919,25 @@ namespace dxvk {
     const uint32_t usedTextureMask = m_textureSlotTracking.bound & usedSamplerMask;
 
     const uint32_t texturesToUpload = m_textureSlotTracking.needsUpload & usedTextureMask;
-    if (unlikely(texturesToUpload != 0))
-      UploadManagedTextures(texturesToUpload);
+    if (unlikely(texturesToUpload != 0)) {
+      HRESULT hr = UploadManagedTextures(texturesToUpload);
+      if (unlikely(FAILED(hr)))
+        return hr;
+    }
 
     const uint32_t texturesToGen = m_textureSlotTracking.needsMipGen & usedTextureMask;
-    if (unlikely(texturesToGen != 0))
-      GenerateTextureMips(texturesToGen);
+    if (unlikely(texturesToGen != 0)) {
+      HRESULT hr = GenerateTextureMips(texturesToGen);
+      if (unlikely(FAILED(hr)))
+        return hr;
+    }
 
     auto* ibo = GetCommonBuffer(m_state.indices);
-    if (unlikely(UploadIBO && ibo != nullptr && ibo->NeedsUpload()))
-      FlushBuffer(ibo, stats::StagingUse::BufferDraw);
+    if (unlikely(UploadIBO && ibo != nullptr && ibo->NeedsUpload())) {
+      HRESULT hr = FlushBuffer(ibo, stats::StagingUse::BufferDraw);
+      if (unlikely(FAILED(hr)))
+        return hr;
+    }
 
     if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::Fog)))
       UpdateFog();
@@ -8022,6 +8113,7 @@ namespace dxvk {
       UpdatePushData();
 
     ApplyPrimitiveType(PrimitiveType);
+    return D3D_OK;
   }
 
 

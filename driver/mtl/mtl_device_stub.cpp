@@ -142,13 +142,8 @@ namespace dxvk {
   }
 
   Rc<MtlStagingBuffer> MtlDevice::createStagingBuffer(MtlDeviceSize size) {
-    MtlBufferCreateInfo info = { };
-    info.size = size;
-    info.usage = MtlUsage::Staging;
-    info.cpuAccess = MtlCpuAccess::Write;
-    info.category = MtlMemCategory::Staging;
-    Rc<MtlBuffer> buffer = createBuffer(info);
-    return buffer != nullptr ? new MtlStagingBuffer(std::move(buffer), size) : nullptr;
+    Rc<MtlStagingBuffer> block = new MtlStagingBuffer(Rc<MtlDevice>(this), size);
+    return block->size() ? block : nullptr;
   }
 
   MtlStagingBufferStats MtlDevice::getStagingMemoryStatistics() {
