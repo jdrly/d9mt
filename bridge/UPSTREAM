@@ -18,6 +18,7 @@ Local changes:
     lineage's predecessor table and drops every other cache_<n> table.
   - unix/cache_paths.h (d9mt's own): the default paths of the AIR cache and the PSO
     archives, separate for an arm64 bridge.
+  - unix/heat_prof.h (d9mt's own): frame boundaries for Wine's hitch profiler.
   - winecrt0_compat.c, wineunixlib.h: on ARM64EC the thunks reach the unix side
     through ntdll's exported __wine_unix_call_dispatcher, as an arm64 Wine's own
     winecrt0 does. That build is named d9mtmetal, not winemetal.
