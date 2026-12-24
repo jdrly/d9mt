@@ -98,7 +98,7 @@ done
 # build-air-compiler.sh wants dxbc-spirv's SPIRV-Headers submodule checked out
 mkdir -p "$F/third_party/dxbc-spirv/submodules/spirv_headers/include/spirv/unified1"
 : > "$F/third_party/dxbc-spirv/submodules/spirv_headers/include/spirv/unified1/spirv.hpp"
-cp "$V2/scripts/gen-bridge-def.sh" "$F/scripts/"
+cp "$V2/scripts/gen-bridge-def.sh" "$V2/scripts/build-bridge-pe.sh" "$F/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$F/scripts/check-deps.sh"  # the fake dxbc-spirv has no patches
 
 variant() {  # <ref, or empty for this tree>: put its build scripts into the fixture
