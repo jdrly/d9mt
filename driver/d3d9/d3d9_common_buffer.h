@@ -127,8 +127,13 @@ namespace dxvk {
       return MtlBufferSlice();
     }
 
+    // Null, with nothing changed, when no backing the CPU can write is available.
     inline Rc<MtlAllocation> DiscardMapSlice() {
-      m_allocation = GetMapBuffer()->allocateStorage();
+      Rc<MtlAllocation> slice = GetMapBuffer()->tryAllocateStorage();
+      if (unlikely(slice == nullptr || !slice->handle || slice->mapPtr == nullptr))
+        return nullptr;
+
+      m_allocation = std::move(slice);
       if (TracksUses())
         m_tracker.onRename();
       return m_allocation;

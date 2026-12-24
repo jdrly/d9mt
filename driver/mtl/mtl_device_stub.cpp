@@ -127,7 +127,7 @@ namespace dxvk {
     return m_info;
   }
 
-  Rc<MtlAllocation> MtlDevice::renameBuffer(MtlBuffer* buffer) {
+  Rc<MtlAllocation> MtlDevice::renameBuffer(MtlBuffer* buffer, bool requireHostMemory) {
     Logger::warn("MtlDevice::renameBuffer: stub");
     return nullptr;
   }

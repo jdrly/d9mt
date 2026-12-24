@@ -140,7 +140,9 @@ namespace dxvk {
 
     virtual const MtlDeviceInfo& deviceInfo() const;
 
-    virtual Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer);
+    // requireHostMemory: null when host memory can't be allocated for a CPU-visible buffer.
+    // Otherwise Metal allocates and owns the mapping then, which a 32-bit process can't address.
+    virtual Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer, bool requireHostMemory);
 
     virtual MtlStageMask getShaderStages() const;
 
@@ -223,7 +225,11 @@ namespace dxvk {
   };
 
   inline Rc<MtlAllocation> MtlBuffer::allocateStorage() {
-    return m_device ? m_device->renameBuffer(this) : nullptr;
+    return m_device ? m_device->renameBuffer(this, false) : nullptr;
+  }
+
+  inline Rc<MtlAllocation> MtlBuffer::tryAllocateStorage() {
+    return m_device ? m_device->renameBuffer(this, true) : nullptr;
   }
 
   inline Rc<MtlTextureView> MtlTexture::createView(const MtlImageViewKey& key) {

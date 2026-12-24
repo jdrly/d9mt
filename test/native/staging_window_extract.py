@@ -9,9 +9,10 @@ Writes the driver's own definitions, unchanged, each with a #line back to its so
   flush_pacer.inc     class FlushPacer (d3d9/d3d9_flush_pacing.h)
   device_inline.inc   EmitCs, EmitStagingCs, FlushCsChunk and FlushIfCarried (d3d9/d3d9_device.h)
   device.inc          AllocStagingBuffer, ThrottleAllocation, WaitStagingProfiled,
-                      GetStagingMemoryStatistics, FlushBuffer, ConsiderFlush and ExecuteFlush
-                      (d3d9/d3d9_device.cpp)
-  discard.inc         the body of LockBuffer's DISCARD branch (d3d9/d3d9_device.cpp)
+                      GetStagingMemoryStatistics, LockBuffer, FlushBuffer, ConsiderFlush and
+                      ExecuteFlush (d3d9/d3d9_device.cpp)
+  range.inc           struct D3D9Range (d3d9/d3d9_common_buffer.h)
+  discard_slice.inc   D3D9CommonBuffer::DiscardMapSlice (d3d9/d3d9_common_buffer.h)
 Each anchor must occur exactly once, or nothing is compiled and it exits 2: the test then can't
 silently run something other than the driver's code. It also fails when an AllocStagingBuffer
 caller doesn't emit its copy through EmitStagingCs.
@@ -87,15 +88,14 @@ def main():
         "void D3D9DeviceEx::ThrottleAllocation(",
         "void D3D9DeviceEx::WaitStagingProfiled(",
         "MtlStagingBufferStats D3D9DeviceEx::GetStagingMemoryStatistics(",
+        "HRESULT D3D9DeviceEx::LockBuffer(",
         "HRESULT D3D9DeviceEx::FlushBuffer(",
         "void D3D9DeviceEx::ConsiderFlush(",
         "void D3D9DeviceEx::ExecuteFlush(")))
 
-    start = device.find("if ((Flags & D3DLOCK_DISCARD) && (directMapping || needsReadback)) {")
-    stop = next((n for n in range(start, len(device.lines)) if device.lines[n] == "    }"), None)
-    if stop is None:
-        fail("LockBuffer: the DISCARD branch doesn't end")
-    (out / "discard.inc").write_text(device.text(start + 1, stop - 1))
+    buffer = Source(drv / "d3d9/d3d9_common_buffer.h")
+    (out / "range.inc").write_text(buffer.block("struct D3D9Range {"))
+    (out / "discard_slice.inc").write_text(buffer.block("inline Rc<MtlAllocation> DiscardMapSlice() {"))
 
     text = "\n".join(device.lines)
     calls = [m.end() for m in re.finditer(r"= AllocStagingBuffer\(", text)]

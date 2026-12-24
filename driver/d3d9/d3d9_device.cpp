@@ -5644,7 +5644,10 @@ namespace dxvk {
     D3D9Range lockRange = D3D9Range(offset, offset + size);
 
     bool updateDirtyRange = (desc.Pool == D3DPOOL_DEFAULT || !(Flags & D3DLOCK_NO_DIRTY_UPDATE)) && !(Flags & D3DLOCK_READONLY);
-    if (updateDirtyRange) {
+    auto markDirty = [&] {
+      if (!updateDirtyRange)
+        return;
+
       pResource->DirtyRange().Conjoin(lockRange);
 
       for (uint32_t i : bit::BitMask(static_cast<uint32_t>(m_vbSlotTracking.bound))) {
@@ -5653,7 +5656,7 @@ namespace dxvk {
           m_vbSlotTracking.needsUpload |= 1 << i;
         }
       }
-    }
+    };
 
     const bool directMapping = pResource->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT;
     const bool needsReadback = pResource->NeedsReadback();
@@ -5668,6 +5671,13 @@ namespace dxvk {
 
       Rc<MtlBuffer> mappingBuffer = pResource->GetBuffer<D3D9_COMMON_BUFFER_TYPE_MAPPING>();
       auto bufferSlice = pResource->DiscardMapSlice();
+      // The buffer keeps its backing and its state, so the app can go on drawing from it.
+      if (unlikely(bufferSlice == nullptr)) {
+        *ppbData = nullptr;
+        return D3DERR_OUTOFVIDEOMEMORY;
+      }
+
+      markDirty();
       data = reinterpret_cast<uint8_t*>(bufferSlice->mapPtr);
 
       if (unlikely(hitch::g_enabled))
@@ -5690,6 +5700,7 @@ namespace dxvk {
     }
     else {
 
+      markDirty();
       data = reinterpret_cast<uint8_t*>(pResource->GetMappedSlice()->mapPtr);
 
       const bool readOnly = Flags & D3DLOCK_READONLY;
