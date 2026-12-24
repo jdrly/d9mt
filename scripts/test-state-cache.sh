@@ -18,6 +18,8 @@ NATIVE="${DXVK_NATIVE:-$V2/DXVK-3.0-uptsream/include/native}"
 OUT="$(mktemp -d /tmp/d9mt-statecache-test.XXXXXX)"
 SRC=("$V2/test/native/state_cache_test.cpp" "$V2/driver/mtl/mtl_state_cache_core.cpp"
      "$V2/driver/mtl/mtl_state_cache.cpp")
+clang++ -x c -O2 -c "$V2/driver/util/sha1/sha1.c" -o "$OUT/sha1.o"   # the shader store's SHA-1
+SRC+=("$V2/driver/util/sha1/sha1_util.cpp" "$OUT/sha1.o")
 INC=(-I"$V2/driver" -I"$NATIVE/windows" -I"$NATIVE/directx")
 
 echo "[state-cache] plain -O2"

@@ -289,6 +289,12 @@ namespace dxvk {
         pStateCache->announce(m_program->Stage(), m_program->StateId(), m_program.ptr());
     }
 
+    /// The state cache's shader store (D9MT_STATE_CACHE_SHADER_STORE): new modules only.
+    void StoreBytecode(MtlStateCache* pStateCache, const void* pBytecode) const {
+      if (m_program != nullptr)
+        pStateCache->storeShader(m_program->Stage(), m_program->StateId(), pBytecode, m_analysis.GetLength());
+    }
+
     std::string GetName() const {
       return m_name;
     }

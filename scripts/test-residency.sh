@@ -48,7 +48,9 @@ sed -E -n '/^  MtlAllocationImpl::~MtlAllocationImpl/,/^  }$/p; /^  Rc<.*> MtlDe
 TRACKER=(-I"$OUT" "$V2/test/native/residency_pso_test.cpp" "$SRC/driver/backend/mtl_residency.cpp")
 CACHE=("$V2/test/native/pso_residency_test.cpp" "$SRC/driver/backend/mtl_pso_cache.cpp"
        "$SRC/driver/backend/mtl_residency.cpp" "$SRC/driver/mtl/mtl_state_cache.cpp"
-       "$SRC/driver/mtl/mtl_state_cache_core.cpp")
+       "$SRC/driver/mtl/mtl_state_cache_core.cpp" "$SRC/driver/util/sha1/sha1_util.cpp" "$OUT/sha1.o")
+mkdir -p "$OUT"
+clang++ -x c -O2 -c "$SRC/driver/util/sha1/sha1.c" -o "$OUT/sha1.o"
 fails=0
 names=() pids=()
 variant() { # <name> <compiler args...>: builds and runs one variant; its result goes to <name>.result

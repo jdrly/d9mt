@@ -9,6 +9,8 @@
 //  - the record ring (single producer/consumer, never allocates);
 //  - the read-only seed (merge, cap, bad files, crash guard) and the
 //    prewarm workers' wake and pause rules;
+//  - the shader store: format, damage, size cap, and shaders created and
+//    prewarmed before the game creates them;
 //  - the whole cache with a fake backend: record -> write -> load ->
 //    announce -> prewarm -> registry hits, a corrupt file, a newer file,
 //    concurrent announce/record/prewarm (run under ThreadSanitizer).
@@ -16,7 +18,8 @@
 // Build and run (scripts/test-state-cache.sh does both, plain and TSan):
 //   clang++ -std=c++17 -g -O1 [-fsanitize=thread] -Idriver -I<dxvk>/include/native/windows \
 //     -I<dxvk>/include/native/directx test/native/state_cache_test.cpp \
-//     driver/mtl/mtl_state_cache_core.cpp driver/mtl/mtl_state_cache.cpp -o /tmp/sct
+//     driver/mtl/mtl_state_cache_core.cpp driver/mtl/mtl_state_cache.cpp \
+//     driver/util/sha1/sha1_util.cpp sha1.o -o /tmp/sct
 
 #include <algorithm>
 #include <atomic>
@@ -1021,8 +1024,9 @@ static void testResolveConfig() {
   };
   SavedEnv e1("D9MT_STATE_CACHE"), e2("TMPDIR"), e3("HOME"), e4("D9MT_STATE_CACHE_MAX"),
            e5("D9MT_STATE_CACHE_THREADS"), e6("D9MT_STATE_CACHE_EXE"), e7("D9MT_STATE_CACHE_SEED"),
-           e8("D9MT_STATE_CACHE_EAGER_PREWARM");
+           e8("D9MT_STATE_CACHE_EAGER_PREWARM"), e9("D9MT_STATE_CACHE_SHADER_STORE");
   unsetenv("D9MT_STATE_CACHE_EAGER_PREWARM");
+  unsetenv("D9MT_STATE_CACHE_SHADER_STORE");
 
   const std::string root = tempDir();
   const std::string home = root + "/home", tmpT = root + "/var/folders/ab/cdef/T";
@@ -1118,6 +1122,14 @@ static void testResolveConfig() {
   setenv("D9MT_STATE_CACHE_EAGER_PREWARM", "0", 1);
   CHECK(resolve(c, reason) && !c.eagerPrewarm);
   unsetenv("D9MT_STATE_CACHE_EAGER_PREWARM");
+
+  // The shader store: only exactly 1.
+  CHECK(!c.shaderStore);
+  setenv("D9MT_STATE_CACHE_SHADER_STORE", "1", 1);
+  CHECK(resolve(c, reason) && c.shaderStore);
+  setenv("D9MT_STATE_CACHE_SHADER_STORE", "0", 1);
+  CHECK(resolve(c, reason) && !c.shaderStore);
+  unsetenv("D9MT_STATE_CACHE_SHADER_STORE");
 
   // A relative D9MT_STATE_CACHE is ignored (logged): the default location.
   setenv("D9MT_STATE_CACHE", "relative/dir", 1);
@@ -2875,6 +2887,492 @@ static void testJournalTwoProcesses() {
   CHECK(onDisk.size() == 70u);
 }
 
+// ---------------------------------------------------------------------------
+// The shader store (docs/state-cache.md §3).
+
+using Bytes = std::vector<uint8_t>;
+static const Bytes StoreOptions = { 0u, 1u, 0u };
+
+static Bytes shaderCode(uint32_t id) {
+  Bytes code(64u + 4u * (id % 50u));
+  for (size_t i = 0u; i < code.size(); i++)
+    code[i] = uint8_t(id * 7u + i);
+  std::memcpy(code.data(), &id, sizeof(id));
+  return code;
+}
+
+static MtlShaderStateId shaderId(const Bytes& code, const Bytes& options = StoreOptions) {
+  const Sha1Data chunks[2] = { { code.data(), code.size() }, { options.data(), options.size() } };
+  MtlShaderStateId id;
+  id.origin = uint8_t(Origin::D3D9);
+  std::memcpy(id.sha, Sha1Hash::compute(2u, chunks).digest(), sizeof(id.sha));
+  return id;
+}
+
+static StoredShader storedShader(const Bytes& code, uint8_t stage, const Bytes& options = StoreOptions) {
+  StoredShader s;
+  s.ref.stage  = stage;
+  s.ref.origin = uint8_t(Origin::D3D9);
+  std::memcpy(s.ref.sha, shaderId(code, options).sha, sizeof(s.ref.sha));
+  std::copy(options.begin(), options.end(), s.options);
+  s.optionBytes = uint8_t(options.size());
+  s.code        = code.data();
+  s.codeBytes   = uint32_t(code.size());
+  return s;
+}
+
+// What D3D9ShaderModuleSet does: one shader per stage and SHA-1, whoever creates it first; only
+// a new one is stored and announced.
+struct Modules {
+  struct Id { uint32_t vs, ps; };
+  static constexpr uint32_t VsCount = 4u, PsCount = 20u, DrawCount = 60u;
+
+  MtlStateCache* sc;
+  std::mutex mutex;
+  std::map<Bytes, Rc<FakeShader>> modules;   // stage, then the bytecode
+  std::atomic<uint32_t> byFactory = { 0u };
+
+  explicit Modules(MtlStateCache* cache) : sc(cache) { }
+
+  Rc<FakeShader> create(MtlShaderStage stage, const void* code, size_t size) {
+    Bytes key(1u, uint8_t(stage));
+    const Bytes bytes(static_cast<const uint8_t*>(code), static_cast<const uint8_t*>(code) + size);
+    key.insert(key.end(), bytes.begin(), bytes.end());
+
+    std::lock_guard lock(mutex);
+    Rc<FakeShader>& s = modules[key];
+    if (s == nullptr) {
+      static std::atomic<uint32_t> s_next = { 1u };
+      s = makeShader(stage, s_next++);   // a library handle of its own per object
+      s->id = shaderId(bytes);
+      sc->storeShader(stage, s->id, code, size);
+      sc->announce(stage, s->id, s.ptr());
+    }
+    return s;
+  }
+
+  Rc<FakeShader> create(MtlShaderStage stage, uint32_t id) {
+    const Bytes code = shaderCode(id);
+    return create(stage, code.data(), code.size());
+  }
+
+  MtlStateCache::ShaderFactory factory() {
+    return [this] (MtlShaderStage stage, const void* code, size_t size) {
+      byFactory++;
+      return create(stage, code, size) != nullptr;
+    };
+  }
+
+  static Id draw(uint32_t i) { return { 100u + i % VsCount, 500u + i % PsCount }; }
+
+  // The game: each draw creates its shaders just before it, as a game that loads lazily does.
+  uint32_t render(FakeBackend& be, uint32_t first = 0u, uint32_t last = DrawCount) {
+    uint32_t hits = 0u;
+    for (uint32_t i = first; i < last; i++) {
+      const Id id = draw(i);
+      Rc<FakeShader> vs = create(MtlShaderStage::Vertex, id.vs), ps = create(MtlShaderStage::Fragment, id.ps);
+      uint8_t state[KeyBytes] = { 1u, uint8_t(i) };
+      Rc<MtlShaderFunction> v = vs->drawFunction(nullptr), p = ps->drawFunction(vs.ptr());
+      MtlPsoUse use;
+      Rc<FakePso> pso = be.renderMiss(state, v.ptr(), p.ptr(), use);
+      pso->wait();
+      hits += use == MtlPsoUse::Hit;
+      sc->record(state, v.ptr(), p.ptr(), pso.ptr(), use);
+    }
+    return hits;
+  }
+};
+
+static MtlStateCacheConfig storeConfig(const std::string& dir, uint32_t threads = 2u) {
+  MtlStateCacheConfig c = configFor(dir, threads);
+  c.shaderStore   = true;
+  c.shaderOptions = StoreOptions;
+  return c;
+}
+
+struct StoreRun {
+  MtlStateCache::Stats stats;
+  uint32_t hits = 0u, byFactory = 0u;
+};
+
+// One session: the stored shaders are created and prewarmed, then the game renders draws
+// [first, last).
+static StoreRun storeSession(const MtlStateCacheConfig& cfg, uint32_t first = 0u, uint32_t last = Modules::DrawCount,
+                             const std::function<void(Modules&)>& beforeRender = nullptr) {
+  StoreRun r;
+  std::atomic<bool> finished = { false };
+  captureInfo = [&] (const std::string& m) {   // set before the cache's threads start
+    if (m.find("STATECACHE shaders prewarm ") == 0u)
+      finished = true;
+  };
+  FakeBackend be;
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  Modules game(sc.ptr());
+  sc->setShaderFactory(game.factory());
+  waitLoaded(sc.ptr());
+  if (cfg.shaderStore) {
+    CHECK(waitFor([&] { return sc->stats().storeLoaded; }));
+    // Nothing usable in the store: no such line.
+    waitFor([&] { return finished.load(); }, sc->stats().storedShaders ? 300 : 0);
+  }
+  CHECK(sc->waitPrewarmIdle(10000u));
+  if (beforeRender)
+    beforeRender(game);
+  r.hits = game.render(be, first, last);
+  sc->shutdown();
+  captureInfo = nullptr;
+  r.stats = sc->stats();
+  r.byFactory = game.byFactory;
+  return r;
+}
+
+static std::vector<StoredShader> storeOf(const Bytes& data, ShaderParseResult* pResult = nullptr) {
+  std::vector<StoredShader> out;
+  const ShaderParseResult r = parseShaders(data, out);
+  if (pResult)
+    *pResult = r;
+  return out;
+}
+
+static void testShaderStoreFormat() {
+  std::vector<Bytes> codes;
+  std::vector<StoredShader> in;
+  for (uint32_t i = 0u; i < 6u; i++)
+    codes.push_back(shaderCode(i));
+  for (uint32_t i = 0u; i < 6u; i++)
+    in.push_back(storedShader(codes[i], uint8_t(i & 1u), i == 5u ? Bytes { 1u } : StoreOptions));
+
+  uint32_t written = 0u, capped = 0u;
+  const Bytes good = serializeShaders(in, DefaultShaderStoreBytes, written, capped);
+  CHECK(written == 6u && !capped);
+
+  ShaderParseResult r;
+  auto out = storeOf(good, &r);
+  CHECK(r.status == ParseStatus::Ok && !r.corrupt && !r.mismatched && !r.truncated && out.size() == 6u);
+  for (size_t i = 0u; i < out.size(); i++) {
+    CHECK(out[i].ref == in[i].ref && Bytes(out[i].code, out[i].code + out[i].codeBytes) == codes[i]);
+    CHECK(out[i].hasOptions(i == 5u ? Bytes { 1u } : StoreOptions));
+    CHECK(!(uintptr_t(out[i].code) % 4u));   // read as DWORDs
+  }
+
+  CHECK(storeOf({ }, &r).empty() && r.status == ParseStatus::Empty);
+
+  // One damaged record is skipped, the ones around it are read.
+  Bytes f = good;
+  f[ShaderStoreHeaderSize + sizeof(ShaderRecordHead) + codes[0].size() + sizeof(ShaderRecordHead) + 9u] ^= 1u;
+  CHECK(storeOf(f, &r).size() == 5u && r.corrupt == 1u);
+
+  // A good check over bytecode that isn't the SHA-1's.
+  auto bad = in;
+  bad[2].ref.sha[7] ^= 1u;
+  f = serializeShaders(bad, DefaultShaderStoreBytes, written, capped);
+  CHECK(storeOf(f, &r).size() == 5u && r.mismatched == 1u && !r.corrupt);
+
+  // Cut inside the last record, and at its start.
+  f = good;
+  f.resize(f.size() - 4u);
+  CHECK(storeOf(f, &r).size() == 5u && r.truncated == 1u);
+  f.resize(good.size() - codes[5].size() - sizeof(ShaderRecordHead));
+  CHECK(storeOf(f, &r).size() == 5u && r.truncated == 1u);
+
+  // A size no shader has ends the file there.
+  f = good;
+  const uint32_t huge = MaxStoredShaderBytes + 4u;
+  std::memcpy(f.data() + ShaderStoreHeaderSize + offsetof(ShaderRecordHead, codeBytes), &huge, 4u);
+  CHECK(storeOf(f, &r).empty() && r.corrupt == 1u);
+
+  f = good;
+  f[16] ^= 1u;   // the record count, without its header check
+  CHECK(storeOf(f, &r).empty() && r.status == ParseStatus::BadHeader);
+  f = good;
+  f[8] = uint8_t(ShaderStoreVersion + 1u);
+  CHECK(storeOf(f, &r).empty() && r.status == ParseStatus::NewerVersion);
+  f[8] = 0u;
+  CHECK(storeOf(f, &r).empty() && r.status == ParseStatus::OlderVersion);
+
+  // Any damaged byte, any cut: whatever comes out is a shader that went in.
+  std::mt19937 rng(7u);
+  for (int i = 0; i < 2000; i++) {
+    f = good;
+    f[rng() % f.size()] ^= uint8_t(1u + rng() % 255u);
+    if (i & 1)
+      f.resize(rng() % (f.size() + 1u));
+    for (const StoredShader& s : storeOf(f)) {
+      bool known = false;
+      for (size_t c = 0u; c < codes.size(); c++)
+        known |= s.ref == in[c].ref && Bytes(s.code, s.code + s.codeBytes) == codes[c];
+      CHECK(known);
+    }
+  }
+
+  // The size cap: the first ones that fit.
+  const uint32_t cap = uint32_t(ShaderStoreHeaderSize + 2u * sizeof(ShaderRecordHead) + codes[0].size() + codes[1].size());
+  f = serializeShaders(in, cap, written, capped);
+  CHECK(f.size() == cap && written == 2u && capped == 4u && storeOf(f, &r).size() == 2u && !r.truncated);
+}
+
+static void testShaderStoreSessions() {
+  const uint32_t all = Modules::VsCount + Modules::PsCount;
+
+  // Off (the default): nothing is read, kept, created or written, a store from before included.
+  {
+    MtlStateCacheConfig cfg = storeConfig(tempDir());
+    cfg.shaderStore = false;
+    storeSession(cfg);
+    CHECK(!exists(cfg.file + ".shaders"));
+    const Bytes junk = { 1u, 2u, 3u };
+    writeFile(cfg.file + ".shaders", junk);
+    const auto r = storeSession(cfg);
+    CHECK(!r.byFactory && !r.stats.storedShaders && !r.stats.storeLoaded);
+    CHECK(readFile(cfg.file + ".shaders") == junk);
+  }
+
+  const MtlStateCacheConfig cfg = storeConfig(tempDir());
+  const std::string store = cfg.file + ".shaders";
+
+  // Session 1: only the shaders a pipeline used are stored, not one the game merely created.
+  auto r = storeSession(cfg, 0u, Modules::DrawCount, [] (Modules& game) {
+    for (uint32_t i = 0u; i < 5u; i++)
+      game.create(MtlShaderStage::Vertex, 900u + i);
+  });
+  CHECK(!r.byFactory && !r.hits && r.stats.shadersWritten == all);
+  const Bytes first = readFile(store);
+  CHECK(storeOf(first).size() == all);
+
+  // Session 2: every pipeline is built before the game creates any shader. Its create calls then
+  // find those modules, so its draws have the same library handles and hit; nothing is made twice.
+  r = storeSession(cfg, 0u, Modules::DrawCount, [&] (Modules& game) {
+    CHECK(game.byFactory == all && game.modules.size() == all);
+    CHECK(game.sc->stats().built == Modules::DrawCount);
+    game.create(MtlShaderStage::Vertex, 100u);
+    CHECK(game.modules.size() == all);
+  });
+  CHECK(r.hits == Modules::DrawCount && !r.stats.misses && r.stats.built == Modules::DrawCount);
+  CHECK(r.stats.storedShaders == all && r.stats.shadersPrewarmed == all);
+  CHECK(!r.stats.shadersWritten && readFile(store) == first);   // nothing new: not rewritten
+  CHECK(!exists(cfg.file + ".prewarm"));
+
+  // Without prewarm threads there is nothing to create them for.
+  r = storeSession(storeConfig(cfg.file.substr(0u, cfg.file.rfind('/')), 0u));
+  CHECK(!r.byFactory && !r.hits && readFile(store) == first);
+
+  // Other shader options give every shader another identity: theirs aren't created, and stay.
+  {
+    MtlStateCacheConfig other = cfg;
+    other.shaderOptions = { 1u, 1u, 0u };
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, other);
+    Modules game(sc.ptr());
+    sc->setShaderFactory(game.factory());
+    CHECK(waitFor([&] { return sc->stats().storeLoaded; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sc->shutdown();
+    CHECK(!game.byFactory && sc->stats().storedShaders == all && readFile(store) == first);
+  }
+
+  // A pipeline that lacks a shader doesn't bring in the other one; a new pipeline adds its own.
+  const std::string dir = tempDir();
+  const MtlStateCacheConfig part = storeConfig(dir);
+  storeSession(part, 0u, 1u);
+  r = storeSession(part, 0u, 2u);
+  CHECK(r.byFactory == 2u && r.hits == 1u && storeOf(readFile(part.file + ".shaders")).size() == 4u);
+  std::vector<StoredShader> kept;
+  const Bytes data = readFile(part.file + ".shaders");
+  const Bytes missing = shaderCode(Modules::draw(1u).ps);
+  for (const StoredShader& s : storeOf(data)) {
+    if (!(s.ref == storedShader(missing, 1u).ref))
+      kept.push_back(s);
+  }
+  uint32_t written = 0u, capped = 0u;
+  writeFile(part.file + ".shaders", serializeShaders(kept, DefaultShaderStoreBytes, written, capped));
+  r = storeSession(part, 0u, 2u);
+  CHECK(written == 3u && r.byFactory == 2u && r.hits >= 1u);
+  CHECK(storeOf(readFile(part.file + ".shaders")).size() == 4u);   // stored again
+}
+
+// Damage costs the damaged shaders' prewarm, no more, and the next write repairs it.
+static void testShaderStoreDamage() {
+  const MtlStateCacheConfig cfg = storeConfig(tempDir());
+  const std::string store = cfg.file + ".shaders";
+  storeSession(cfg);
+  const Bytes good = readFile(store);
+  const size_t all = Modules::VsCount + Modules::PsCount;
+
+  auto run = [&] (const Bytes& bytes, size_t usable) {
+    writeFile(store, bytes);
+    const auto r = storeSession(cfg);
+    CHECK(r.stats.storedShaders == usable && r.byFactory <= usable && r.stats.failed == 0u);
+    CHECK(usable != all || r.hits == Modules::DrawCount);
+    CHECK(r.stats.hits + r.stats.misses + r.stats.late == Modules::DrawCount);
+    CHECK(storeOf(readFile(store)).size() == all);
+  };
+
+  Bytes f = good;
+  f[ShaderStoreHeaderSize + 60u] ^= 0x10u;
+  run(f, all - 1u);
+
+  auto shaders = storeOf(good);
+  shaders[1].ref.sha[0] ^= 1u;
+  uint32_t written = 0u, capped = 0u;
+  run(serializeShaders(shaders, DefaultShaderStoreBytes, written, capped), all - 1u);
+
+  f = good;
+  f.resize(f.size() - 1u);
+  run(f, all - 1u);
+  run(Bytes(good.begin(), good.begin() + 20u), 0u);
+  run(Bytes(500u, 0x5au), 0u);
+  run({ }, 0u);
+  run(good, all);
+}
+
+static void testShaderStoreCap() {
+  // The file: the shaders of the pipelines used last stay, whoever wrote them.
+  MtlStateCacheConfig cfg = storeConfig(tempDir());
+  cfg.shaderStoreBytes = 2000u;
+  storeSession(cfg, 0u, 5u);
+  const Bytes before = readFile(cfg.file + ".shaders");
+  CHECK(!before.empty() && before.size() <= 2000u);
+  storeSession(cfg, 10u, 15u);
+  const Bytes after = readFile(cfg.file + ".shaders");
+  CHECK(after.size() <= 2000u && after != before);
+  bool found = false;
+  const Bytes newest = shaderCode(Modules::draw(10u).ps);
+  for (const StoredShader& s : storeOf(after))
+    found |= s.ref == storedShader(newest, 1u).ref;
+  CHECK(found);
+
+  // Memory, one shader's size, and sizes that aren't whole DWORDs.
+  FakeBackend be;
+  cfg = storeConfig(tempDir());
+  cfg.shaderStoreBytes = MaxStoredShaderBytes + 4u;
+  std::string line;
+  captureInfo = [&] (const std::string& m) {   // the writer thread's, joined by shutdown()
+    if (m.find("STATECACHE shaders write ") == 0u)
+      line = m;
+  };
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  waitLoaded(sc.ptr());
+  Modules game(sc.ptr());
+  const Bytes large(MaxStoredShaderBytes, 1u), tooLarge(MaxStoredShaderBytes + 4u, 2u), odd(63u, 3u);
+  for (const Bytes* b : { &tooLarge, &odd, &large })
+    game.create(MtlShaderStage::Fragment, b->data(), b->size());
+  game.render(be, 0u, 1u);   // no room left for its two shaders
+  sc->shutdown();
+  captureInfo = nullptr;
+  CHECK(line.empty() && !exists(cfg.file + ".shaders"));
+}
+
+// Files a newer d9mt wrote stay byte for byte: with its state cache, the store too.
+static void testShaderStoreNewer() {
+  const MtlStateCacheConfig cfg = storeConfig(tempDir());
+  const std::string store = cfg.file + ".shaders";
+  storeSession(cfg, 0u, 20u);
+  const Bytes cache = readFile(cfg.file), shaders = readFile(store);
+
+  Bytes newer = cache;
+  newer[8] = uint8_t(FormatVersion + 1u);
+  writeFile(cfg.file, newer);
+  auto r = storeSession(cfg);
+  CHECK(!r.byFactory && !r.hits && !r.stats.storedShaders && !r.stats.shadersWritten);
+  CHECK(readFile(cfg.file) == newer && readFile(store) == shaders);
+
+  // Only the store is newer: the cache works as without one.
+  writeFile(cfg.file, cache);
+  newer = shaders;
+  newer[8] = uint8_t(ShaderStoreVersion + 1u);
+  writeFile(store, newer);
+  r = storeSession(cfg);
+  CHECK(!r.byFactory && r.stats.entries == Modules::DrawCount && r.stats.writes);
+  CHECK(readFile(store) == newer);
+}
+
+// The crash-loop guard covers the creation of stored shaders, before any pipeline is in flight.
+static void testShaderStoreGuard() {
+  const MtlStateCacheConfig cfg = storeConfig(tempDir());
+  const std::string marker = cfg.file + ".prewarm", store = cfg.file + ".shaders";
+  storeSession(cfg);
+
+  {
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    std::atomic<bool> marked = { false };
+    sc->setShaderFactory([&] (MtlShaderStage, const void*, size_t) -> bool {
+      if (exists(marker))
+        marked = true;
+      throw std::runtime_error("a factory that fails");
+    });
+    CHECK(waitFor([&] { return marked.load(); }));
+    CHECK(waitFor([&] { return !exists(marker); }));   // nothing got ready: removed again
+    sc->shutdown();
+    CHECK(!sc->stats().shadersPrewarmed);
+  }
+
+  auto trips = [&] (int n) {
+    const std::string text = "d9mt-prewarm 1\ntrips " + std::to_string(n) + "\n";
+    writeFile(marker, Bytes(text.begin(), text.end()));
+  };
+
+  // Third trip in a row: a session without prewarm creates none. Sixth: the store goes with
+  // the cache file.
+  trips(2);
+  auto r = storeSession(cfg);
+  CHECK(r.stats.prewarmOff && !r.byFactory && !r.hits && exists(store));
+  trips(5);
+  r = storeSession(cfg, 0u, 1u);
+  CHECK(r.stats.fileDropped && !r.byFactory && storeOf(readFile(store)).size() == 2u);
+}
+
+static void testShaderStoreThreads() {
+  const MtlStateCacheConfig cfg = storeConfig(tempDir());
+  storeSession(cfg);
+
+  // The game creates the same shaders and draws while they are being created and prewarmed.
+  for (int i = 0; i < 20; i++) {
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    Modules game(sc.ptr());
+    sc->setShaderFactory(game.factory());
+    if (i & 1)
+      CHECK(waitFor([&] { return game.byFactory > uint32_t(i / 2); }));
+    game.render(be);
+    CHECK(game.modules.size() == Modules::VsCount + Modules::PsCount);
+    CHECK(sc->waitPrewarmIdle(10000u));
+    sc->shutdown();
+    CHECK(!sc->stats().failed && sc->stats().ringDrops == 0u);
+    CHECK(!exists(cfg.file + ".prewarm"));
+  }
+
+  // Teardown at any point: during a create it waits for that one only, and no later one starts.
+  std::atomic<bool> inside = { false }, release = { false };
+  std::atomic<uint32_t> calls = { 0u };
+  FakeBackend be;
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  sc->setShaderFactory([&] (MtlShaderStage, const void*, size_t) {
+    calls++;
+    inside = true;
+    while (!release)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return true;
+  });
+  CHECK(waitFor([&] { return inside.load(); }));
+  std::thread down([&] { sc->shutdown(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  release = true;
+  down.join();
+  CHECK(calls == 1u && !exists(cfg.file + ".prewarm"));
+
+  // Shut down right away, with and without a factory.
+  for (int i = 0; i < 20; i++) {
+    Rc<MtlStateCache> c = new MtlStateCache(&be, cfg);
+    Modules game(c.ptr());
+    if (i & 1)
+      c->setShaderFactory(game.factory());
+    std::this_thread::sleep_for(std::chrono::microseconds(100 * i));
+    c->shutdown();
+    CHECK(!exists(cfg.file + ".prewarm"));
+  }
+}
+
 static uint32_t g_benchRounds = 200u;   // state_cache_test bench [rounds]
 
 static int benchRecord() {
@@ -2980,6 +3478,13 @@ int main(int argc, char** argv) {
   testJournalConcurrentAppend();
   testJournalLock();
   testJournalTwoProcesses();
+  testShaderStoreFormat();
+  testShaderStoreSessions();
+  testShaderStoreDamage();
+  testShaderStoreCap();
+  testShaderStoreNewer();
+  testShaderStoreGuard();
+  testShaderStoreThreads();
 
   if (g_failures) {
     std::printf("state_cache_test: %d FAILED\n", g_failures);

@@ -201,6 +201,12 @@ they survive a kill or `ExitProcess` (`docs/state-cache-journal.md`).
 A read-only state cache file (`D9MT_STATE_CACHE_SEED`) whose pipelines are added to the player's own
 cache at load, where it doesn't have them (`docs/state-cache.md` §3).
 
+**Shader store**
+`<file>.shaders`: the bytecode of the shaders the recorded pipelines use, kept only with
+`D9MT_STATE_CACHE_SHADER_STORE=1` so the prewarm can start before the game creates them. Local to the
+player's Mac, never distributed (`docs/state-cache.md` §3).
+_Avoid_: “shader cache” (that is the AIR cache).
+
 **Key signature**
 The state cache file's hash of `RenderPsoKey`'s layout and a mapping version; a mismatch drops the
 file's entries, so a bump resets every player's state cache (`docs/state-cache.md` §2).

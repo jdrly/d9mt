@@ -150,7 +150,7 @@ with the scaled present in bindbench, `D9MT_METALFX=1`, `MTL_DEBUG_LAYER=1` and
 
 `scripts/test-state-cache.sh` runs the pipeline state cache tests (file
 format, corruption, versions, cap, record → load → prewarm with a fake
-backend), plain and under ThreadSanitizer, plus the render-thread cost of
+backend, the opt-in shader store), plain and under ThreadSanitizer, plus the render-thread cost of
 recording; it needs DXVK's native headers like `test-compile-mt.sh`.
 `scripts/run-statecache-bench.sh` runs `test/code_statecache.c`, a synthetic
 SWTOR-like many-pipeline workload, under Wine with every cache in a scratch

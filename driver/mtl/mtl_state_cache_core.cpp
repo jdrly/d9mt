@@ -3,6 +3,7 @@
 #include "../backend/mtl_pso_key.h"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace dxvk::statecache {
 
@@ -469,13 +470,60 @@ namespace dxvk::statecache {
   }
 
 
+  bool prewarmable(const Entry& e, uint32_t session) {
+    return entryValid(e) && e.lastSession <= session && session - e.lastSession <= PrewarmSessions;
+  }
+
+
+  std::vector<ShaderRef> shadersByUse(const std::vector<Entry>& entries) {
+    std::vector<const Entry*> order;
+    order.reserve(entries.size());
+    for (const Entry& e : entries)
+      order.push_back(&e);
+    std::stable_sort(order.begin(), order.end(),
+      [] (const Entry* a, const Entry* b) { return moreRecentlyUsed(*a, *b); });
+
+    std::vector<ShaderRef> out;
+    std::unordered_set<ShaderRef, ShaderRefHash> seen;
+    for (const Entry* e : order) {
+      for (const ShaderRef& ref : { vsRef(*e), psRef(*e) }) {
+        if (ref.origin == uint8_t(Origin::D3D9) && seen.insert(ref).second)
+          out.push_back(ref);
+      }
+    }
+    return out;
+  }
+
+
+  std::vector<ShaderRef> shadersToPrewarm(const std::vector<Entry>& entries, uint32_t session,
+                                          const std::function<bool(const ShaderRef&)>& available) {
+    std::vector<const Entry*> order;
+    for (const Entry& e : entries) {
+      if (prewarmable(e, session) && available(vsRef(e)) && (!e.psOrigin || available(psRef(e))))
+        order.push_back(&e);
+    }
+    std::stable_sort(order.begin(), order.end(),
+      [] (const Entry* a, const Entry* b) { return lowerPriority(*b, *a); });
+
+    std::vector<ShaderRef> out;
+    std::unordered_set<ShaderRef, ShaderRefHash> seen;
+    for (const Entry* e : order) {
+      for (const ShaderRef& ref : { vsRef(*e), psRef(*e) }) {
+        if (ref.origin == uint8_t(Origin::D3D9) && seen.insert(ref).second)
+          out.push_back(ref);
+      }
+    }
+    return out;
+  }
+
+
   void PrewarmIndex::build(const std::vector<Entry>& entries, uint32_t session) {
     m_pending.clear();
     m_byShader.clear();
     m_ready.clear();
 
     for (const Entry& e : entries) {
-      if (!entryValid(e) || e.lastSession > session || session - e.lastSession > PrewarmSessions)
+      if (!prewarmable(e, session))
         continue;
 
       const uint32_t idx = uint32_t(m_pending.size());

@@ -157,6 +157,8 @@ namespace dxvk {
     BindFFUbershader<D3D9ShaderType::PixelShader>();
 
     m_unlockAdditionalFormats = m_parent->HasFormatsUnlocked();
+
+    StartShaderStore();
   }
 
 
@@ -8430,9 +8432,35 @@ namespace dxvk {
       return;
     }
 
+    if (config.shaderStore) {
+      // What CreateShaderModule hashes after the bytecode.
+      static_assert(sizeof(m_shaderOptions) <= statecache::MaxShaderOptionBytes);
+      const uint8_t* options = reinterpret_cast<const uint8_t*>(&m_shaderOptions);
+      config.shaderOptions.assign(options, options + sizeof(m_shaderOptions));
+    }
+
     m_stateCache = new MtlStateCache(backend, config);
     m_dxvkDevice->setStateCache(m_stateCache);
     m_ffModules.AnnounceToStateCache(m_stateCache.ptr());
+  }
+
+
+  void D3D9DeviceEx::StartShaderStore() {
+    if (m_stateCache == nullptr || !m_stateCache->storesShaders())
+      return;
+
+    // The module goes into the module set, which keeps it for the device's lifetime. The game's
+    // own create call finds it there by the same key and gets the same program: nothing is
+    // compiled twice, and its draws have the prewarmed pipelines' library handles. The factory
+    // reads only members that don't change after the constructor, besides the module set (which
+    // has its lock), and ~D3D9DeviceEx joins its thread before any of them goes.
+    m_stateCache->setShaderFactory([this] (MtlShaderStage stage, const void* pCode, size_t size) {
+      D3D9CommonShader module;
+      size_t length = 0u;
+      return SUCCEEDED(CreateShaderModule(&module, &length,
+        stage == MtlShaderStage::Vertex ? D3D9ShaderType::VertexShader : D3D9ShaderType::PixelShader,
+        static_cast<const DWORD*>(pCode), size));
+    });
   }
 
 
@@ -8447,12 +8475,14 @@ namespace dxvk {
           D3D9CommonShader*       pShaderModule,
           size_t*                 pBytecodeLength,
           D3D9ShaderType          ShaderType,
-    const DWORD*                  pShaderBytecode) {
+    const DWORD*                  pShaderBytecode,
+          size_t                  KnownLength) {
 
     if (!pShaderBytecode)
       return D3DERR_INVALIDCALL;
 
-    dxbc_spv::util::ByteReader reader(pShaderBytecode, std::numeric_limits<size_t>::max());
+    dxbc_spv::util::ByteReader reader(pShaderBytecode,
+      KnownLength ? KnownLength : std::numeric_limits<size_t>::max());
 
     D3D9ShaderAnalysis analysis(reader, CanSWVP());
 
@@ -8464,6 +8494,11 @@ namespace dxvk {
     auto info = analysis.GetShaderInfo();
 
     size_t bytecodeLength = analysis.GetLength();
+
+    if (unlikely(KnownLength && bytecodeLength != KnownLength)) {
+      Logger::err("CreateShaderModule: Bytecode does not have its stored length");
+      return D3DERR_INVALIDCALL;
+    }
 
     if (unlikely(ShaderType != D3D9ShaderType(info.getType()))) {
       Logger::err("CreateShaderModule: Bytecode does not match shader stage");

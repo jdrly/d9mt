@@ -1344,7 +1344,8 @@ namespace dxvk {
             D3D9CommonShader*     pShaderModule,
             size_t*               pLength,
             D3D9ShaderType        ShaderType,
-      const DWORD*                pShaderBytecode);
+      const DWORD*                pShaderBytecode,
+            size_t                KnownLength = 0u);   // 0: up to the end token
 
     inline uint32_t GetUPDataSize(uint32_t vertexCount, uint32_t stride) {
       return vertexCount * stride;
@@ -1562,6 +1563,10 @@ namespace dxvk {
     void InitShaderOptions();
 
     void InitStateCache();
+
+    /// Lets the state cache create stored shaders ahead of the game. Last in
+    /// the constructor: they are created on the state cache's writer thread.
+    void StartShaderStore();
 
     static uint32_t GetTextureStageArgMask(
             D3DTEXTUREOP          Op);
