@@ -17,6 +17,7 @@ Writes the driver's own definitions, unchanged, each with a #line back to its so
   color_fill.inc      ColorFill's upload of a compressed fill (d3d9/d3d9_device.cpp)
   update_texture.inc  UpdateTexture's copies and what follows them (d3d9/d3d9_device.cpp)
   preload.inc         the PreLoad functions (d3d9/d3d9_common_buffer.cpp, d3d9/d3d9_common_texture.cpp)
+  bridge.inc          the D3D8 bridge's UpdateTextureFromBuffer (d3d9/d3d9_bridge.cpp)
   range.inc           struct D3D9Range (d3d9/d3d9_common_buffer.h)
   buffer_state.inc    D3D9CommonBuffer's DiscardMapSlice, SetUploadPending and NeedsUpload
                       (d3d9/d3d9_common_buffer.h)
@@ -121,7 +122,9 @@ def main():
     (out / "update_texture.inc").write_text(device.text(
         device.find("for (uint32_t a = 0; a < arraySlices; a++) {"), device.find("MarkTextureMipsDirty(dstTexInfo);")))
     (out / "lock_readback.inc").write_text(device.text(
-        device.find("bool renderable = desc.Usage"), device.find("pResource->SetNeedsReadback(Subresource, false);")))
+        device.find("bool renderable = desc.Usage"), device.find("needsReadback &= pResource->GetImage()")))
+    (out / "bridge.inc").write_text(
+        Source(drv / "d3d9/d3d9_bridge.cpp").block("HRESULT DxvkD3D8Bridge::UpdateTextureFromBuffer("))
     texture = Source(drv / "d3d9/d3d9_common_texture.cpp")
     (out / "preload.inc").write_text(
         Source(drv / "d3d9/d3d9_common_buffer.cpp").block("void D3D9CommonBuffer::PreLoad() {")
@@ -149,7 +152,8 @@ def main():
     if len(draws) != 5:
         fail(f"{len(draws)} PrepareDraw callers, expected 5")
     for m in draws:
-        if [g.strip() for g in m.groups()] != ["HRESULT hr =", "if (unlikely(FAILED(hr)))", "return hr;"]:
+        if [g.strip() for g in m.groups()] not in (
+                [hr, "if (unlikely(FAILED(hr)))", "return hr;"] for hr in ("HRESULT hr =", "hr =")):
             fail(f"the draw at line {text.count(chr(10), 0, m.start()) + 1} goes on after a failed PrepareDraw")
 
 

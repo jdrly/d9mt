@@ -1,6 +1,7 @@
 #include "util_unmap.h"
 
 #include "./log/log.h"
+#include "util_likely.h"
 
 #ifdef _WIN32
 #include "./com/com_include.h"
@@ -43,7 +44,7 @@ namespace dxvk {
     GetSystemInfo(&sysInfo);
 
     result = sysInfo.dwAllocationGranularity;
-    result = std::max(result, uint32_t(DxvkPageAllocator::PageSize));
+    result = std::max(result, size_t(DxvkPageAllocator::PageSize));
 
     s_granularity.store(result, std::memory_order_relaxed);
     return result;
@@ -186,14 +187,24 @@ namespace dxvk {
 
           auto& page = chunk.pages.at(pageLo);
 
-          if (!(page.mapCount++))
+          if (!page.mapCount)
             page.mapPtr = chunk.file.map(chunkOffset - pageOffset, pageSize);
 
-          allocInfo.mapPtr = reinterpret_cast<char*>(page.mapPtr) + pageOffset;
+          if (page.mapPtr) {
+            page.mapCount++;
+            allocInfo.mapPtr = reinterpret_cast<char*>(page.mapPtr) + pageOffset;
+          }
         } else {
           auto mapPtr = chunk.file.map(pageLo * pageSize, (pageHi - pageLo + 1u) * pageSize);
-          allocInfo.mapPtr = reinterpret_cast<char*>(mapPtr) + pageOffset;
+          if (mapPtr)
+            allocInfo.mapPtr = reinterpret_cast<char*>(mapPtr) + pageOffset;
         }
+      }
+
+      // A failed view leaves the allocation unmapped, so that the next call tries again.
+      if (unlikely(!allocInfo.mapPtr)) {
+        allocInfo.mapCount = 0u;
+        m_memoryMapped -= allocInfo.size;
       }
     }
 

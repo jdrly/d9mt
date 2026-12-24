@@ -186,7 +186,7 @@ namespace dxvk {
     }
 
     explicit operator bool () const {
-      return m_allocation > 0;;
+      return m_allocation >= 0;
     }
 
   private:

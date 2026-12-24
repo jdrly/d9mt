@@ -1148,7 +1148,8 @@ namespace dxvk {
                        || dstTexExtent.width > srcTexExtent.width
                        || dstTexExtent.height > srcTexExtent.height;
 
-    dstTexInfo->CreateBuffer(clearDst, dstTexInfo->GetTotalSize());
+    if (unlikely(!dstTexInfo->CreateBuffer(clearDst, dstTexInfo->GetTotalSize())))
+      return D3DERR_OUTOFVIDEOMEMORY;
     MtlBufferSlice dstBufferSlice      = dstTexInfo->GetBufferSlice(dst->GetSubresource());
     Rc<MtlTexture> srcImage              = srcTexInfo->GetImage();
     const MtlFormatInfo* srcFormatInfo = lookupFormatInfo(srcImage->info().format);
@@ -3220,10 +3221,12 @@ namespace dxvk {
     int32_t baseVertexIndex = 0;
     uint32_t vertexCount    = GetVertexCount(PrimitiveType, PrimitiveCount);
 
-    UploadPerDrawData(StartVertex, vertexCount, firstIndex, 0,
+    HRESULT hr = UploadPerDrawData(StartVertex, vertexCount, firstIndex, 0,
       baseVertexIndex, &dynamicSysmemVBOs, nullptr);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
-    HRESULT hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, false);
+    hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, false);
     if (unlikely(FAILED(hr)))
       return hr;
 
@@ -3277,20 +3280,22 @@ namespace dxvk {
     uint32_t indexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
     const UINT apiStartIndex = StartIndex;
 
-    UploadPerDrawData(MinVertexIndex, NumVertices, StartIndex, indexCount,
+    HRESULT hr = UploadPerDrawData(MinVertexIndex, NumVertices, StartIndex, indexCount,
       BaseVertexIndex, &dynamicSysmemVBOs, &dynamicSysmemIBO);
+    if (unlikely(FAILED(hr)))
+      return hr;
 
     // Metal has no fan: the draw reads the expanded list, the bound index buffer
     // comes back with the next draw (#187).
     const bool isFan = PrimitiveType == D3DPT_TRIANGLEFAN;
     if (unlikely(isFan)) {
-      indexCount = BindIndexedFanAsList(apiStartIndex, PrimitiveCount);
-      if (!indexCount)
-        return D3D_OK;
+      hr = BindIndexedFanAsList(apiStartIndex, PrimitiveCount, indexCount);
+      if (unlikely(FAILED(hr)) || !indexCount)
+        return hr;
       StartIndex = 0u;
     }
 
-    HRESULT hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO && !isFan, true);
+    hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO && !isFan, true);
     if (unlikely(FAILED(hr)))
       return hr;
 
@@ -3358,6 +3363,9 @@ namespace dxvk {
     const uint32_t bufferSize = GetUPBufferSize(vertexCount, VertexStreamZeroStride);
 
     auto upSlice = AllocUPBuffer(bufferSize);
+    if (unlikely(upSlice.mapPtr == nullptr))
+      return D3DERR_OUTOFVIDEOMEMORY;
+
     FillUPVertexBuffer(upSlice.mapPtr, pVertexStreamZeroData, dataSize, bufferSize);
 
     EmitCs([this,
@@ -3428,6 +3436,9 @@ namespace dxvk {
     const uint32_t upSize = vertexBufferSize + indicesSize;
 
     auto upSlice = AllocUPBuffer(upSize);
+    if (unlikely(upSlice.mapPtr == nullptr))
+      return D3DERR_OUTOFVIDEOMEMORY;
+
     uint8_t* data = reinterpret_cast<uint8_t*>(upSlice.mapPtr);
     FillUPVertexBuffer(data, pVertexStreamZeroData, vertexDataSize, vertexBufferSize);
     if (unlikely(isFan))
@@ -3508,7 +3519,7 @@ namespace dxvk {
     bool dynamicSysmemVBOs;
     uint32_t firstIndex     = 0;
     int32_t baseVertexIndex = 0;
-    UploadPerDrawData(
+    HRESULT hr = UploadPerDrawData(
       SrcStartIndex,
       VertexCount,
       firstIndex,
@@ -3517,8 +3528,10 @@ namespace dxvk {
       &dynamicSysmemVBOs,
       nullptr
     );
+    if (unlikely(FAILED(hr)))
+      return hr;
 
-    HRESULT hr = PrepareDraw(D3DPT_FORCE_DWORD, !dynamicSysmemVBOs, false);
+    hr = PrepareDraw(D3DPT_FORCE_DWORD, !dynamicSysmemVBOs, false);
     if (unlikely(FAILED(hr)))
       return hr;
 
@@ -4924,24 +4937,30 @@ namespace dxvk {
   D3D9BufferSlice D3D9DeviceEx::AllocUPBuffer(MtlDeviceSize size) {
     constexpr MtlDeviceSize UPBufferSize = 1 << 20;
 
+    auto isUsable = [] (const Rc<MtlAllocation>& storage) {
+      return storage != nullptr && storage->handle && storage->mapPtr != nullptr;
+    };
+
     if (unlikely(m_upBuffer == nullptr || size > UPBufferSize)) {
       MtlBufferCreateInfo info;
       info.size      = std::max(UPBufferSize, size);
       info.usage     = MtlUsage::VertexBuffer | MtlUsage::IndexBuffer;
       info.cpuAccess = MtlCpuAccess::Write;
       info.category  = MtlMemCategory::UP;
+      info.requireHostMemory = true;
 
       Rc<MtlBuffer> buffer = m_dxvkDevice->createBuffer(info);
-      void* mapPtr = buffer->mapPtr(0);
+      if (unlikely(buffer == nullptr || !isUsable(buffer->storage())))
+        return D3D9BufferSlice();
 
       if (size <= UPBufferSize) {
         m_upBuffer = std::move(buffer);
         m_upBufferAllocation = m_upBuffer->storage();
-        m_upBufferMapPtr = mapPtr;
+        m_upBufferMapPtr = m_upBufferAllocation->mapPtr;
       } else {
         D3D9BufferSlice result;
+        result.mapPtr = buffer->mapPtr(0);
         result.slice = MtlBufferSlice(std::move(buffer), 0, size);
-        result.mapPtr = mapPtr;
         return result;
       }
     }
@@ -4949,7 +4968,9 @@ namespace dxvk {
     MtlDeviceSize alignedSize = align(size, CACHE_LINE_SIZE);
 
     if (unlikely(m_upBufferOffset + alignedSize > UPBufferSize)) {
-      auto slice = m_upBuffer->allocateStorage();
+      auto slice = m_upBuffer->tryAllocateStorage();
+      if (unlikely(!isUsable(slice)))
+        return D3D9BufferSlice();
 
       m_upBufferOffset = 0;
       m_upBufferAllocation = slice;
@@ -5269,13 +5290,21 @@ namespace dxvk {
       || (renderable && !pResource->NeedsUpload(Subresource));
 
     needsReadback &= pResource->GetImage() != nullptr || !(Flags & D3DLOCK_DISCARD);
-    pResource->SetNeedsReadback(Subresource, false);
 
-    if (unlikely(pResource->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED || needsReadback)) {
-      pResource->CreateBuffer(!needsReadback, pResource->GetTotalSize());
+    const bool needsBuffer = pResource->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED || needsReadback;
+
+    void* mapPtr = nullptr;
+    if (likely(!needsBuffer || pResource->CreateBuffer(!needsReadback, pResource->GetTotalSize())))
+      mapPtr = pResource->GetData(Subresource);
+
+    // The readback is still due: the next Lock that gets the memory does it.
+    if (unlikely(mapPtr == nullptr)) {
+      UnmapTextures();
+      pLockedBox->pBits = nullptr;
+      return D3DERR_OUTOFVIDEOMEMORY;
     }
 
-    void* mapPtr = pResource->GetData(Subresource);
+    pResource->SetNeedsReadback(Subresource, false);
 
     if (unlikely(needsReadback)) {
 
@@ -5891,7 +5920,7 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::UploadPerDrawData(
+  HRESULT D3D9DeviceEx::UploadPerDrawData(
           UINT&                   FirstVertexIndex,
           UINT                    NumVertices,
           UINT&                   FirstIndex,
@@ -5912,7 +5941,7 @@ namespace dxvk {
       *pDynamicIBO = dynamicSysmemIBO;
 
     if (likely(!dynamicSysmemVBOs && !dynamicSysmemIBO))
-      return;
+      return D3D_OK;
 
     uint32_t vertexBuffersToUpload;
     if (likely(dynamicSysmemVBOs))
@@ -5998,10 +6027,12 @@ namespace dxvk {
       if (pDynamicIBO)
         *pDynamicIBO = false;
 
-      return;
+      return D3D_OK;
     }
 
     auto upSlice = AllocUPBuffer(totalUpBufferSize);
+    if (unlikely(upSlice.mapPtr == nullptr))
+      return D3DERR_OUTOFVIDEOMEMORY;
 
     if (dynamicSysmemVBOs) {
       for (uint32_t i : bit::BitMask(vertexBuffersToUpload)) {
@@ -6072,20 +6103,25 @@ namespace dxvk {
 
       FirstIndex = 0;
     }
+
+    return D3D_OK;
   }
 
 
-  uint32_t D3D9DeviceEx::BindIndexedFanAsList(
+  HRESULT D3D9DeviceEx::BindIndexedFanAsList(
           UINT                    StartIndex,
-          UINT                    PrimitiveCount) {
+          UINT                    PrimitiveCount,
+          uint32_t&               IndexCount) {
+    IndexCount = 0u;
+
     D3D9CommonBuffer* ibo = GetCommonBuffer(m_state.indices);
     if (unlikely(ibo == nullptr))
-      return 0u;
+      return D3D_OK;
 
     // The CPU copy holds what the app wrote by now; index buffers have no GPU writes.
     const Rc<MtlAllocation> mapped = ibo->GetMappedSlice();
     if (unlikely(mapped == nullptr || mapped->mapPtr == nullptr))
-      return 0u;
+      return D3D_OK;
 
     const uint32_t indexSize = ibo->Desc()->Format == D3D9Format::INDEX16 ? 2u : 4u;
     const uint64_t offset    = uint64_t(StartIndex) * indexSize;
@@ -6093,9 +6129,12 @@ namespace dxvk {
     const uint32_t count     = fan::triangles(PrimitiveCount,
       offset < size ? (size - offset) / indexSize : 0u);
     if (unlikely(!count))
-      return 0u;
+      return D3D_OK;
 
     auto upSlice = AllocUPBuffer(MtlDeviceSize(count) * 3u * indexSize);
+    if (unlikely(upSlice.mapPtr == nullptr))
+      return D3DERR_OUTOFVIDEOMEMORY;
+
     fan::expand(upSlice.mapPtr,
       reinterpret_cast<const uint8_t*>(mapped->mapPtr) + offset, count, indexSize);
 
@@ -6106,7 +6145,8 @@ namespace dxvk {
       ctx->bindIndexBuffer(std::move(cBufferSlice), cIndexType);
     });
     m_dirty.set(D3D9DeviceDirtyFlag::IndexBuffer);
-    return 3u * count;
+    IndexCount = 3u * count;
+    return D3D_OK;
   }
 
 
