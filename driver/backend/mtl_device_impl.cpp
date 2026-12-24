@@ -433,7 +433,11 @@ namespace dxvk::backend {
     bufferInfo.options = storageOptions(info.cpuAccess);
     /* 32-bit process: CPU-visible backing must be allocated in our own
      * address space, not handed off to Metal. */
-    void* hostMem = info.cpuAccess != MtlCpuAccess::None ? hostAlloc(info.size) : nullptr;
+    const bool cpuVisible = info.cpuAccess != MtlCpuAccess::None;
+    void* hostMem = cpuVisible ? hostAlloc(info.size) : nullptr;
+    // The bridge takes a null pointer as a request for memory Metal owns.
+    if (unlikely(cpuVisible && !hostMem && info.requireHostMemory))
+      return nullptr;
     bufferInfo.memory.set(hostMem);
 
     obj_handle_t handle = MTLDevice_newBuffer(m_device.handle(), &bufferInfo);

@@ -2,6 +2,7 @@
 
 #include "../mtl/mtl_device.h"
 #include "../cs/dxvk_cs.h"
+#include "../util/util_error.h"
 
 #include "d3d9_buffer_tracking.h"
 #include "d3d9_device_child.h"
@@ -60,6 +61,12 @@ namespace dxvk {
 
     uint32_t min = 0;
     uint32_t max = 0;
+  };
+
+  // There is no memory for a new buffer, as opposed to a request that is invalid.
+  class D3D9BufferAllocationError : public DxvkError {
+  public:
+    using DxvkError::DxvkError;
   };
 
   class D3D9CommonBuffer {

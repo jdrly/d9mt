@@ -44,6 +44,9 @@ namespace dxvk {
     MtlUsage     usage      = MtlUsage::None;
     MtlCpuAccess cpuAccess  = MtlCpuAccess::None;
     MtlMemCategory category = MtlMemCategory::Other;
+    // For a caller that handles null: a failed host allocation of a CPU-visible buffer fails the
+    // creation (MtlBuffer::tryAllocateStorage is the same for a rename).
+    bool         requireHostMemory = false;
   };
 
   struct MtlImageCreateInfo {

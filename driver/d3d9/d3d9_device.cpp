@@ -796,6 +796,10 @@ namespace dxvk {
 
       return D3D_OK;
     }
+    catch (const D3D9BufferAllocationError& e) {
+      Logger::err(e.message());
+      return D3DERR_OUTOFVIDEOMEMORY;
+    }
     catch (const DxvkError & e) {
       Logger::err(e.message());
       return D3DERR_INVALIDCALL;
@@ -846,6 +850,10 @@ namespace dxvk {
         m_losableResourceCounter++;
 
       return D3D_OK;
+    }
+    catch (const D3D9BufferAllocationError& e) {
+      Logger::err(e.message());
+      return D3DERR_OUTOFVIDEOMEMORY;
     }
     catch (const DxvkError & e) {
       Logger::err(e.message());
