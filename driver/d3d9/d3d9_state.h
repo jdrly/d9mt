@@ -640,6 +640,23 @@ namespace dxvk {
       }
 
       return true;
+      #elif defined(DXVK_ARCH_ARM64)
+      auto* dstPtr = reinterpret_cast<      uint32_t*>(dstData);
+      auto* srcPtr = reinterpret_cast<const uint32_t*>(pConstantData);
+
+      uint32_t index = 0u;
+
+      while (index < Count
+          && vminvq_u32(vceqq_u32(vld1q_u32(srcPtr + 4u * index), vld1q_u32(dstPtr + 4u * index))) == ~0u)
+        index += 1u;
+
+      if (unlikely(index == Count))
+        return false;
+
+      for (; index < Count; index++)
+        vst1q_u32(dstPtr + 4u * index, vld1q_u32(srcPtr + 4u * index));
+
+      return true;
       #else
       size_t dataSize = Count * sizeof(*dstData);
 

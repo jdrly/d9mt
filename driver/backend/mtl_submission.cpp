@@ -79,6 +79,7 @@ uint64_t SubmissionTracker::onSubmit(obj_handle_t queue) {
 uint64_t SubmissionTracker::completedSerial() {
   prof::countEventRead();
   uint64_t value = MTLSharedEvent_signaledValue(m_event.handle());
+  D9MT_GPU_ACQUIRE();
 
   uint64_t cached = m_completedCache.load(std::memory_order_acquire);
   while (value > cached

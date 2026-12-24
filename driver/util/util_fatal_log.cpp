@@ -50,7 +50,13 @@ namespace dxvk::fatal {
 
     /** The modules a fault in the game usually comes from; any other address is printed raw. */
     constexpr const char* SnapshotNames[] = {
-      "d3d9.dll", "winemetal.dll", "ntdll.dll", "kernelbase.dll", "kernel32.dll", "user32.dll",
+      "d3d9.dll",
+      #if defined(__arm64ec__)
+      "d9mtmetal.dll",
+      #else
+      "winemetal.dll",
+      #endif
+      "ntdll.dll", "kernelbase.dll", "kernel32.dll", "user32.dll",
       "win32u.dll", "gdi32.dll", "ucrtbase.dll", "msvcrt.dll", "msvcp140.dll", "vcruntime140.dll",
       "vcruntime140_1.dll", "dxgi.dll", "dinput8.dll", "xinput1_3.dll",
     };

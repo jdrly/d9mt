@@ -8,6 +8,7 @@
 #   bash scripts/build-d9mtair.sh              # build only
 #   CX=<engine> BOTTLE=<name> bash scripts/build-d9mtair.sh --install
 #        # + install into a (dedicated) CrossOver engine copy and bottle
+#   ARCH=arm64 bash scripts/build-d9mtair.sh   # arm64 unix side in build/airlib-arm64: no PE dlls
 set -euo pipefail
 case "$#:${1-}" in
   0:|1:--install) ;;
@@ -16,7 +17,13 @@ esac
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$V2/airlib"
 DX="$V2/third_party/dxbc-spirv"
-OUT="$V2/build/airlib"
+case "${ARCH:-}" in
+  ''|x86|x64|x86_64) UNIX_ARCH=x86_64; OUT="$V2/build/airlib"; ARCH_FLAGS=() ;;
+  arm64)  # -ffp-contract=off: see build-bridge.sh
+    [ $# -eq 0 ] || { echo "FATAL: --install is for the x86_64 build" >&2; exit 64; }
+    UNIX_ARCH=arm64; OUT="$V2/build/airlib-arm64"; ARCH_FLAGS=(-ffp-contract=off) ;;
+  *) echo "FATAL: ARCH must be unset, x86, x64 or arm64, not '$ARCH'" >&2; exit 64 ;;
+esac
 OBJ="$OUT/obj"
 # D9MT_JOBS: the most compiles running at once; 1 compiles one TU at a time.
 JOBS="${D9MT_JOBS:-10}"
@@ -29,9 +36,9 @@ if [ -f "$V2/scripts/cache-env.sh" ]; then
   # shellcheck source=scripts/cache-env.sh
   source "$V2/scripts/cache-env.sh"
   d9mt_setup_ccache "$V2"
-  LLVM="$(d9mt_find_llvm "$V2")"
+  LLVM="$(d9mt_find_llvm "$V2" "$UNIX_ARCH")"
 else
-  LLVM="${D9MT_LLVM:-$V2/toolchains/llvm-x86_64}"
+  LLVM="${D9MT_LLVM:-$V2/toolchains/llvm-$UNIX_ARCH}"
 fi
 cd "$V2"
 mkdir -p "$OBJ"
@@ -39,23 +46,24 @@ mkdir -p "$OBJ"
 # Toolchain LLVM was built with LLVM_BUILD_TOOLS=Off (no llvm-config), so
 # flags/archives are spelled out (matches `llvm-config --libs bitwriter
 # core support` on a stock 15.0.7).
-[ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh first" >&2; exit 1; }
+[ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh (arm64: build-llvm-arm64.sh) first" >&2; exit 1; }
 
 LLVM_MAP_FLAGS=()
 if [[ "$LLVM" != "$V2/"* ]]; then
-  LLVM_MAP_FLAGS=("-ffile-prefix-map=$LLVM=./toolchains/llvm-x86_64")
+  LLVM_MAP_FLAGS=("-ffile-prefix-map=$LLVM=./toolchains/llvm-$UNIX_ARCH")
 fi
 if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
-  CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden "-ffile-prefix-map=$V2=."
+  CXXFLAGS=(-std=c++17 -O2 -arch "$UNIX_ARCH" -fvisibility=hidden "-ffile-prefix-map=$V2=."
             ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
             -I./third_party/dxbc-spirv -I. -I"$(d9mt_relpath "$V2" "$LLVM/include")"
             -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
 else
-  CXXFLAGS=(-std=c++17 -O2 -arch x86_64 -fvisibility=hidden -ffile-prefix-map="$V2=."
+  CXXFLAGS=(-std=c++17 -O2 -arch "$UNIX_ARCH" -fvisibility=hidden -ffile-prefix-map="$V2=."
             ${LLVM_MAP_FLAGS[@]+"${LLVM_MAP_FLAGS[@]}"}
             -I"$DX" -I"$V2" -I"$LLVM/include"
             -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
 fi
+CXXFLAGS+=(${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"})
 # Link the full archive set (built with no codegen targets, so it is lean);
 # ld64 dead-strips unused members. Explicit subsetting kept missing
 # transitive deps (MC/Analysis/Object behind BitcodeWriter's symtab path).
@@ -101,7 +109,10 @@ CORE_OBJS=(); compile CORE_OBJS "${IR_CORE[@]}" \
   "$V2/air/air_builder.cpp" "$V2/air/air_metallib.cpp"
 FRONT_OBJS=(); compile FRONT_OBJS "${FRONT[@]}"
 
-echo "[d9mtair] unix .so (x86_64: wine's unix side runs under Rosetta)"
+case "$UNIX_ARCH" in
+  x86_64) echo "[d9mtair] unix .so (x86_64: wine's unix side runs under Rosetta)" ;;
+  arm64) echo "[d9mtair] unix .so (arm64)" ;;
+esac
 if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
   "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c ./airlib/unix.cpp -o "$OBJ/airlib_unix.cpp.o"
   UNIX_INPUT="$OBJ/airlib_unix.cpp.o"
@@ -122,7 +133,7 @@ ___wine_unix_call_wow64_funcs
 EOF
 echo "  -> $OUT/d9mtair.so ($(wc -c < "$OUT/d9mtair.so") bytes)"
 
-echo "[d9mtair] loopback driver (x86_64 host)"
+echo "[d9mtair] loopback driver ($UNIX_ARCH host)"
 if [ "${#D9MT_CCACHE[@]}" -gt 0 ]; then
   "${D9MT_CCACHE[@]}" clang++ "${CXXFLAGS[@]}" -c ./airlib/loopback_main.cpp -o "$OBJ/airlib_loopback_main.cpp.o"
   LOOPBACK_INPUT="$OBJ/airlib_loopback_main.cpp.o"
@@ -133,6 +144,9 @@ clang++ "${CXXFLAGS[@]}" \
   "$LOOPBACK_INPUT" "${FRONT_OBJS[@]}" "${CORE_OBJS[@]}" \
   "${LLVM_LIBS[@]}" -lm -lpthread \
   -o "$OUT/airlib_loopback"
+
+# d3d9.dll reaches the compiler through the bridge, so an arm64 Wine needs no d9mtair PE dlls.
+if [ "$UNIX_ARCH" = arm64 ]; then echo "[d9mtair] done"; exit 0; fi
 
 echo "[d9mtair] ntdll import libs"
 # dlltool runs inside $OUT with relative names: it names the import library's members and

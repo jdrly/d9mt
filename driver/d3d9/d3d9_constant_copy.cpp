@@ -311,6 +311,16 @@ namespace dxvk {
 
       _mm_stream_ps(dstPtr[index].data, src0);
     }
+    #elif defined(DXVK_ARCH_ARM64)
+    for (uint32_t i = 0u; i < dstCount; i++) {
+      auto src = vld1q_f32(srcPtr[i].data);
+      auto bits = vreinterpretq_u32_f32(src);
+
+      if (FlushNan)
+        bits = vandq_u32(bits, vceqq_f32(src, src));
+
+      vst1q_u32(reinterpret_cast<uint32_t*>(dstPtr[i].data), bits);
+    }
     #else
     for (uint32_t i = 0u; i < dstCount; i++) {
       for (uint32_t j = 0u; j < 4u; j++) {
@@ -343,6 +353,12 @@ namespace dxvk {
 
     for (uint32_t i = 0u; i < range.count; i++)
       _mm_stream_si128(dstPtr + i, _mm_loadu_si128(srcPtr + i));
+    #elif defined(DXVK_ARCH_ARM64)
+    auto dstPtr = reinterpret_cast<      int32_t*>(args.intBuffer) + 4u * range.dstIndex;
+    auto srcPtr = reinterpret_cast<const int32_t*>(args.constIntApi) + 4u * range.srcIndex;
+
+    for (uint32_t i = 0u; i < range.count; i++)
+      vst1q_s32(dstPtr + 4u * i, vld1q_s32(srcPtr + 4u * i));
     #else
     std::memcpy(reinterpret_cast<Vector4i*>(args.intBuffer) + range.dstIndex,
       args.constIntApi + range.srcIndex, range.count * sizeof(Vector4i));
@@ -369,6 +385,12 @@ namespace dxvk {
       auto data = _mm_loadu_si128(reinterpret_cast<const __m128i*>(srcPtr + i));
       _mm_stream_si128(reinterpret_cast<__m128i*>(dstPtr + i), data);
     }
+    #elif defined(DXVK_ARCH_ARM64)
+    auto dstPtr = reinterpret_cast<      uint32_t*>(args.boolBuffer) + range.dstIndex;
+    auto srcPtr = reinterpret_cast<const uint32_t*>(args.constBoolApi) + range.srcIndex;
+
+    for (uint32_t i = 0u; i < range.count; i += 4u)
+      vst1q_u32(dstPtr + i, vld1q_u32(srcPtr + i));
     #else
     std::memcpy(reinterpret_cast<uint32_t*>(args.boolBuffer) + range.dstIndex,
       args.constBoolApi + range.srcIndex, range.count * sizeof(uint32_t));
@@ -386,6 +408,12 @@ namespace dxvk {
 
       for (uint32_t i = 0u; i < dstCount; i++)
         _mm_stream_si128(dstPtr + i, zero);
+      #elif defined(DXVK_ARCH_ARM64)
+      auto dstPtr = reinterpret_cast<uint8_t*>(dst) + start;
+      auto dstCount = (end - start) / 16u;
+
+      for (uint32_t i = 0u; i < dstCount; i++)
+        vst1q_u8(dstPtr + 16u * i, vdupq_n_u8(0u));
       #else
       std::memset(reinterpret_cast<char*>(dst) + start, 0, end - start);
       #endif

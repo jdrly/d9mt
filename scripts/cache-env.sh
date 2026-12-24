@@ -90,16 +90,16 @@ d9mt_relpath() {
   fi
 }
 
-d9mt_find_llvm() {
-  local root="$1"
+d9mt_find_llvm() {  # <checkout> [x86_64|arm64]
+  local root="$1" arch="${2:-x86_64}"
   if [ -n "${D9MT_LLVM:-}" ]; then
     printf '%s\n' "$D9MT_LLVM"
-  elif [ -f "$root/toolchains/llvm-x86_64/lib/libLLVMBitWriter.a" ]; then
-    printf '%s\n' "$root/toolchains/llvm-x86_64"
-  elif [ -f "$D9MT_CACHE_DIR/toolchains/llvm-x86_64/lib/libLLVMBitWriter.a" ]; then
-    printf '%s\n' "$D9MT_CACHE_DIR/toolchains/llvm-x86_64"
+  elif [ -f "$root/toolchains/llvm-$arch/lib/libLLVMBitWriter.a" ]; then
+    printf '%s\n' "$root/toolchains/llvm-$arch"
+  elif [ -f "$D9MT_CACHE_DIR/toolchains/llvm-$arch/lib/libLLVMBitWriter.a" ]; then
+    printf '%s\n' "$D9MT_CACHE_DIR/toolchains/llvm-$arch"
   else
-    printf '%s\n' "$root/toolchains/llvm-x86_64"
+    printf '%s\n' "$root/toolchains/llvm-$arch"
   fi
 }
 

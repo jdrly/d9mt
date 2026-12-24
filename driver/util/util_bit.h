@@ -6,7 +6,7 @@
   #if defined(__x86_64__) || defined(_M_X64) || defined(__e2k__)
     #define DXVK_ARCH_X86_64
   #endif
-#elif defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+#elif defined(__aarch64__) || defined(__arm64ec__) || defined(_M_ARM64) || defined(_M_ARM64EC)
   #define DXVK_ARCH_ARM64
 #endif
 
@@ -26,6 +26,8 @@
   #else
     #include <intrin.h>
   #endif
+#elif defined(DXVK_ARCH_ARM64)
+  #include <arm_neon.h>
 #endif
 
 #include "util_likely.h"
@@ -53,6 +55,16 @@ namespace dxvk::bit {
   template<typename T>
   T extract(T value, uint32_t fst, uint32_t lst) {
     return (value >> fst) & ~(~T(0) << (lst - fst + 1));
+  }
+
+  // uint32_t(f) with x86-64's result where C++ leaves it undefined: x86-64 converts to 64 bits
+  // (NaN and out of range give INT64_MIN) and keeps the low half, ARM saturates to 32 bits.
+  inline uint32_t floatToUint(float f) {
+    #if defined(DXVK_ARCH_ARM64)
+    return f >= -0x1p63f && f < 0x1p63f ? uint32_t(int64_t(f)) : 0u;
+    #else
+    return uint32_t(f);
+    #endif
   }
 
   template<typename T>

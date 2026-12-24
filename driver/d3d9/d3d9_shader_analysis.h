@@ -132,6 +132,18 @@ public:
     uint32_t bits1 = _mm_movemask_epi8(eq1);
 
     return bit::tzcnt(bits0 | (bits1 << 16u));
+    #elif defined(DXVK_ARCH_ARM64)
+    uint8x16_t compareMask = vdupq_n_u8(packed);
+
+    // Four bits per byte; tzcnt of an empty mask is 64
+    auto firstMatch = [compareMask] (const uint8_t* entries) {
+      uint8x16_t eq = vceqq_u8(compareMask, vld1q_u8(entries));
+      return bit::tzcnt(vget_lane_u64(vreinterpret_u64_u8(
+        vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0)) / 4u;
+    };
+
+    uint32_t index = firstMatch(&m_entries[0u]);
+    return index < 16u ? index : 16u + firstMatch(&m_entries[16u]);
     #else
     for (uint32_t i = 0u; i < SizeIndex; i++) {
       if (m_entries[i] == packed)

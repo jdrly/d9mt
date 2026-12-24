@@ -114,12 +114,13 @@ scripts/test-upload-copy.sh   # UploadPerDrawData's own clamp and copy, under AS
 scripts/test-query-getdata.sh # a TIMESTAMPFREQ query answers GetData with S_OK at once, under ASan/UBSan
 scripts/test-sampler-lod-bias.sh # the sampler LOD bias and createSampler's own fill, under ASan/UBSan
 scripts/test-wait-resource.sh # WaitForResource syncs the CS thread before it hands out a mapping, under ASan/UBSan
+scripts/test-arm64ec-parity.sh # the NEON paths of ARM64EC builds give the SSE paths' results
 ```
 
 `scripts/run-native-tests.sh` builds and runs every `test/native/*_test.cpp` that
 needs only the host's clang++ (each source's first lines give its own command), and
 names the runner of each test it skips, among them `state_cache_test`
-(`scripts/test-state-cache.sh`), `pso_key_hash_test` (`scripts/test-pso-key-hash.sh`),
+(`scripts/test-state-cache.sh`), `arm64ec_parity_test` (`scripts/test-arm64ec-parity.sh`), `pso_key_hash_test` (`scripts/test-pso-key-hash.sh`),
 `upload_copy_test` (`scripts/test-upload-copy.sh`), `query_getdata_test` (`scripts/test-query-getdata.sh`), `sampler_lod_bias_test` (`scripts/test-sampler-lod-bias.sh`),
 `wait_resource_test` (`scripts/test-wait-resource.sh`), `fatal_log_test`
 (`scripts/test-fatal-log.sh`, a mingw program it builds and runs under Wine), `rt_sample_wine_test`
@@ -346,6 +347,10 @@ its own that a later push doesn't cancel. Its jobs:
   with clang: `scripts/run-native-tests.sh`, then `scripts/run-test-scripts.sh portable` and
   `scripts/run-test-scripts.sh build-jobs` (`test-build-jobs.sh`, against `main`'s build scripts).
   DXVK's native headers come from DXVK v3.0.2.
+  - `test-layout-cmp.py` runs `scripts/layout_cmp.py`: every struct of the bridge's headers has one
+    layout on x86_64 and ARM64EC Windows and on x86_64 and arm64 macOS.
+  - `test-arm64ec-parity.sh` builds the driver's SSE and NEON paths for x86_64 and arm64 (the latter
+    runs under qemu) and requires the same results.
   - `scripts/run-test-scripts.sh` has a table that puts every `scripts/test-*` in one lane:
     `portable`, `build-jobs`, `macos`, `wine`, `advisory` or `by-hand`. It fails when a script of
     the tree is in no lane or in two, so a new test script needs a line there.
@@ -353,6 +358,9 @@ its own that a later push doesn't cancel. Its jobs:
     (`BENCH_ROUNDS`).
 - `driver-linux` builds `d3d9.dll` for x64 and x86 (one runner each) and `winemetal.dll` on
   `ubuntu-24.04` with Ubuntu's mingw-w64, and checks that each file is a PE image for its machine.
+  A third runner builds the ARM64EC `d3d9.dll` and `d9mtmetal.dll` with llvm-mingw (pinned by
+  SHA-256) and checks them with `scripts/check-arm64ec.py`. Nothing in CI builds `d9mtmetal.so` or
+  runs an ARM64EC binary.
   It runs beside the macOS builds, which stay the reference: Ubuntu's GCC is older than
   Homebrew's.
 - `build` runs what needs macOS, on `xcode-27`, GitHub's macOS 27 image with Xcode 27. It restores
