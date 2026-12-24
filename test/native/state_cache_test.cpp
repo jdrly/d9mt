@@ -7,6 +7,8 @@
 //  - the prewarm index: readiness on shader announcement, priority order,
 //    stale entries, links only against D3D9 vertex shaders;
 //  - the record ring (single producer/consumer, never allocates);
+//  - the read-only seed (merge, cap, bad files, crash guard) and the
+//    prewarm workers' wake and pause rules;
 //  - the whole cache with a fake backend: record -> write -> load ->
 //    announce -> prewarm -> registry hits, a corrupt file, a newer file,
 //    concurrent announce/record/prewarm (run under ThreadSanitizer).
@@ -1014,7 +1016,7 @@ static void testResolveConfig() {
     ~SavedEnv() { set ? setenv(name.c_str(), value.c_str(), 1) : unsetenv(name.c_str()); }
   };
   SavedEnv e1("D9MT_STATE_CACHE"), e2("TMPDIR"), e3("HOME"), e4("D9MT_STATE_CACHE_MAX"),
-           e5("D9MT_STATE_CACHE_THREADS"), e6("D9MT_STATE_CACHE_EXE");
+           e5("D9MT_STATE_CACHE_THREADS"), e6("D9MT_STATE_CACHE_EXE"), e7("D9MT_STATE_CACHE_SEED");
 
   const std::string root = tempDir();
   const std::string home = root + "/home", tmpT = root + "/var/folders/ab/cdef/T";
@@ -1089,6 +1091,19 @@ static void testResolveConfig() {
   setenv("D9MT_STATE_CACHE_THREADS", "1x", 1);
   CHECK(resolve(c, reason) && c.threads == 2u);
   unsetenv("D9MT_STATE_CACHE_THREADS");
+
+  // The seed: none by default, an absolute Unix or Windows path; anything else is ignored.
+  unsetenv("D9MT_STATE_CACHE_SEED");
+  CHECK(resolve(c, reason) && c.seedFile.empty() && c.cpus);
+  setenv("D9MT_STATE_CACHE_SEED", "", 1);
+  CHECK(resolve(c, reason) && c.seedFile.empty());
+  setenv("D9MT_STATE_CACHE_SEED", "relative.d9mtstate", 1);
+  CHECK(resolve(c, reason) && c.seedFile.empty());
+  setenv("D9MT_STATE_CACHE_SEED", (root + "//seed.d9mtstate").c_str(), 1);
+  CHECK(resolve(c, reason) && c.seedFile == root + "/seed.d9mtstate" && c.seedDisplayPath == c.seedFile);
+  setenv("D9MT_STATE_CACHE_SEED", "Z:\\seed.d9mtstate", 1);
+  CHECK(resolve(c, reason) && c.seedFile == "Z:\\seed.d9mtstate");
+  unsetenv("D9MT_STATE_CACHE_SEED");
 
   // A relative D9MT_STATE_CACHE is ignored (logged): the default location.
   setenv("D9MT_STATE_CACHE", "relative/dir", 1);
@@ -1894,6 +1909,384 @@ static void testFailedPrewarmNotAdopted() {
   CHECK(s.entries == 20u);   // the draws built them: they stay in the file
 }
 
+// ---------------------------------------------------------------------------
+// The read-only seed (D9MT_STATE_CACHE_SEED, docs/state-cache.md §3).
+
+static std::vector<Entry> entriesOf(const std::string& path) {
+  std::vector<Entry> out;
+  const auto d = readFile(path);
+  parse(d.data(), d.size(), Sig, out);
+  return out;
+}
+
+static const Entry* findEntry(const std::vector<Entry>& entries, const Entry& e) {
+  for (const Entry& o : entries) {
+    if (sameIdentity(o, e))
+      return &o;
+  }
+  return nullptr;
+}
+
+// Records the workload's draws from `first` on into a cache file of their own.
+static std::vector<Entry> recordTo(const std::string& dir, Workload& w, uint32_t first = 0u) {
+  Workload part = w;
+  part.draws.erase(part.draws.begin(), part.draws.begin() + first);
+  FakeBackend be;
+  const MtlStateCacheConfig cfg = configFor(dir, 0u);
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  waitLoaded(sc.ptr());
+  part.render(sc.ptr(), be);
+  sc->shutdown();
+  return entriesOf(cfg.file);
+}
+
+template<typename Pred>
+static bool waitFor(Pred pred, int timeoutMs = 10000) {
+  for (int i = 0; i < timeoutMs && !pred(); i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return pred();
+}
+
+static void testSeedDatabase() {
+  Database db;
+  for (uint32_t i = 0u; i < 4u; i++) {
+    Entry e = makeEntry(i);
+    e.lastSession  = 3u + i;
+    e.sessionsUsed = 2u;
+    db.merge(e);
+  }
+
+  // The seed's counters come from another machine: never merged into an existing entry.
+  std::vector<Entry> seed;
+  for (uint32_t i = 2u; i < 10u; i++) {
+    Entry e = makeEntry(i);
+    e.lastSession  = 100u + i;
+    e.sessionsUsed = 50u;
+    e.firstUseMs   = 0u;
+    seed.push_back(e);
+  }
+
+  CHECK(db.seed(seed, 40u, 7u) == 3u && db.size() == 7u);
+  const Entry* own = db.get(makeEntry(3u));
+  CHECK(own && own->lastSession == 6u && own->sessionsUsed == 2u && own->firstUseMs == 3u);
+  // The seed's most recently used came first; stamped unused, in the session before this one.
+  for (uint32_t i = 7u; i < 10u; i++) {
+    const Entry* e = db.get(makeEntry(i));
+    CHECK(e && e->lastSession == 39u && e->sessionsUsed == 0u);
+  }
+  CHECK(!db.get(makeEntry(6u)));
+  CHECK(db.seed(seed, 40u, 7u) == 0u);   // full
+
+  // The cap drops unused seed entries before older entries of the player's own.
+  CHECK(!db.use(makeEntry(9u), 40u));
+  CHECK(db.get(makeEntry(9u))->sessionsUsed == 1u);
+  CHECK(db.applyCap(5u) == 2u);
+  for (uint32_t i : { 0u, 1u, 2u, 3u, 9u })
+    CHECK(db.get(makeEntry(i)));
+
+  // A seed entry that fails to build is erased although it is stamped.
+  Database first;
+  CHECK(first.seed({ makeEntry(1u) }, 1u, 10u) == 1u);
+  CHECK(first.entries()[0].lastSession == 0u);
+  CHECK(first.eraseUnlessUsedIn(makeEntry(1u), 1u));
+}
+
+static void testSeedMerge() {
+  Workload w(8u, 40u, 200u, 21u);
+  const std::string seedDir = tempDir();
+  recordTo(seedDir, w);
+  const std::string seedFile = seedDir + "/test.d9mtstate";
+  const auto seedBytes = readFile(seedFile);
+  CHECK(!::chmod(seedFile.c_str(), 0444));
+
+  // Into an empty cache: everything is prewarmed, all draws hit in the first session.
+  {
+    MtlStateCacheConfig cfg = configFor(tempDir(), 2u);
+    cfg.seedFile = seedFile;
+    std::string line;
+    captureInfo = [&] (const std::string& m) {   // the writer thread's, before loaded()
+      if (m.find("STATECACHE seed ") == 0u)
+        line = m;
+    };
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    w.announceAll(sc.ptr());
+    CHECK(sc->waitPrewarmIdle(10000u));
+    uint64_t hits = 0u;
+    w.render(sc.ptr(), be, &hits);
+    sc->shutdown();
+    captureInfo = nullptr;
+    CHECK(sc->stats().seeded == 200u && sc->stats().built == 200u && hits == 200u);
+    CHECK(line.find(" status=ok entries=200 added=200 present=0 over=0 skipped=0 invalid=0") != std::string::npos);
+    const auto onDisk = entriesOf(cfg.file);
+    CHECK(onDisk.size() == 200u);
+    for (const Entry& e : onDisk)
+      CHECK(e.lastSession == 1u && e.sessionsUsed == 1u);
+  }
+
+  // Into a cache with 50 of them: those keep their counters, only the rest is added. A cap
+  // leaves room for 30, and new records later push out seed entries, never the player's.
+  for (uint32_t cap : { 1024u, 80u }) {
+    const std::string dir = tempDir();
+    const auto own = recordTo(dir, w, 150u);
+    CHECK(own.size() == 50u);
+    MtlStateCacheConfig cfg = configFor(dir, 0u);
+    cfg.seedFile = seedFile;
+    cfg.maxEntries = cap;
+    const uint32_t added = std::min(150u, cap - 50u);
+    {
+      FakeBackend be;
+      Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+      waitLoaded(sc.ptr());
+      sc->shutdown();
+      CHECK(sc->stats().seeded == added && sc->stats().entries == 50u + added);
+    }
+    auto onDisk = entriesOf(cfg.file);
+    CHECK(onDisk.size() == 50u + added);
+    for (const Entry& e : own) {
+      const Entry* d = findEntry(onDisk, e);
+      CHECK(d && !std::memcmp(d, &e, sizeof(e)));
+    }
+    if (cap != 80u)
+      continue;
+
+    Workload fresh(2u, 10u, 20u, 77u);
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    CHECK(sc->stats().seeded == 0u);
+    fresh.render(sc.ptr(), be);
+    sc->shutdown();
+    onDisk = entriesOf(cfg.file);
+    CHECK(onDisk.size() == cap);
+    for (const Entry& e : own)
+      CHECK(findEntry(onDisk, e));
+    uint32_t unused = 0u;
+    for (const Entry& e : onDisk)
+      unused += !e.sessionsUsed;
+    CHECK(unused == 10u);
+  }
+
+  CHECK(readFile(seedFile) == seedBytes);
+  CHECK(!exists(seedFile + ".journal") && !exists(seedFile + ".prewarm") && !exists(seedFile + ".seedskip"));
+}
+
+// Whatever is wrong with the seed: the player's cache loads, prewarms and stays on disk as it
+// was, byte for byte.
+static void testSeedBad() {
+  Workload w(4u, 20u, 100u, 23u);
+  const std::string seedDir = tempDir();
+  recordTo(seedDir, w);
+  const auto good = readFile(seedDir + "/test.d9mtstate");
+  const std::string dir = tempDir();
+  recordTo(dir, w, 60u);
+  const auto userBytes = readFile(dir + "/test.d9mtstate");
+
+  auto load = [&] (const std::string& seedFile) {
+    MtlStateCacheConfig cfg = configFor(dir, 2u);
+    cfg.seedFile = seedFile;
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    w.announceAll(sc.ptr());
+    CHECK(sc->waitPrewarmIdle(10000u));
+    sc->shutdown();
+    CHECK(sc->stats().built == 40u + sc->stats().seeded);
+    return sc->stats().seeded;
+  };
+
+  const std::string bad = seedDir + "/bad.d9mtstate";
+  auto rejected = [&] (std::vector<uint8_t> bytes) {
+    writeFile(bad, bytes);
+    CHECK(load(bad) == 0u);
+    CHECK(readFile(bad) == bytes);
+    CHECK(readFile(dir + "/test.d9mtstate") == userBytes);
+  };
+
+  CHECK(load(seedDir + "/none.d9mtstate") == 0u);
+  CHECK(!exists(seedDir + "/none.d9mtstate"));
+  CHECK(load(seedDir) == 0u);   // a directory
+  rejected({ });
+  rejected(std::vector<uint8_t>(500u, 0x5au));
+  rejected(std::vector<uint8_t>(good.begin(), good.begin() + 40));
+  rejected(serialize(entriesOf(seedDir + "/test.d9mtstate"), Sig ^ 1u, 1u));
+  auto bytes = good;
+  bytes[8] = uint8_t(FormatVersion + 1u);
+  rejected(bytes);
+  bytes = good;
+  bytes[20] ^= 1u;   // the entry count, without its header check
+  rejected(bytes);
+
+  if (::geteuid()) {   // root reads anything
+    writeFile(bad, good);
+    CHECK(!::chmod(bad.c_str(), 0));
+    CHECK(load(bad) == 0u);
+    CHECK(!::chmod(bad.c_str(), 0644));
+  }
+  CHECK(readFile(dir + "/test.d9mtstate") == userBytes);
+
+  // A good header: what passes the checks is used. One entry damaged, one the backend
+  // rejects, the file cut inside the last.
+  auto entries = entriesOf(seedDir + "/test.d9mtstate");
+  std::vector<Entry> missing;
+  const auto own = entriesOf(dir + "/test.d9mtstate");
+  for (const Entry& e : entries) {
+    if (!findEntry(own, e))
+      missing.push_back(e);
+  }
+  CHECK(missing.size() == 60u);
+  missing[1].key[0] = 0xeeu;
+  bytes = serialize(missing, Sig, 1u);
+  bytes[HeaderSize + 100u] ^= 0xffu;
+  bytes.resize(bytes.size() - 10u);
+  writeFile(bad, bytes);
+  CHECK(load(bad) == 57u);
+  CHECK(readFile(bad) == bytes);
+}
+
+// The crash-loop guard: a seed entry in flight when the last session ended, or one that fails
+// to build, isn't taken from the seed again, in any later session.
+static void testSeedGuard() {
+  Workload w(4u, 20u, 60u, 25u);
+  uint32_t failing = 0u;
+  for (const auto& d : w.draws)
+    failing += d.state[0] == 2u;
+  CHECK(failing > 0u);
+  const std::string seedDir = tempDir();
+  const auto entries = recordTo(seedDir, w);
+
+  MtlStateCacheConfig cfg = configFor(tempDir(), 2u);
+  cfg.seedFile = seedDir + "/test.d9mtstate";
+
+  auto session = [&] (uint8_t failKeyByte) {
+    FakeBackend be;
+    be.failKeyByte = failKeyByte;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    w.announceAll(sc.ptr());
+    CHECK(sc->waitPrewarmIdle(10000u));
+    sc->shutdown();
+    return sc->stats();
+  };
+
+  // The dead session never wrote the file: only the marker names the entry.
+  char hex[20];
+  std::snprintf(hex, sizeof(hex), "%016llx\n", (unsigned long long)identityHash(entries[0]));
+  const std::string marker = std::string("d9mt-prewarm 1\ntrips 0\n") + hex;
+  writeFile(cfg.file + ".prewarm", std::vector<uint8_t>(marker.begin(), marker.end()));
+  auto s = session(0xffu);
+  CHECK(s.guardTripped && s.seeded == 59u && s.built == 59u);
+  s = session(0xffu);
+  CHECK(!s.guardTripped && s.seeded == 0u && s.built == 59u);
+
+  // Builds that fail: tried once.
+  cfg.file = tempDir() + "/test.d9mtstate";
+  s = session(2u);
+  CHECK(s.seeded == 60u && s.failed == failing && s.entries == 60u - failing);
+  s = session(2u);
+  CHECK(s.seeded == 0u && s.failed == 0u && s.built == 60u - failing);
+
+  // The guard gave up on the file (6 trips in a row): the seed doesn't fill it again.
+  cfg.file = tempDir() + "/test.d9mtstate";
+  const std::string six = "d9mt-prewarm 1\ntrips 5\n";
+  writeFile(cfg.file + ".prewarm", std::vector<uint8_t>(six.begin(), six.end()));
+  s = session(0xffu);
+  CHECK(s.fileDropped && s.seeded == 0u && s.built == 0u);
+  s = session(0xffu);
+  CHECK(!s.guardTripped && s.seeded == 0u && s.built == 0u);
+
+  // A draw still records such a pipeline.
+  {
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    w.render(sc.ptr(), be);
+    sc->shutdown();
+    CHECK(sc->stats().entries == 60u);
+  }
+  CHECK(session(0xffu).built == 60u);
+}
+
+// ---------------------------------------------------------------------------
+// The prewarm workers' wake and pause rules (docs/state-cache.md §5).
+
+static void testWorkerRules() {
+  for (uint32_t cpus : { 0u, 1u, 8u }) {
+    for (uint32_t threads = 0u; threads <= 4u; threads++)
+      CHECK(renderWaitWorkers(cpus, threads) == 0u);
+  }
+  const uint32_t expected[] = { 0u, 1u, 1u, 1u, 2u };
+  for (uint32_t cpus : { 9u, 10u, 18u }) {
+    for (uint32_t threads = 0u; threads <= 4u; threads++)
+      CHECK(renderWaitWorkers(cpus, threads) == expected[threads]);
+  }
+
+  // A burst of three ready pipelines engages the second worker while the first is building.
+  // Another case: one ready pipeline takes one worker.
+  for (uint32_t burst : { 1u, 3u }) {
+    Workload w(1u, 1u, burst, 27u);
+    const std::string dir = tempDir();
+    recordTo(dir, w);
+    std::atomic<bool> gate = { false };
+    FakeBackend be;
+    be.gate = &gate;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, configFor(dir, 2u));
+    waitLoaded(sc.ptr());
+    w.announceAll(sc.ptr());
+    CHECK(waitFor([&] { return be.created.load() == std::min(burst, 2u); }));
+    gate = true;
+    CHECK(sc->waitPrewarmIdle(10000u));
+    CHECK(sc->stats().built == burst);
+    sc->shutdown();
+  }
+
+  // The render thread waits for a compile: nothing is built up to 8 cores; above, the first
+  // half of the workers carries on and each of the others holds at most one job.
+  Workload w(4u, 10u, 40u, 29u);
+  const std::string dir = tempDir();
+  recordTo(dir, w);
+
+  struct Case { uint32_t cpus, threads, running; };
+  for (const Case& c : { Case { 8u, 2u, 0u }, Case { 8u, 4u, 0u },
+                         Case { 10u, 1u, 1u }, Case { 10u, 2u, 1u }, Case { 10u, 4u, 2u } }) {
+    MtlStateCacheConfig cfg = configFor(dir, c.threads);
+    cfg.cpus = c.cpus;
+    FakeBackend be;
+    auto wait = std::make_unique<compile_stats::RenderWaitScope>();
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    w.announceAll(sc.ptr());
+    if (c.running) {
+      CHECK(waitFor([&] { return sc->stats().built >= 40u - (c.threads - c.running); }));
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      CHECK(!be.created.load());
+    }
+    wait = nullptr;
+    CHECK(sc->waitPrewarmIdle(10000u));
+    CHECK(sc->stats().built == 40u);
+    sc->shutdown();
+  }
+
+  // A queued urgent compile pauses all of them on any Mac, and shutdown doesn't wait for the
+  // render thread or the queue.
+  for (uint32_t cpus : { 8u, 10u }) {
+    MtlStateCacheConfig cfg = configFor(dir, 2u);
+    cfg.cpus = cpus;
+    FakeBackend be;
+    be.urgent = 1u;
+    compile_stats::RenderWaitScope wait;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    w.announceAll(sc.ptr());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(!be.created.load());
+    sc->shutdown();
+    CHECK(!be.created.load() && !exists(cfg.file + ".prewarm"));
+  }
+}
+
 // Render-thread cost of recording one PSO miss (the only state cache work
 // on the render thread), against the same loop without it. `bench` mode.
 
@@ -2517,6 +2910,11 @@ int main(int argc, char** argv) {
   testCrashChain();
   testBoost();
   testFailedPrewarmNotAdopted();
+  testSeedDatabase();
+  testSeedMerge();
+  testSeedBad();
+  testSeedGuard();
+  testWorkerRules();
   testJournalFormat();
   testJournalSessions();
   testJournalOpen();

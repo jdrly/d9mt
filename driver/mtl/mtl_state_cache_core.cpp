@@ -39,6 +39,15 @@ namespace dxvk::statecache {
       return a.lastSession < b.lastSession;
     }
 
+    /// The cap's order: a used entry before an unused one (from a seed), then the most recent.
+    bool moreRecentlyUsed(const Entry& a, const Entry& b) {
+      if (!a.sessionsUsed != !b.sessionsUsed)
+        return a.sessionsUsed != 0u;
+      if (a.lastSession != b.lastSession)
+        return a.lastSession > b.lastSession;
+      return a.sessionsUsed > b.sessionsUsed;
+    }
+
   }
 
 
@@ -406,16 +415,32 @@ namespace dxvk::statecache {
 
     const uint32_t dropped = uint32_t(m_entries.size() - max);
 
-    // Most recently used first; stable so equal entries keep file order.
-    std::stable_sort(m_entries.begin(), m_entries.end(), [] (const Entry& a, const Entry& b) {
-      if (a.lastSession != b.lastSession)
-        return a.lastSession > b.lastSession;
-      return a.sessionsUsed > b.sessionsUsed;
-    });
+    // Stable, so equal entries keep file order.
+    std::stable_sort(m_entries.begin(), m_entries.end(), moreRecentlyUsed);
 
     m_entries.resize(max);
     rebuildIndex();
     return dropped;
+  }
+
+
+  uint32_t Database::seed(std::vector<Entry> candidates, uint32_t session, uint32_t max) {
+    std::stable_sort(candidates.begin(), candidates.end(), moreRecentlyUsed);
+    uint32_t added = 0u;
+
+    for (Entry& e : candidates) {
+      if (m_entries.size() >= max)
+        break;
+      if (get(e))
+        continue;
+
+      e.lastSession  = session ? session - 1u : 0u;
+      e.sessionsUsed = 0u;
+      merge(e);
+      added++;
+    }
+
+    return added;
   }
 
 

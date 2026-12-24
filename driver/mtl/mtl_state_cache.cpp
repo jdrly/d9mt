@@ -37,7 +37,6 @@ namespace dxvk {
     constexpr auto     WriteMaxInterval  = std::chrono::seconds(300);
     constexpr auto     LogInterval       = std::chrono::seconds(60);
     constexpr size_t   MaxFileBytes      = 64u << 20;    // anything bigger is not ours
-    constexpr uint32_t SecondThreadMinReady = 32u;
 
     // Temp file names: unique per write even with two devices in one process.
     std::atomic<uint32_t> g_tmpSeq = { 0u };
@@ -98,6 +97,16 @@ namespace dxvk {
     bool endsWith(const std::string& s, const char* suffix) {
       const size_t n = std::strlen(suffix);
       return s.size() >= n && !s.compare(s.size() - n, n, suffix);
+    }
+
+    bool isUnixAbsolute(const std::string& path) {
+      return !path.empty() && path[0] == '/';
+    }
+
+    bool isWindowsAbsolute(const std::string& path) {
+      return (path.size() >= 3u && std::isalpha(uint8_t(path[0]))
+              && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+          || !path.compare(0u, 2u, "\\\\");
     }
 
     std::string parentOf(const std::string& path) {
@@ -726,16 +735,24 @@ namespace dxvk {
     config.noValidate = getEnv("D9MT_STATE_CACHE_TEST_NO_VALIDATE") == "1";
 #endif
 
+    config.cpus = dxvk::thread::hardware_concurrency();
+
+    const std::string seed = getEnv("D9MT_STATE_CACHE_SEED");
+
+    if (isWindowsAbsolute(seed)) {
+      config.seedFile = config.seedDisplayPath = seed;
+    } else if (isUnixAbsolute(seed)) {
+      config.seedDisplayPath = normalizeUnixPath(seed);
+      config.seedFile = unixToPlatform(config.seedDisplayPath);
+    } else if (!seed.empty()) {
+      Logger::warn(str::format("STATECACHE ignoring D9MT_STATE_CACHE_SEED=", seed, ": not an absolute path"));
+    }
+
     const std::string fileName = sanitizeName(exeName()) + ".d9mtstate";
     std::string unixPath;
 
     if (!override.empty()) {
-      const bool unixAbsolute = override[0] == '/';
-      const bool winAbsolute = (override.size() >= 3u && std::isalpha(uint8_t(override[0]))
-                                && override[1] == ':' && (override[2] == '\\' || override[2] == '/'))
-                            || !override.compare(0u, 2u, "\\\\");
-
-      if (winAbsolute) {
+      if (isWindowsAbsolute(override)) {
         // A Windows path, used as is.
         config.file = endsWith(override, ".d9mtstate")
           ? override : override + "\\" + fileName;
@@ -743,7 +760,7 @@ namespace dxvk {
         return true;
       }
 
-      if (unixAbsolute)
+      if (isUnixAbsolute(override))
         unixPath = normalizeUnixPath(override);
       else
         Logger::warn(str::format("STATECACHE ignoring D9MT_STATE_CACHE=", override,
@@ -1004,6 +1021,7 @@ namespace dxvk {
     s.prewarmOff   = m_prewarmOff.load();
     s.journaled       = m_journalRecords.load();
     s.journalReplayed = m_journalReplayed.load();
+    s.seeded          = m_seeded.load();
     return s;
   }
 
@@ -1265,6 +1283,10 @@ namespace dxvk {
     m_session = std::max(r.session, jr.maxSession) + 1u;
     const uint32_t capped = m_db.applyCap(m_config.maxEntries);
     m_dirty |= capped != 0u;
+
+    if (!m_config.seedFile.empty())
+      mergeSeed(suspects);
+
     m_entries.store(m_db.size());
 
     size_t indexed = 0u, ready = 0u;
@@ -1295,6 +1317,82 @@ namespace dxvk {
         journalInvalid ? str::format(" invalid=", journalInvalid) : std::string()) : std::string(),
       " threads=", m_config.threads,
       " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count()));
+  }
+
+
+  void MtlStateCache::mergeSeed(const std::unordered_set<uint64_t>& suspects) {
+    // Writer thread, once, after the player's own entries and their cap. The seed is only ever
+    // read. Its checks are the main file's (parse, psoStateValid).
+    const auto t0 = Clock::now();
+    removeStaleTemps(seedSkipPath());
+
+    { std::vector<uint8_t> skip;
+      uint32_t unused = 0u;
+      if (readAll(seedSkipPath(), skip))
+        parseMarker(skip, unused, m_seedSkip);
+    }
+
+    std::vector<uint8_t> data;
+    const bool read = readAll(m_config.seedFile, data);
+
+    std::vector<Entry> entries, candidates;
+    const ParseResult r = parse(data.data(), data.size(), m_config.keySignature, entries);
+    uint32_t present = 0u, invalid = 0u, skipped = 0u;
+    const size_t skipBefore = m_seedSkip.size();
+
+    for (const Entry& e : entries) {
+      // The crash-loop guard covers the seed too, but the seed can't be rewritten without the
+      // entry, so it is remembered: one in flight when the last session ended, and all of them
+      // once the guard gave up on the file. A draw still records such a pipeline as usual.
+      const uint64_t id = identityHash(e);
+      if (m_fileDropped.load() || suspects.count(id))
+        m_seedSkip.insert(id);
+
+      if (m_db.get(e)) {
+        present++;
+      } else if (m_seedSkip.count(id)) {
+        skipped++;
+      } else if (!m_config.noValidate && !m_backend->psoStateValid(e.key, nullptr)) {
+        invalid++;
+      } else {
+        candidates.push_back(e);
+      }
+    }
+
+    if (m_seedSkip.size() != skipBefore)
+      writeSeedSkip();
+
+    const size_t   usable = candidates.size();
+    const uint32_t added  = m_db.seed(std::move(candidates), m_session, m_config.maxEntries);
+    m_seeded.store(added);
+    m_dirty |= added != 0u;
+
+    // over: past the cap, or twice in the seed.
+    const char* status = read ? (data.empty() ? "empty" : statusName(r.status))
+      : (fileExists(m_config.seedFile) ? "unreadable" : "missing");
+    const std::string line = str::format("STATECACHE seed path=", m_config.seedDisplayPath,
+      " status=", status, " entries=", entries.size(), " added=", added, " present=", present,
+      " over=", usable - added, " skipped=", skipped, " invalid=", invalid,
+      " corrupt=", r.corrupt, " truncated=", r.truncated,
+      " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+
+    if (r.status != ParseStatus::Ok || r.corrupt || r.truncated || invalid)
+      Logger::warn(line);
+    else
+      Logger::info(line);
+  }
+
+
+  void MtlStateCache::writeSeedSkip() {
+    std::string text = "d9mt-seedskip 1\n";
+
+    for (uint64_t h : m_seedSkip) {
+      char hex[20];
+      std::snprintf(hex, sizeof(hex), "%016llx\n", (unsigned long long)h);
+      text += hex;
+    }
+
+    writeSmallFileAtomic(seedSkipPath(), text);
   }
 
 
@@ -1356,13 +1454,20 @@ namespace dxvk {
 
     // A prewarm build that failed doesn't remove an entry a draw built (and
     // recorded) this session, whichever of the two arrived here first.
+    bool seedFailed = false;
     for (const Entry& e : failed) {
       if (m_db.eraseUnlessUsedIn(e, m_session)) {
         m_dropped.insert(identityHash(e));
         m_dirty = true;
         m_lastChange = Clock::now();
+        // Only a seed entry has no use: the next load would take it from there again.
+        if (!m_config.seedFile.empty() && !e.sessionsUsed)
+          seedFailed |= m_seedSkip.insert(identityHash(e)).second;
       }
     }
+
+    if (seedFailed)
+      writeSeedSkip();
 
     if (!m_journalPending.empty())
       appendJournal();
@@ -1551,7 +1656,7 @@ namespace dxvk {
       { std::unique_lock lock(m_mutex);
         m_prewarmCond.wait(lock, [this, index] {
           return m_stop.load() || (m_indexBuilt
-            && m_index.readyCount() > (index ? SecondThreadMinReady : 0u));
+            && m_index.readyCount() >= (index ? ExtraWorkerMinReady : 1u));
         });
 
         if (m_stop.load())
@@ -1611,7 +1716,7 @@ namespace dxvk {
 
 
   bool MtlStateCache::prewarmOne(uint32_t index, const Entry& e, const ShaderSlot& vs, const ShaderSlot& ps) {
-    if (!yieldToRenderThread())
+    if (!yieldToRenderThread(index))
       return true;
 
     Rc<MtlShaderFunction> vsFn = vs.shader->prewarmFunction(nullptr);
@@ -1633,7 +1738,7 @@ namespace dxvk {
       return true;
     }
 
-    if (!yieldToRenderThread())
+    if (!yieldToRenderThread(index))
       return true;
 
     Rc<MtlCompileTask> pso = m_backend->createPrewarmPso(e.key, vsFn.ptr(), psFn.ptr());
@@ -1727,14 +1832,19 @@ namespace dxvk {
   }
 
 
-  bool MtlStateCache::yieldToRenderThread() {
+  bool MtlStateCache::yieldToRenderThread(uint32_t index) {
     uint64_t t0 = 0u;
+
+    // With cores to spare, the first workers build on while the render thread waits for one
+    // pipeline: the ones it needs next are in this queue too. An urgent compile no pool worker
+    // has taken yet pauses everyone regardless.
+    const bool duringWait = index < renderWaitWorkers(m_config.cpus, m_config.threads);
 
     while (!m_stop.load()) {
       // Only while an on-demand compile is pending. No grace period after
       // a wait: measured, that starves the prewarm exactly when the draws
       // catch up with it, and on-demand builds don't get faster from it.
-      if (!m_backend->urgentCompilesQueued() && !compile_stats::renderWaiting())
+      if (!m_backend->urgentCompilesQueued() && (duringWait || !compile_stats::renderWaiting()))
         break;
 
       if (!t0)
