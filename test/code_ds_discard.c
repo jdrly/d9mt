@@ -1,5 +1,5 @@
 /* C7: the implicit depth-stencil discarded at Present (the app profile's discardDepthAtPresent: the
- * `swtor` app profile, or D9MT_DISCARD_DEPTH_AT_PRESENT=1). With the field, after 60 frames that each
+ * `swtor` app profile). With the field, after 60 frames that each
  * began with a full clear of it, d9mt discards it at every Present; without it, d9mt stores it. Both
  * must give the same pixels. DSD_D16 (code_ds_discard_d16.c) uses a D16 auto depth-stencil, which has
  * no stencil: a full clear is then the depth clear alone.

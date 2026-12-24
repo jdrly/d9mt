@@ -11,8 +11,6 @@ import sys
 
 METHODS = (
     'shaderTextureSlots',
-    'drawSamplesMatching',
-    'drawSamplesTarget',
     'drawSamplesImage',
     'closeIfDrawingSamplesDs',
     'clearDepthStencilInPass',

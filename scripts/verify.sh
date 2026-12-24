@@ -22,9 +22,9 @@ Usage: scripts/verify.sh [--scope auto|<area>...|full] [--base <ref>] [--dry-run
 Areas:
   auto     Classify changes relative to --base (default: origin/main)
   docs     Fast doc and hygiene check (<1 s, no C++ compiles)
-  scripts  shellcheck (changed scripts), bash -n, py_compile, script tests
-  driver   build-driver.sh (x64, when mingw is installed) + run-native-tests.sh
-  bridge   build-bridge.sh (macOS) + run-native-tests.sh
+  scripts  shellcheck (changed scripts), bash -n, py_compile, script tests, check-switches.py
+  driver   check-switches.py + build-driver.sh (x64, when mingw is installed) + run-native-tests.sh
+  bridge   check-switches.py + build-bridge.sh (macOS) + run-native-tests.sh
   air      fetch-deps.sh + build-bridge.sh (macOS) + AIR tests + run-native-tests.sh
   full     All verification steps supported on this host
 
@@ -189,6 +189,7 @@ HOST_OS="$(uname -s)"
 RAN_FETCH=0
 RAN_BRIDGE=0
 RAN_NATIVE=0
+RAN_SWITCHES=0
 
 run_cmd() {
   local label="$1"; shift
@@ -229,6 +230,12 @@ run_native_once() {
   ensure_deps 0
   run_cmd "run-native-tests" bash "$V2/scripts/run-native-tests.sh"
   RAN_NATIVE=1
+}
+
+run_switches_once() {
+  [ "$RAN_SWITCHES" = 1 ] && return 0
+  run_cmd "check-switches" python3 -I "$V2/scripts/check-switches.py"
+  RAN_SWITCHES=1
 }
 
 run_docs_check() {
@@ -321,6 +328,8 @@ with tempfile.TemporaryDirectory() as d:
   run_cmd "test-perf-compare" python3 -I "$V2/scripts/test-perf-compare.py"
   run_cmd "test-cmp-hash-runs" python3 -I "$V2/scripts/test-cmp-hash-runs.py"
   run_cmd "test-bench-counters" python3 -I "$V2/scripts/test-bench-counters.py"
+  run_cmd "test-check-switches" python3 -I "$V2/scripts/test-check-switches.py"
+  run_switches_once
 }
 
 run_air_check() {
@@ -338,12 +347,14 @@ run_air_check() {
 }
 
 run_bridge_check() {
+  run_switches_once
   ensure_deps 0
   run_bridge_once
   run_native_once
 }
 
 run_driver_check() {
+  run_switches_once
   ensure_deps 0
   if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
     run_cmd "build-driver (x64)" env ARCH=x64 bash "$V2/scripts/build-driver.sh"

@@ -28,7 +28,7 @@ namespace dxvk {
     bool          writeOnlyDirect = true; // DEFAULT+WRITEONLY buffers mapped directly (d9mt.writeOnlyDirect)
     // Such a buffer locked in place (no DISCARD/NOOVERWRITE) more than this
     // many times after its backing was used goes back to BUFFER mode for good
-    // (d9mt.writeOnlyDemoteLocks / D9MT_WRITEONLY_DEMOTE); 0 = never.
+    // (d9mt.writeOnlyDemoteLocks); 0 = never.
     uint32_t      writeOnlyDemoteLocks = 2u;
     // Later phases (not consumed yet): managed/BUFFER-mode CPU copy eviction, LRU residency.
     bool          evictManagedTex    = false;
@@ -40,7 +40,6 @@ namespace dxvk {
     uint32_t      stagingInFlightMB  = 90u;  // D3D9 staging bytes in flight before the CPU waits
     uint32_t      recycledPerBuffer  = 4u;   // spare DISCARD backings kept per buffer
     uint64_t      recycledCapBytes   = 0u;   // device-wide cap on spare backings, 0 = none
-    uint64_t      shadowCapBytes     = 0u;
     uint32_t      ringKeep           = 0u;   // idle upload-ring chunks kept, 0 = all
     uint32_t      allocatorCap       = 32u;  // command allocators per context
     // Diagnostics.
@@ -74,24 +73,6 @@ namespace dxvk {
     if (s == "1" || s == "true" || s == "yes" || s == "on")   return 1;
     if (s == "0" || s == "false" || s == "no" || s == "off")  return 0;
     return -1;
-  }
-
-  // D9MT_WRITEONLY_DEMOTE: a count, or never/off/no/false (= 0, never demote).
-  // Anything else keeps the profile value.
-  inline uint32_t parseDemoteLocks(std::string s, uint32_t fallback) {
-    for (char& c : s)
-      c = (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
-    if (s == "never" || parseSwitch(s) == 0)
-      return 0u;
-    if (s.empty() || s.size() > 9u)
-      return fallback;
-    uint32_t n = 0u;
-    for (char c : s) {
-      if (c < '0' || c > '9')
-        return fallback;
-      n = n * 10u + uint32_t(c - '0');
-    }
-    return n;
   }
 
   // D9MT_PSO_WAIT_MS: milliseconds (capped at 10000), or off/no/false/-1
@@ -150,11 +131,10 @@ namespace dxvk {
   // caps; it differs in the budget, the `legacy` switches and, later, in
   // managed-texture eviction. Reported video memory: low 2 GiB, medium 3 GiB,
   // high and above 4 GiB (DXVK's default and what wined3d reports).
-  inline MtlMemoryProfile memoryProfileForTier(MtlMemoryTier tier, uint64_t physRam = 0u) {
+  inline MtlMemoryProfile memoryProfileForTier(MtlMemoryTier tier) {
     constexpr uint64_t MiB = 1ull << 20;
     MtlMemoryProfile p;
     p.tier = tier;
-    p.physRam = physRam;
     switch (tier) {
       case MtlMemoryTier::Low:
         p.budget = 2560u * MiB; p.reportedVramMB = 2048u;
@@ -164,7 +144,6 @@ namespace dxvk {
         p.ringKeep = 1u; p.allocatorCap = 8u;
         break;
       case MtlMemoryTier::Medium:
-        p.shadowCapBytes = 256u * MiB;
         p.budget = 5120u * MiB; p.reportedVramMB = 3072u;
         p.evictManagedTex = p.evictBufferStaging = p.residencyLru = true; p.coldFrames = 600u;
         p.stagingBlocks = 4u; p.stagingInFlightMB = 60u;
@@ -172,7 +151,6 @@ namespace dxvk {
         p.ringKeep = 2u; p.allocatorCap = 12u;
         break;
       case MtlMemoryTier::High:
-        p.shadowCapBytes = 384u * MiB;
         p.budget = 8192u * MiB; p.reportedVramMB = 4096u;
         p.evictManagedTex = p.evictBufferStaging = true;
         p.stagingBlocks = 6u; p.stagingInFlightMB = 90u;
@@ -180,20 +158,16 @@ namespace dxvk {
         p.ringKeep = 4u; p.allocatorCap = 16u;
         break;
       case MtlMemoryTier::Ultra:
-        p.shadowCapBytes = 512u * MiB;
         p.budget = 16384u * MiB;
         p.evictManagedTex = true;
         break;
       case MtlMemoryTier::Unlimited:
-        p.shadowCapBytes = 512u * MiB;
         p.legacy = true;
         p.writeOnlyDirect = false;
         p.writeOnlyDemoteLocks = 0u;
         p.stagingBlocks = 0u;
         break;
     }
-    if (autoMemoryTier(physRam) == MtlMemoryTier::Low)
-      p.shadowCapBytes = 0u;
     return p;
   }
 

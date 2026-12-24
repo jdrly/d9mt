@@ -175,8 +175,8 @@ namespace dxvk::overlay {
     Display(Config cfg, const AppProfile& p) : config(cfg) {
       const char* name = p.id == AppProfileId::Swtor ? "SWTOR"
         : p.id == AppProfileId::Swg ? "SWG" : "GENERIC";
-      std::snprintf(switches, sizeof(switches), "%s FLUSH %d PREFETCH %d LEAD %u",
-        name, p.flushCap, p.psPrefetch, p.limitFrameLead);
+      std::snprintf(switches, sizeof(switches), "%s FLUSH %d PREFETCH %d",
+        name, p.flushCap, p.psPrefetch);
     }
 
     void reset() {

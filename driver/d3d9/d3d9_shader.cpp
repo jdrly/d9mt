@@ -28,7 +28,6 @@ namespace dxvk {
     dst->abTableIndex = src->abTableIndex;
     dst->textureDim   = src->textureDim;
     dst->abWords      = src->abWords;
-    dst->abCbvMask    = src->abCbvMask;
     dst->depthBiasHook = src->depthBiasHook;
   }
 
@@ -137,9 +136,6 @@ namespace dxvk {
 
       m_fn->library = lib->library;
       ApplyCbvSlotMap(m_fn.ptr(), cbvMap);
-      const AppProfile& app = m_program->m_device->appProfile();
-      if (app.abUsedMask || app.abSkipEqual)
-        m_fn->abCbvMask = ab::cbvMask(m_fn->abWords, m_fn->cbvSlotMap.size());
       // The IR just compiled came from this backend's phase A, so it has the
       // depth-bias rewrite exactly when the backend says so.
       m_fn->depthBiasHook = backend->depthBiasHook();
@@ -183,7 +179,7 @@ namespace dxvk {
     m_stateId.origin = uint8_t(statecache::Origin::D3D9);
     std::memcpy(m_stateId.sha, Sha.digest(), sizeof(m_stateId.sha));
 
-    // The app profile's psPrefetch (D9MT_PS_PREFETCH): a pixel shader's standalone function is
+    // The app profile's psPrefetch: a pixel shader's standalone function is
     // queued right after Phase A, like a vertex shader's, since a PS linked against a compatible
     // VS reuses the standalone library. Off, it is made once a draw (or the state cache's
     // prewarm) asks for it. psIrPrefetch off, with it, defers Phase A to that moment too: the

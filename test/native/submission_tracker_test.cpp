@@ -121,7 +121,6 @@ namespace dxvk::backend {
     for (auto& s : signals)
       s.first->signal(s.second);
     signals.clear();
-    initCmdbuf.reset();
     cmdbuf.reset();
     keepAlive.clear();
   }

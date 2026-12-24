@@ -5,6 +5,9 @@ revision 2 (2026-10-20), after two reviews of revision 1 (f7e4787):
 - the internal subagent review;
 - 0a2ecf2d, `review-014/g1-design.md`: FIX FIRST.
 
+The measurements below name `D9MT_EARLY_COMMIT_MIN_MIB` and `D9MT_FLUSH_CAP`. Both switches are gone:
+the cost gate is 8 MiB, and the cap is the app profile's `flushCap`.
+
 Revision 2 changes the carry gate (§4.2), when the carried serial completes (§4.3), the
 deferrable sites (§4.4) and the poll hooks (§4.5), and adds the invariants (§4.6) and the
 regression tests (§5, §6). Base: main 2a1bc00. Branch: `perf/g1-early-commit`.
@@ -83,7 +86,7 @@ Further findings:
 
 ### 4.1 A2: commit ≠ complete (backend, `mtl_context_record.cpp`)
 - `commitRecorded()`:
-  - ends and commits the main and init (hoisted-upload) command buffers;
+  - ends and commits the main command buffer;
   - `residency.beforeSubmit()` and the GPU-capture hooks.
 
   No serial, no signal.
@@ -97,7 +100,7 @@ Further findings:
 
 ### 4.2 When a flush is carried: the backlog gate
 A deferrable flush (§4.4) is carried only if all of these hold:
-1. the attachment optimization is on, `D9MT_DEFERRED` is off, a pass is open, and its encoder
+1. the attachment optimization is on, a pass is open, and its encoder
    isn't created yet;
 2. **the GPU is still working on an earlier frame**:
    `completedSerial() < m_frameLastSerial`, re-checked at every carry.
@@ -123,8 +126,7 @@ A deferrable flush (§4.4) is carried only if all of these hold:
      where the GPU is the limit (base chips at 4K, uncapped). That is the price of the hard
      rule: holding draws back from an idle GPU is what made perf/pass-splits slower.
    - `D9MT_EARLY_COMMIT=always` drops this gate (hang tests only);
-3. **cost gate**: the open pass's attachments sum to ≥ `D9MT_EARLY_COMMIT_MIN_MIB` (default
-   8 MiB). A 1080p colour+depth pass qualifies (~16 MiB); a 1080p colour-only pass (7.9 MiB)
+3. **cost gate**: the open pass's attachments sum to ≥ 8 MiB. A 1080p colour+depth pass qualifies (~16 MiB); a 1080p colour-only pass (7.9 MiB)
    doesn't, since its split is cheap;
 4. **cap per serial**: at most `kMaxCarriesPerSerial` (2) carries before the serial
    completes. In practice §4.3 completes the serial at the next pass boundary first.
@@ -159,8 +161,6 @@ What a carry does:
       `mtl_context_transfer.cpp` ~1052) belongs to the carried pass itself, so N is right;
     - each MetalFX present keeps its scaler and output slot in the consuming serial's batch,
       so a resize can drop the pool's references even with an open carry.
-  - Hoisted uploads (`tryHoistBufferCopy`) don't end the pass. They go into N's init command
-    buffer only if N doesn't use the destination, so they may run ahead of the continuation.
   - The test is §5's hash suite with G1 forced (`=always`, `D9MT_EARLY_COMMIT_MIN_MIB=0`) on
     tests that clear and transfer mid-pass, plus `MTL_DEBUG_LAYER`.
 - `submit()` clears `m_completePending` first (its own `closePass` must not complete again),
@@ -361,9 +361,7 @@ buffers, and ~500 GetData S_FALSE polls (20 µs spin).
 
 ### The switch
 - The app profile's `flushCap` (ADR-0008; `swtor` on, `generic` off; #143) sets the cap to
-  `ImplicitStrongHint`, and `D9MT_FLUSH_CAP` overrides it: `1` on, `0` off, empty
-  (or 260 characters or more) unset, and any other value off, as before the field, with a
-  warning. Off keeps `ImplicitWeakHint`. The device's `D3D9Options` reads the field once at
+  `ImplicitStrongHint`. Off keeps `ImplicitWeakHint`. The device's `D3D9Options` reads the field once at
   device creation (`flushCapStrong`), and `GetMaxFlushType` tests that bool after
   `reproducibleCommandStream`. The read stays out of `d3d9_device.cpp`: an env read there
   changed GCC's code for other functions of that file. The same DLL serves both arms of an A/B, so they compare the same code

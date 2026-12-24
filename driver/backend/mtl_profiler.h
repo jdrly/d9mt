@@ -82,8 +82,7 @@ namespace dxvk::backend::prof {
       " xfer=", double(c[CntPassCloseXfer]) / kFrames,
       " barrier=", double(c[CntPassCloseBarrier]) / kFrames,
       " blit=", double(c[CntPassCloseBlit]) / kFrames,
-      " | framePasses=", double(c[CntFramePasses]) / kFrames, "/f",
-      " storeDontCare=", double(c[CntStoreDontCare]) / kFrames, "/f",
+      " | storeDontCare=", double(c[CntStoreDontCare]) / kFrames, "/f",
       " vtxFence=", double(c[CntVtxFence]) / kFrames, "/f");
     const uint64_t eventReads = g_eventReads.exchange(0u, std::memory_order_relaxed);
     line += str::format(" evRead=", eventReads, "(", double(eventReads) / kFrames, "/f)");

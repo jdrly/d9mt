@@ -75,40 +75,7 @@ namespace dxvk {
   }
 
 
-  D3D9ConstantBuffer::Reservation D3D9ConstantBuffer::ReserveVsConstants(MtlDeviceSize size) {
-    const bool initial = !m_cpuBuffer;
-    if (initial)
-      m_cpuSlice = CreateBuffer(false);
-
-    size = align(size, m_align);
-    const bool rename = m_offset + size > m_size;
-    if (rename) {
-      m_wraps++;
-      m_cpuSlice = m_cpuBuffer->allocateStorage();
-      m_offset = 0u;
-    }
-
-    auto offset = m_offset;
-    m_offset += size;
-    return { m_cpuBuffer, m_cpuSlice, offset, size, initial, rename };
-  }
-
-
-  void D3D9ConstantBuffer::Reservation::Bind(MtlContext* ctx) {
-    constexpr auto binding = uint32_t(Kind::VSStaticConstants);
-    if (initial)
-      ctx->bindUniformBuffer(MtlStageVertex, binding, MtlBufferSlice(buffer, 0u, buffer->size));
-
-    if (rename) {
-      auto oldSlice = buffer->assignStorage(std::move(slice));
-      ctx->invalidateBuffer(buffer, std::move(oldSlice));
-    }
-
-    ctx->bindUniformBufferRange(MtlStageVertex, binding, offset, size);
-  }
-
-
-  Rc<MtlAllocation> D3D9ConstantBuffer::CreateBuffer(bool bind) {
+  Rc<MtlAllocation> D3D9ConstantBuffer::CreateBuffer() {
     auto dxvkDevice = m_device->GetDXVKDevice();
 
     MtlBufferCreateInfo bufferInfo;
@@ -132,9 +99,6 @@ namespace dxvk {
       m_cpuBuffer = dxvkDevice->createBuffer(bufferInfo);
       m_gpuBuffer = m_cpuBuffer;
     }
-
-    if (!bind)
-      return m_cpuBuffer->storage();
 
     m_device->EmitCs([
       cBinding  = uint32_t(m_kind),

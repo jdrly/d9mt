@@ -53,7 +53,7 @@ namespace foldtest {
     static bool g_profEnabled = true;
   }
   namespace rstats { enum { AttNs, BytesSaved, ClearPasses, ClearsFolded, ClearsOpen, ClearsPending, DsDropped,
-    LoadClear, LoadDontCare, LoadLoad, PassesSkipped, PresentFallback, PresentFolded, ResolveFolded,
+    LoadClear, LoadDontCare, LoadLoad, PassesSkipped, ResolveFolded,
     StoreDontCare, StoreStore, Count }; }
   namespace rstore { enum class Reason { Copy, CopyDst, Resolve, RtView, Sample }; }
   namespace lifetime { enum class Use { CopySrc, CopyDst }; static void noteUse(obj_handle_t, uint64_t, Use) { } }
@@ -118,7 +118,6 @@ namespace foldtest {
 
   struct Context {
     static constexpr uint32_t kAttDepth = 4u, kAttStencil = 5u;
-    enum class ShadowFallbackReason { Other, Transfer, EarlyEnc, VisitColor, VisitSamples };
     struct AttSlot { attopt::SlotInput in; attopt::SlotDecision d; bool used = false; };
     struct HeldCopy {
       Rc<MtlTexture>       dst;
@@ -128,7 +127,7 @@ namespace foldtest {
     };
     struct PendingPass {
       MtlRenderTargets targets;
-      bool active = false, pending = false, presentResolve = false;
+      bool active = false, pending = false;
       std::array<bool, 4> clearColor = { };
       std::array<MtlClearValue, 4> clearValues = { };
       bool clearDepth = false, clearStencil = false;
@@ -144,16 +143,14 @@ namespace foldtest {
       uint64_t epoch = 0u;
       std::array<uint32_t, 2> sampledSlots = { };
       uint8_t  writtenMask = 0u, discardMask = 0u;
-      bool     discardDs = false, hasReorderedVisits = false;
+      bool     discardDs = false;
     };
 
     PendingPass m_pass, m_visit;
-    struct { PendingPass pass; uint32_t feedbackLoop = 0u; } m_savedScene;
     struct { std::array<Rc<MtlTextureView>, 16> textures; uint32_t dirtyTextures = 0u; } m_bindings[2];
-    bool m_foldDepthResolve = true, m_dropUnusedDs = true, m_keepPassOverVisit = true, m_attOpt = true, m_clearDiscard = true;
-    bool m_visitPending = false, m_visitDrawing = false, m_completePending = false, m_argTablesBound = false;
-    bool m_reorderShadowVisits = false, m_reorderFallback = false, m_clearVisitCarry = false;
-    bool m_narrowBarrier = true, m_vtxCheck = false, m_prefixWork = false, m_attTraceOn = false;
+    bool m_foldDepthResolve = true, m_dropUnusedDs = true, m_keepPassOverVisit = true, m_attOpt = true;
+    bool m_visitPending = false, m_completePending = false, m_argTablesBound = false;
+    bool m_vtxCheck = false, m_prefixWork = false, m_attTraceOn = false;
     static constexpr uint32_t kFfTextureStages = 8u;
     Rc<MtlShaderFunction> m_vs { new MtlShaderFunction() }, m_fs { new MtlShaderFunction() };
     uint64_t m_attEpoch = 0u, m_currentSerial = 1u, m_vtxEpoch = 1u;
@@ -162,7 +159,6 @@ namespace foldtest {
     uint64_t m_rs[rstats::Count] = { };
     std::vector<int> m_activeOcclusion, m_psoPatches;
     std::vector<Rc<MtlTexture>> m_keepAlive;
-    std::unordered_set<const MtlTexture*> m_frameSampled;
     Handle m_cmdbuf, m_visBuffer, m_canaryBuffer;
     struct { bool scissorEmpty = false; } m_viewport;
     struct { void reset() { } uint32_t approxBytes() { return 0u; } } m_cmdChunk;
@@ -172,22 +168,12 @@ namespace foldtest {
     std::vector<WMTRenderPassInfo> passes;
     std::vector<uint64_t>          passDraws;
 
-    bool deferredPassesEnabled() const { return false; }
     bool chunkHasNoWork() const { return true; }
     void ensureCommandBuffer() { }
-    void recordPassEntry() { std::abort(); }
     bool createPassEncoder(bool early) { return createPassEncoder(early, false); }
     void flushCmdChunk() { }
     void splitNoteClosed() { }
     void splitCheck(uint64_t) { }
-    void noteTextureBackingUsed(MtlTexture*) { }
-    void noteTransferRead(const MtlTexture*) { }
-    void noteReorderFallback(ShadowFallbackReason) { std::abort(); }
-    void abortDrawingVisit(ShadowFallbackReason) { std::abort(); }
-    void finishDrawingVisit() { std::abort(); }
-    bool tryBeginDrawingVisit() { std::abort(); }
-    bool drawWritesAnyColor(const PendingPass&) { return false; }
-    bool drawSamplesTarget(const PendingPass&, const MtlTexture*) { return false; }
     bool resolveVisit() { std::abort(); }
     void attRestore(MtlTexture*, rstore::Reason, MtlAspectMask) { std::abort(); }
     void attRead(const MtlTexture*, rstore::Reason, MtlAspectMask = 0u) { }
@@ -200,7 +186,7 @@ namespace foldtest {
     obj_handle_t newRenderEncoder(obj_handle_t, WMTRenderPassInfo* info) {
       if (!m_pass.active)
         rules.sampled.clear();   // a resolve's own pass draws nothing
-      if (const char* error = rules.validateRenderPassInfo(*info, m_pass.presentResolve)) {
+      if (const char* error = rules.validateRenderPassInfo(*info)) {
         g_fail++;
         std::printf("FAIL render pass %zu %s, events: %s\n", passes.size(), error, g_foldLog.c_str());
       }

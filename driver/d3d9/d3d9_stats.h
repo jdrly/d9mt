@@ -13,8 +13,7 @@
 //     | constVs=3100.0/2900.0 constPs=1500.0/1400.0 upVs=1500.0 upVsKiB=270.0 upVsPadKiB=6.0
 //     upPs=1500.0 upPsKiB=94.0 upPsPadKiB=12.0 upSpec=400.0 upSpecKiB=100.0 upWrap=0.40 | splitMiBSubmit=315.0 splitMiBXfer=0.0
 //     splitMiBClear=105.1 splitMiBOther=0.0 | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0
-//     clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0 shReord=0.0 shRen=0.0
-//     shFb=0/0/0/0/0/0/0/0/0/0 | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
+//     clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0 | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
 //     demoted=0 readWait=0/0.00ms
 //
 //   t           seconds since the first Present
@@ -65,7 +64,7 @@
 //               tracker turned down (too few CS chunks since the last flush for the request's
 //               type and the submissions still pending), or that the app profile's
 //               frameFlushPacing held back.
-//   flushCapped of the refused, those above the flush cap (D9MT_FLUSH_CAP,
+//   flushCapped of the refused, those above the flush cap (the app profile's flushCap,
 //               d3d9.reproducibleCommandStream), which never flush. The tracker's
 //               estimated-cost escape never fires: d9mt passes it no cost.
 //   constVs/Ps=writes/changed   per Present (d9mt #127): SetVertex/PixelShaderConstantF/I/B
@@ -75,7 +74,7 @@
 //               indexed constant buffers (each counts); upVs/PsKiB: the bytes they took;
 //               upVs/PsPadKiB: of those, padding (alignment, the dynamic buffer's spare vec4).
 //               Each upload's bytes are aligned to 256, or to 16 with the app profile's
-//               constUploadAlign16 (D9MT_CONST_UPLOAD_ALIGN16).
+//               constUploadAlign16.
 //   upSpec      spec data uploads per Present (alpha test, fog, sampler and bool state: one
 //               80-byte block both stages read; aligned as above); upSpecKiB: the bytes they took
 //   upWrap      per Present, allocations that found the rest of their 1 MiB ring too small and
@@ -101,10 +100,6 @@
 //               (keepPassOverClearVisit). A restore later in the same pass can still end it
 //   dsDrop      per frame: passes that left their depth-stencil out because none of their draws
 //               used it (dropUnusedDepthAttachment): no load, no store
-//   shReord     per frame: drawing shadow visits reordered ahead of the open scene pass
-//               (reorderShadowVisits); shRen: lazy shadow-map backing renames performed at first draw;
-//               shFb: per-frame fallbacks (window totals) by reason:
-//               pool/notFresh/targetSampled/visitSamples/visitColor/query/xfer/restore/earlyEnc/other
 //   lockCs=n/ms   the window's totals, not per frame: buffer Locks that found the CS thread
 //               behind the buffer's last use (the GPU no longer had it) and synced it, and the
 //               time of those Locks' waits
@@ -218,7 +213,7 @@ namespace dxvk::stats {
 
   // The front end's flush requests by origin: those that flushed (forced, or accepted by
   // GpuFlushTracker) and those the tracker refused; of the refused, those whose type is above
-  // the cap (D9MT_FLUSH_CAP, d3d9.reproducibleCommandStream), which never flush. Counted by the
+  // the cap (flushCap, d3d9.reproducibleCommandStream), which never flush. Counted by the
   // app thread under the device lock and copied under it for STATS; totals since the device was
   // created.
   struct FlushCounts {
@@ -413,9 +408,6 @@ namespace dxvk::stats {
       };
       const double pn = n ? double(n) : 1.0;
       Lines lines { buf, {} };
-      std::snprintf(buf, sizeof(buf), " presentFold=%llu presentFallback=%llu",
-        (unsigned long long)d[rstats::PresentFolded], (unsigned long long)d[rstats::PresentFallback]);
-      lines.stats += buf;
       for (uint32_t i = 0u; i < uint32_t(FlushOrigin::Count); i++) {
         std::snprintf(buf, sizeof(buf), "%s flush%s=%.1f/%.1f", i ? "" : " |", kOrigins[i],
           double(fc.flushed[i] - m_fc.flushed[i]) / pn, double(fc.refused[i] - m_fc.refused[i]) / pn);
@@ -464,38 +456,16 @@ namespace dxvk::stats {
         (unsigned long long)d[rstats::NewPairs]);
       lines.elig = buf;
 
-      if (d[rstats::AbEqual]) {
-        std::snprintf(buf, sizeof(buf), " abEqual=%llu abEqualB=%llu",
-          (unsigned long long)d[rstats::AbEqual], (unsigned long long)d[rstats::AbEqualBytes]);
-        lines.elig += buf;
-      }
-
       // Split bytes by reason and the clear paths (#80, #127), per render-thread frame.
       constexpr double MiB = 1.0 / double(1u << 20);
       std::snprintf(buf, sizeof(buf),
         " | splitMiBSubmit=%.1f splitMiBXfer=%.1f splitMiBClear=%.1f splitMiBOther=%.1f"
-        " | clrOpen=%.1f clrPending=%.1f clrViewFull=%.1f clrRect=%.1f clrRectDs=%.1f clrRectDsIn=%.1f visitKept=%.1f dsDrop=%.1f"
-        " shReord=%.1f shRen=%.1f shFb=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+        " | clrOpen=%.1f clrPending=%.1f clrViewFull=%.1f clrRect=%.1f clrRectDs=%.1f clrRectDsIn=%.1f visitKept=%.1f dsDrop=%.1f",
         double(d[rstats::SplitBytesSubmit]) / rf * MiB, double(d[rstats::SplitBytesXfer]) / rf * MiB,
         double(d[rstats::SplitBytesClear]) / rf * MiB, double(d[rstats::SplitBytesOther]) / rf * MiB,
         pf(rstats::ClearsOpen), pf(rstats::ClearsPending), pf(rstats::ClearsViewFull),
-        pf(rstats::ClearsRect), pf(rstats::ClearsRectDs), pf(rstats::ClearsRectDsIn), pf(rstats::VisitsKept), pf(rstats::DsDropped),
-        pf(rstats::ShadowReordered), pf(rstats::ShadowRenames),
-        (unsigned long long)d[rstats::ShadowFbPool],
-        (unsigned long long)d[rstats::ShadowFbNotFresh],
-        (unsigned long long)d[rstats::ShadowFbTargetSampled],
-        (unsigned long long)d[rstats::ShadowFbVisitSamples],
-        (unsigned long long)d[rstats::ShadowFbVisitColor],
-        (unsigned long long)d[rstats::ShadowFbQuery],
-        (unsigned long long)d[rstats::ShadowFbTransfer],
-        (unsigned long long)d[rstats::ShadowFbRestore],
-        (unsigned long long)d[rstats::ShadowFbEarlyEnc],
-        (unsigned long long)d[rstats::ShadowFbOther]);
+        pf(rstats::ClearsRect), pf(rstats::ClearsRectDs), pf(rstats::ClearsRectDsIn), pf(rstats::VisitsKept), pf(rstats::DsDropped));
       lines.elig += buf;
-      if (d[rstats::ShadowFbAllocation]) {
-        std::snprintf(buf, sizeof(buf), " shFbAlloc=%llu", (unsigned long long)d[rstats::ShadowFbAllocation]);
-        lines.elig += buf;
-      }
 
       // Lock waits: the window's totals, not per frame (a few in a second are worth seeing).
       std::snprintf(buf, sizeof(buf),

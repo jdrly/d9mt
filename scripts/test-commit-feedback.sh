@@ -10,7 +10,6 @@
 #   queue    D9MT_COMMIT_FEEDBACK_TEST=q5: MTL4CommandQueueErrorDomain's AccessRevoked, "queue " prefix
 #   limit    D9MT_COMMIT_FEEDBACK_TEST=2, 50 commits: 30 lines (the diagnostic limit per 10 s);
 #            one more commit 10.5 s later: its line says 20 earlier lines were suppressed
-#   off      D9MT_COMMIT_FEEDBACK=0 with the test error: no handler, no line
 #   wsilog   D9MT_WSILOG=1: the queue_commit lines as before
 # Needs build-bridge.sh to have run.
 set -uo pipefail
@@ -48,10 +47,6 @@ echo "[commit-feedback] limit"
 run limit D9MT_COMMIT_FEEDBACK_TEST=2 -- 50 late
 check "lines in the first 10 s" "$(grep -c 'Timeout (2)' "$OUT/limit.err")" 31
 check "the late line counts the suppressed" "$(grep -c 'commits=51 encoders=3 .* \[20 earlier lines suppressed\]$' "$OUT/limit.err")" 1
-
-echo "[commit-feedback] off"
-run off D9MT_COMMIT_FEEDBACK=0 D9MT_COMMIT_FEEDBACK_TEST=3 -- 5
-check "no handler, no line" "$(lines off)" 0
 
 echo "[commit-feedback] wsilog"
 run wsilog D9MT_WSILOG=1 -- 3

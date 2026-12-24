@@ -114,7 +114,7 @@ namespace dxvk {
 
     this->shaderDumpPath = env::getEnvVar("DXVK_SHADER_DUMP_PATH");
 
-    // The flush cap, the app profile's flushCap (D9MT_FLUSH_CAP overrides it; docs/g1-early-commit.md
+    // The flush cap, the app profile's flushCap (docs/g1-early-commit.md
     // §7), for the device's options only (the interface's have no device and no flush tracker).
     // reproducibleCommandStream takes precedence (GetMaxFlushType), so the log says what applies.
     this->flushCapStrong = device != nullptr && device->appProfile().flushCap;
@@ -131,11 +131,6 @@ namespace dxvk {
 
     this->discardDepthAtPresent = device != nullptr && device->appProfile().discardDepthAtPresent;
     this->constUploadAlign16    = device != nullptr && device->appProfile().constUploadAlign16;
-    this->reorderShadowVisits   = device != nullptr && device->appProfile().reorderShadowVisits;
-    this->drawVbRange           = device != nullptr && device->appProfile().drawVbRange;
-    this->csConstants           = device != nullptr && device->appProfile().csConstants;
-    this->csRetryAppend         = device != nullptr && device->appProfile().csRetryAppend;
-    this->clearVisitCarry       = device != nullptr && device->appProfile().clearVisitCarry;
   }
 
 }

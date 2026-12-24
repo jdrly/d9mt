@@ -239,15 +239,6 @@ void SubmissionTracker::pumpThread() {
   }
 }
 
-FrameWait SubmissionTracker::waitFrameSlice(uint64_t serial) {
-  if (serial >= nextSerial() || gpuHung() || abandoned() || m_stop.load(std::memory_order_relaxed))
-    return FrameWait::Cancelled;
-  if (serial <= completedSerialCached()
-   || MTLSharedEvent_waitUntilSignaledValue(m_event.handle(), serial, 16u))
-    return FrameWait::Complete;
-  return FrameWait::Pending;
-}
-
 void SubmissionTracker::waitFor(uint64_t serial) {
   if (isComplete(serial))
     return;

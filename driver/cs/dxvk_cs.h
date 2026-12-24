@@ -362,8 +362,7 @@ namespace dxvk {
 
     DxvkCsThread(
       const Rc<MtlDevice>&   device,
-      const Rc<MtlContext>&  context,
-      bool                   queueWake = false);
+      const Rc<MtlContext>&  context);
     ~DxvkCsThread();
 
     uint64_t dispatchChunk(DxvkCsChunkRef&& chunk);
@@ -383,14 +382,12 @@ namespace dxvk {
 
     Rc<MtlDevice>              m_device;
     Rc<MtlContext>             m_context;
-    const bool                 m_queueWake;
 
     alignas(CACHE_LINE_SIZE)
     dxvk::mutex                 m_counterMutex;
 
     std::atomic<uint64_t>       m_seqHighPrio = { 0u };
     std::atomic<uint64_t>       m_seqOrdered  = { 0u };
-    std::atomic<uint32_t>       m_syncWaiters = { 0u };
 
     std::atomic<bool>           m_stopped     = { false };
     std::atomic<bool>           m_hasHighPrio = { false };
@@ -405,10 +402,6 @@ namespace dxvk {
 
     dxvk::thread                m_thread;
 
-    bool shouldWake() const {
-      return !m_queueWake || (m_queueOrdered.queue.empty() && m_queueHighPrio.queue.empty());
-    }
-
     auto& getQueue(DxvkCsQueue which) {
       return which == DxvkCsQueue::Ordered
         ? m_queueOrdered : m_queueHighPrio;
@@ -418,8 +411,6 @@ namespace dxvk {
       return which == DxvkCsQueue::Ordered
         ? m_seqOrdered : m_seqHighPrio;
     }
-
-    void waitCounter(std::atomic<uint64_t>& counter, uint64_t target);
 
     void threadFunc();
 

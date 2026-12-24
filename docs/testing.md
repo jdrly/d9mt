@@ -259,9 +259,7 @@ frame, each draw's pixel checked.
 `test/code_flat_select.c` draws with `D3DSHADE_FLAT` across the topologies
 d9mt draws flat and the ones it keeps Gouraud (triangle fans), a pixel shader
 without COLOR inputs and a VS/PS pair that needs semantic reconciliation. Its
-frames must hash as base until the AIR compiler honours flat; with
-`D9MT_FLAT_CHECK=1` its log shows each draw's flat choice and the final-IR
-check of every pixel shader function (expected values in the file's header).
+frames must hash as base until the AIR compiler honours flat.
 The fixed-function pipeline draws `D3DSHADE_FLAT` with its own flat fragment
 shader (`ffFsMainFlat`: colour inputs flat; `test/code_ff_flat.c` checks every
 primitive against D3D9's provoking vertex).
@@ -307,10 +305,10 @@ is still a FAIL: the bias added coverage).
 `scripts/test-compile-mt.sh` runs the compile-path concurrency tests (with
 ThreadSanitizer) against the built bridge.
 `scripts/test-ps-first-use.sh` (`ENGINE`, `WORK`; on a Mac with Metal 4, after a build) runs
-`test/code_ps_first_use.c` through `scripts/run-hash-tests.sh` under each arm of the app profile's
-`psPrefetch` and `psIrPrefetch` with `D9MT_PROFILE=1`, and checks from each log the fields line,
-the Phase A runs and libraries the `COMPILE` lines count (only the drawn pixel shaders' with a
-field off), the program's colour checks, and that every arm draws the same frames. The program
+`test/code_ps_first_use.c` through `scripts/run-hash-tests.sh` under each app profile (their
+`psPrefetch` and `psIrPrefetch`) with `D9MT_PROFILE=1`, and checks from each log the fields line,
+the Phase A runs and libraries the `COMPILE` lines count (only the drawn pixel shaders' with
+`psPrefetch` off), the program's colour checks, and that every profile draws the same frames. The program
 also runs in the hash suite like any other.
 `scripts/test-present-ring.sh` runs `present_ring_test` (the bridge's presented-time ring
 behind the `SCREEN` line, `bridge/unix/present_ring.h`) under ThreadSanitizer; its plain build
@@ -363,8 +361,8 @@ its own that a later push doesn't cancel. Its jobs:
   recipe's hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
   `scripts/build-driver.sh` for x64 and x86, and fails if a build changes a tracked file or keeps
   a metallib header that is older than its shader sources. Then it runs
-  `scripts/run-native-tests.sh --macos-only` (`diag_burn_test` and
-  `prof_clock_test`, for arm64 and x86_64: a tick is another clock on each) and
+  `scripts/run-native-tests.sh --macos-only` (`prof_clock_test`, for arm64
+  and x86_64: a tick is another clock on each) and
   `scripts/run-test-scripts.sh macos`: `test-air-versions.sh`, `test-air-forms.sh`,
   `test-air-invariance.sh` and `test-air-cache-lineage.sh`, three at once.
   - The two Wine scripts, `test-fatal-log.sh` and `test-cs-sync.sh`, run console programs with no

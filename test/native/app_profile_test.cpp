@@ -18,7 +18,7 @@ using Resolve = AppProfile (*)(const std::string&, const std::string&, AppProfil
 
 constexpr AppProfileId G = AppProfileId::Generic, S = AppProfileId::Swtor, W = AppProfileId::Swg;
 constexpr AppProfileOverride Unset = AppProfileOverride::Unset, Used = AppProfileOverride::Used,
-                             Unknown = AppProfileOverride::Unknown, Legacy = AppProfileOverride::Legacy;
+                             Unknown = AppProfileOverride::Unknown;
 
 struct Case {
   const char*        exePath;
@@ -129,35 +129,6 @@ static AppProfile unknownIsGeneric(const std::string& path, const std::string& v
 }
 
 int main() {
-  for (auto id : { G, S, W }) {
-    auto profile = appProfileFor(id);
-    for (bool* field : { &profile.presentDeadline, &profile.drawVbRange, &profile.csConstants,
-                         &profile.csRetryAppend, &profile.csQueueWake, &profile.abUsedMask, &profile.abSkipEqual,
-                         &profile.bulkNullTable, &profile.releaseArray }) {
-      CHECK(!*field);
-      CHECK(applyStrictSwitch(nullptr, *field) == Unset && !*field);
-      CHECK(applyStrictSwitch("1", *field) == Used && *field);
-      for (auto value : { "", "2", "true", "+1", "01", " 1", "1 ", "0x" })
-        CHECK(applyStrictSwitch(value, *field) == Unknown && *field);
-      CHECK(applyStrictSwitch("0", *field) == Used && !*field);
-    }
-
-    CHECK(!profile.promotion);
-    CHECK(applyPromotion(profile, nullptr) == Unset && !profile.promotion);
-    CHECK(applyPromotion(profile, "1") == Used && profile.promotion);
-    for (auto value : { "", "2", "true", "+1", "01", " 1", "1 ", "0x" })
-      CHECK(applyPromotion(profile, value) == Unknown && profile.promotion);
-    CHECK(applyPromotion(profile, "0") == Used && !profile.promotion);
-
-    CHECK(applyFrameLead(profile, nullptr) == Unset && profile.limitFrameLead == 0);
-    for (auto value : { "1", "2", "3", "0" }) {
-      CHECK(applyFrameLead(profile, value) == Used);
-      CHECK(profile.limitFrameLead == uint32_t(*value - '0'));
-    }
-    for (auto value : { "", "4", "-1", "+1", "01", " 2", "3 ", "2x", "4294967297" })
-      CHECK(applyFrameLead(profile, value) == Unknown && profile.limitFrameLead == 0);
-  }
-
   CHECK(passes("resolve", resolveAppProfile));
 
   // Controls: the same table fails each stub.
@@ -221,32 +192,7 @@ int main() {
     CHECK(r.dropUnusedDepthAttachment == (r.id == S));
     CHECK(r.foldDepthResolve == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
-    CHECK(!r.reorderShadowVisits);
-    CHECK(!r.clearVisitCarry);
-    CHECK(!r.lowSpin);
-    CHECK(!r.presentFoldResolve);
   }
-  {
-    auto swtor = appProfileFor(S);
-    auto generic = appProfileFor(G);
-    auto swg = appProfileFor(W);
-    CHECK(applyPresentFoldResolve(generic, "1") == Unset && !generic.presentFoldResolve);
-    CHECK(applyPresentFoldResolve(swg, "1") == Unset && !swg.presentFoldResolve);
-    CHECK(applyPresentFoldResolve(swg, "yes") == Unset && !swg.presentFoldResolve);
-    CHECK(applyPresentFoldResolve(swtor, "") == Unset && !swtor.presentFoldResolve);
-    CHECK(applyPresentFoldResolve(swtor, "yes") == Unknown && !swtor.presentFoldResolve);
-    CHECK(applyPresentFoldResolve(swtor, "1") == Used && swtor.presentFoldResolve);
-    CHECK(applyPresentFoldResolve(swtor, "0") == Used && !swtor.presentFoldResolve);
-    CHECK(applyLowSpin(generic, "1") == Unset && !generic.lowSpin);
-    CHECK(applyLowSpin(swg, "1") == Unset && !swg.lowSpin);
-    CHECK(applyLowSpin(swg, "yes") == Unset && !swg.lowSpin);
-    CHECK(applyLowSpin(swtor, "") == Unset && !swtor.lowSpin);
-    CHECK(applyLowSpin(swtor, "yes") == Unknown && !swtor.lowSpin);
-    CHECK(applyLowSpin(swtor, "1") == Used && swtor.lowSpin);
-    CHECK(applyLowSpin(swtor, "0") == Used && !swtor.lowSpin);
-  }
-  CHECK(!appProfileFor(S).reorderShadowVisits && !appProfileFor(W).reorderShadowVisits
-        && !appProfileFor(G).reorderShadowVisits && !AppProfile().reorderShadowVisits);
   CHECK(appProfileFor(S).constUploadAlign16 && !appProfileFor(W).constUploadAlign16
         && !appProfileFor(G).constUploadAlign16 && !AppProfile().constUploadAlign16);
   CHECK(appProfileFor(S).sceneScale && !appProfileFor(W).sceneScale
@@ -268,212 +214,15 @@ int main() {
   CHECK(appProfileFor(S).psIrPrefetch && appProfileFor(W).psIrPrefetch
         && appProfileFor(G).psIrPrefetch && AppProfile().psIrPrefetch);
 
-  // A field's override: 1 and 0 set it either way on every app profile; empty and anything
-  // else leave it.
-  for (AppProfileId id : { G, S, W }) {
-    const bool def = appProfileFor(id).staticBuffersDirect;
-    struct { const char* v; bool want; AppProfileOverride how; } sw[] = {
-      { "1", true, Used }, { "0", false, Used }, { "", def, Unset },
-      { "true", def, Unknown }, { "on", def, Unknown }, { " 1", def, Unknown }, { "2", def, Unknown },
-    };
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.staticBuffersDirect) == s.how);
-      CHECK(f.staticBuffersDirect == s.want);
-      CHECK(f.inpassClear == appProfileFor(id).inpassClear);   // one field's override leaves the others
-    }
-    const bool defIn = appProfileFor(id).inpassClear;
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.inpassClear) == s.how);
-      CHECK(f.inpassClear == (s.how == Used ? s.want : defIn));
-      CHECK(f.staticBuffersDirect == appProfileFor(id).staticBuffersDirect);
-    }
-    const bool defVisit = appProfileFor(id).keepPassOverClearVisit;
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.keepPassOverClearVisit) == s.how);
-      CHECK(f.keepPassOverClearVisit == (s.how == Used ? s.want : defVisit));
-      CHECK(f.inpassClear == appProfileFor(id).inpassClear);
-      CHECK(f.staticBuffersDirect == appProfileFor(id).staticBuffersDirect);
-    }
-    const bool defIr = appProfileFor(id).psIrPrefetch;
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.psIrPrefetch) == s.how);
-      CHECK(f.psIrPrefetch == (s.how == Used ? s.want : defIr));
-      CHECK(f.psPrefetch == appProfileFor(id).psPrefetch);
-    }
-
-    // D9MT_PS_PREFETCH keeps its meaning from before the app profile: "0" is off, empty is
-    // unset, and every other value is on, so a value the other overrides ignore (Unknown) is on
-    // here (Legacy) on every app profile.
-    const bool defPs = appProfileFor(id).psPrefetch;
-    struct { const char* v; bool want; AppProfileOverride how; } ps[] = {
-      { "1", true, Used }, { "0", false, Used }, { "", defPs, Unset },
-      { "true", true, Legacy }, { "on", true, Legacy }, { " 1", true, Legacy }, { "2", true, Legacy },
-      { "no", true, Legacy }, { "00", true, Legacy }, { " 0", true, Legacy },
-    };
-    for (const auto& s : ps) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileLegacySwitch(s.v, f.psPrefetch) == s.how);
-      CHECK(f.psPrefetch == s.want);
-      CHECK(f.psIrPrefetch == appProfileFor(id).psIrPrefetch);
-      CHECK(f.keepPassOverClearVisit == appProfileFor(id).keepPassOverClearVisit);
-    }
-
-    // D9MT_FLUSH_CAP keeps its meaning from before the app profile too: "1" is on, empty is
-    // unset, and every other value is off (Legacy with other = false) on every app profile.
-    const bool defCap = appProfileFor(id).flushCap;
-    struct { const char* v; bool want; AppProfileOverride how; } fc[] = {
-      { "1", true, Used }, { "0", false, Used }, { "", defCap, Unset },
-      { "true", false, Legacy }, { "on", false, Legacy }, { " 1", false, Legacy }, { "2", false, Legacy },
-      { "yes", false, Legacy }, { "11", false, Legacy },
-    };
-    for (const auto& s : fc) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileLegacySwitch(s.v, f.flushCap, false) == s.how);
-      CHECK(f.flushCap == s.want);
-      CHECK(f.psPrefetch == appProfileFor(id).psPrefetch);
-      CHECK(f.psIrPrefetch == appProfileFor(id).psIrPrefetch);
-      CHECK(f.keepPassOverClearVisit == appProfileFor(id).keepPassOverClearVisit);
-    }
-
-    // D9MT_DISCARD_DEPTH_AT_PRESENT is new: the plain 0|1 switch.
-    const bool defDs = appProfileFor(id).discardDepthAtPresent;
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.discardDepthAtPresent) == s.how);
-      CHECK(f.discardDepthAtPresent == (s.how == Used ? s.want : defDs));
-      CHECK(f.flushCap == appProfileFor(id).flushCap);
-      CHECK(f.keepPassOverClearVisit == appProfileFor(id).keepPassOverClearVisit);
-    }
-    // D9MT_DROP_UNUSED_DEPTH_ATTACHMENT is new: the plain 0|1 switch.
-    const bool defDrop = appProfileFor(id).dropUnusedDepthAttachment;
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.dropUnusedDepthAttachment) == s.how);
-      CHECK(f.dropUnusedDepthAttachment == (s.how == Used ? s.want : defDrop));
-      CHECK(f.discardDepthAtPresent == appProfileFor(id).discardDepthAtPresent);
-    }
-
-    // D9MT_CONST_UPLOAD_ALIGN16 is new: the plain 0|1 switch.
-    const bool defAlign = appProfileFor(id).constUploadAlign16;
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.constUploadAlign16) == s.how);
-      CHECK(f.constUploadAlign16 == (s.how == Used ? s.want : defAlign));
-      CHECK(f.discardDepthAtPresent == appProfileFor(id).discardDepthAtPresent);
-      CHECK(f.flushCap == appProfileFor(id).flushCap);
-      CHECK(f.dropUnusedDepthAttachment == appProfileFor(id).dropUnusedDepthAttachment);
-    }
-
-    CHECK(!appProfileFor(id).clearVisitCarry);
-    for (const auto& s : sw) {
-      for (bool reorder : { false, true }) {
-        AppProfile f = appProfileFor(id);
-        f.reorderShadowVisits = reorder;
-        CHECK(applyAppProfileSwitch(s.v, f.clearVisitCarry) == s.how);
-        CHECK(f.clearVisitCarry == (s.how == Used && s.want));
-        CHECK(f.reorderShadowVisits == reorder);
-        CHECK(f.keepPassOverClearVisit == appProfileFor(id).keepPassOverClearVisit);
-      }
-    }
-    const bool defReorder = appProfileFor(id).reorderShadowVisits;
-    for (const auto& s : sw) {
-      AppProfile f = appProfileFor(id);
-      CHECK(applyAppProfileSwitch(s.v, f.reorderShadowVisits) == s.how);
-      CHECK(f.reorderShadowVisits == (s.how == Used ? s.want : defReorder));
-      CHECK(f.constUploadAlign16 == appProfileFor(id).constUploadAlign16);
-      CHECK(f.keepPassOverClearVisit == appProfileFor(id).keepPassOverClearVisit);
-    }
-  }
-
   // The fields' log line.
-  CHECK(appProfileFieldsLine(appProfileFor(W), Unset)
+  CHECK(appProfileFieldsLine(appProfileFor(W))
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off, dropUnusedDepthAttachment off,"
-           " constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
-  AppProfile f = appProfileFor(S);
-  CHECK(appProfileFieldsLine(f, Unset)
+           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
+           " dropUnusedDepthAttachment off, constUploadAlign16 off");
+  CHECK(appProfileFieldsLine(appProfileFor(S))
         == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"
-           " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on,"
-           " constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("0", f.staticBuffersDirect);
-  CHECK(appProfileFieldsLine(f, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear on,"
-           " keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on,"
-           " dropUnusedDepthAttachment on, constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("0", f.inpassClear);
-  CHECK(appProfileFieldsLine(f, Used, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear off"
-           " (D9MT_INPASS_CLEAR), keepPassOverClearVisit on, psPrefetch off, psIrPrefetch on, flushCap on,"
-           " discardDepthAtPresent on, dropUnusedDepthAttachment on, constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("0", f.keepPassOverClearVisit);
-  CHECK(appProfileFieldsLine(f, Used, Used, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear off"
-           " (D9MT_INPASS_CLEAR), keepPassOverClearVisit off (D9MT_KEEP_PASS_OVER_CLEAR_VISIT),"
-           " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on,"
-           " constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileLegacySwitch("yes", f.psPrefetch);
-  CHECK(appProfileFieldsLine(f, Used, Used, Used, Legacy)
-        == "d9mt: app profile fields: staticBuffersDirect off (D9MT_STATIC_BUFFERS_DIRECT), inpassClear off"
-           " (D9MT_INPASS_CLEAR), keepPassOverClearVisit off (D9MT_KEEP_PASS_OVER_CLEAR_VISIT),"
-           " psPrefetch on (D9MT_PS_PREFETCH), psIrPrefetch on, flushCap on, discardDepthAtPresent on,"
-           " dropUnusedDepthAttachment on, constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("0", f.psIrPrefetch);
-  CHECK(appProfileFieldsLine(f, Unset, Unset, Unset, Used, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on (D9MT_PS_PREFETCH), psIrPrefetch off (D9MT_PS_IR_PREFETCH), flushCap on,"
-           " discardDepthAtPresent on, dropUnusedDepthAttachment on, constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileLegacySwitch("off", f.flushCap, false);
-  CHECK(appProfileFieldsLine(f, Unset, Unset, Unset, Unset, Unset, Legacy)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch off, flushCap off (D9MT_FLUSH_CAP), discardDepthAtPresent on,"
-           " dropUnusedDepthAttachment on, constUploadAlign16 on, reorderShadowVisits off, clearVisitCarry off");
-  CHECK(appProfileFieldsLine(appProfileFor(G), Unknown)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off, dropUnusedDepthAttachment off,"
-           " constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
-  CHECK(appProfileFieldsLine(appProfileFor(G), Unset, Unset, Unset, Unknown, Unknown)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off, dropUnusedDepthAttachment off,"
-           " constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
-  AppProfile g = appProfileFor(G);
-  applyAppProfileLegacySwitch("1", g.flushCap, false);
-  CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap on (D9MT_FLUSH_CAP), discardDepthAtPresent off,"
-           " dropUnusedDepthAttachment off, constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("1", g.discardDepthAtPresent);
-  CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Unset, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent on (D9MT_DISCARD_DEPTH_AT_PRESENT),"
-           " dropUnusedDepthAttachment off, constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("1", g.dropUnusedDepthAttachment);
-  CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent on, dropUnusedDepthAttachment on"
-           " (D9MT_DROP_UNUSED_DEPTH_ATTACHMENT), constUploadAlign16 off, reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("1", g.constUploadAlign16);
-  CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Unset, Used, Used, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent on (D9MT_DISCARD_DEPTH_AT_PRESENT),"
-           " dropUnusedDepthAttachment on (D9MT_DROP_UNUSED_DEPTH_ATTACHMENT),"
-           " constUploadAlign16 on (D9MT_CONST_UPLOAD_ALIGN16), reorderShadowVisits off, clearVisitCarry off");
-  applyAppProfileSwitch("1", g.reorderShadowVisits);
-  CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch on, flushCap on, discardDepthAtPresent on,"
-           " dropUnusedDepthAttachment on, constUploadAlign16 on, reorderShadowVisits on (D9MT_REORDER_SHADOW_VISITS), clearVisitCarry off");
-  applyAppProfileSwitch("1", g.clearVisitCarry);
-  CHECK(appProfileFieldsLine(g, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Used, Used)
-        .find("clearVisitCarry on (D9MT_CLEAR_VISIT_CARRY)") != std::string::npos);
-  applyAppProfileSwitch("0", f.constUploadAlign16);
-  CHECK(appProfileFieldsLine(f, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Unset, Used)
-        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
-           " psPrefetch on, psIrPrefetch off, flushCap off, discardDepthAtPresent on, dropUnusedDepthAttachment on,"
-           " constUploadAlign16 off (D9MT_CONST_UPLOAD_ALIGN16), reorderShadowVisits off, clearVisitCarry off");
+           " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on,"
+           " dropUnusedDepthAttachment on, constUploadAlign16 on");
 
   if (g_fail)
     return 1;

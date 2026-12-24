@@ -1,4 +1,4 @@
-/* C4: the flush cap (the app profile's flushCap: the `swtor` app profile, or D9MT_FLUSH_CAP=1).
+/* C4: the flush cap (the app profile's flushCap: the `swtor` app profile).
  * With the cap, weak flush hints no longer submit a command buffer mid-frame; without it they do.
  * Where the submits land must not change any pixel. CF_MSAA (code_flush_hints_msaa.c) draws the
  * scene into a 4x render target and 4x D24S8 surfaces and resolves it into the back buffer with

@@ -266,66 +266,6 @@ int main() {
     // the floor is capped at 4 ms
     CHECK(framecap::Sleeper(9u * ms).spinNs() == framecap::Sleeper::MaxSpinNs);
   }
-  {
-    auto& normal = framecap::threadSleeper(0u, false, false);
-    auto& fg = framecap::threadSleeper(0u, true, false);
-    auto& bg = framecap::threadSleeper(0u, true, true);
-    uint64_t now = 0u, reads = 0u, sleeps = 0u;
-    auto wait = [&] (framecap::Sleeper& s, uint64_t over) {
-      reads = sleeps = 0u;
-      const uint64_t until = now + 20u * ms;
-      bool woke = false;
-      s.sleepUntil(now, until, [&] {
-        if (!woke) {
-          reads++;
-          now += 1000u;
-        }
-        woke = false;
-        return now;
-      }, [&] (uint64_t ns) {
-        sleeps++;
-        now += ns + over;
-        woke = true;
-      });
-      CHECK(now >= until && sleeps > 0u);
-      return reads * 1000u;
-    };
-
-    CHECK(wait(normal, 0u) == 100000u);
-    wait(framecap::threadSleeper(0u, false, true), 5u * ms);
-    CHECK(wait(normal, 0u) == 4u * ms);
-    CHECK(wait(fg, 0u) == 0u);
-    wait(fg, 20000u);
-    CHECK(fg.spinNs() == 25000u);
-    CHECK(wait(bg, 5u * ms) == 0u);
-    CHECK(bg.lateNs() == 5u * ms && fg.lateNs() == 20000u);
-    CHECK(wait(bg, 0u) == 0u);
-    CHECK(wait(fg, 0u) == 25000u);
-    wait(fg, 5u * ms);
-    CHECK(wait(fg, 0u) == 100000u);
-    framecap::Sleeper highFloor(5u * ms, framecap::Sleeper::Policy::LowSpin);
-    CHECK(wait(highFloor, 0u) == 100000u);
-  }
-  {
-    framecap::Cadence c;
-    CHECK(c.next(2000u * ms, 25u * ms, true) == 0u);
-    CHECK(c.next(ms, 25u * ms, true) == 0u);
-    CHECK(c.next(2u * ms, 25u * ms, true) == 26u * ms);
-    CHECK(c.next(55u * ms, 25u * ms, true) == 0u);
-    CHECK(c.next(56u * ms, 25u * ms, true) == 76u * ms);
-
-    framecap::Sleeper s(100000u, framecap::Sleeper::Policy::LowSpin);
-    uint64_t calls = 0u;
-    auto rollback = [&] { return ++calls == 1u ? 0u : 3u * ms; };
-    auto sleep = [] (uint64_t) { };
-    CHECK(s.sleepUntil(ms, 2u * ms, rollback, sleep) == 0u);
-    calls = 0u;
-    CHECK(s.sleepUntil(ms, ms + 1000u, rollback, sleep) == 0u);
-    CHECK(s.sleepUntil(ms, 2u * ms, [] { return UINT64_MAX; }, sleep) == UINT64_MAX);
-    CHECK(s.lateNs() == 0u);
-    CHECK(s.sleepUntil(ms, 2000u * ms, rollback, sleep) == ms);
-    CHECK(calls == 1u);
-  }
   { // the real one (std::this_thread::sleep_for natively)
     auto clock = [] {
       return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(

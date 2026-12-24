@@ -125,7 +125,7 @@ namespace dxvk {
 
     bool reproducibleCommandStream;
 
-    /// The app profile's flushCap (swtor: on; D9MT_FLUSH_CAP=0|1): cap heuristic flushes at
+    /// The app profile's flushCap (swtor: on): cap heuristic flushes at
     /// ImplicitStrongHint, as upstream does on tiling GPUs (GetMaxFlushType;
     /// reproducibleCommandStream takes precedence). Kept next to reproducibleCommandStream, in
     /// its padding.
@@ -135,22 +135,14 @@ namespace dxvk {
     bool frameFlushPacing;
     float sceneScale = 0;
 
-    /// The app profile's discardDepthAtPresent (swtor: on; D9MT_DISCARD_DEPTH_AT_PRESENT=0|1): the
+    /// The app profile's discardDepthAtPresent (swtor: on): the
     /// implicit depth-stencil is discarded at EndScene and Present behind DsDiscardGuard (d3d9_ds_discard.h).
     bool discardDepthAtPresent;
 
-    /// The app profile's constUploadAlign16 (swtor: on; D9MT_CONST_UPLOAD_ALIGN16=0|1): shader
+    /// The app profile's constUploadAlign16 (swtor: on): shader
     /// constants and the spec data are packed at 16 bytes in their rings instead of 256
     /// (D3D9ConstantBuffer::DetermineAlignment).
     bool constUploadAlign16;
-
-    /// The app profile's reorderShadowVisits (D9MT_REORDER_SHADOW_VISITS=0|1): drawing shadow
-    /// visits are reordered ahead of the open scene pass with lazy shadow-map backing renaming.
-    bool reorderShadowVisits;
-    bool clearVisitCarry;
-    bool drawVbRange;
-    bool csConstants;
-    bool csRetryAppend;
 
     int32_t drefScaling;
 

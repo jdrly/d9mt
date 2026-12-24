@@ -52,7 +52,6 @@ namespace dxvk::backend::prof {
     CntPassCloseXfer,
     CntPassCloseBarrier,
     CntPassCloseBlit,
-    CntFramePasses,
     CntStoreDontCare,
     CntVtxFence,
     CntCsChunk,     // ordered CS chunks executed (the front end's EmitCsChunk)

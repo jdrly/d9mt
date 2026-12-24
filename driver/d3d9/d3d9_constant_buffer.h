@@ -37,21 +37,6 @@ namespace dxvk {
       return m_align;
     }
 
-    struct Reservation {
-      Rc<MtlBuffer> buffer;
-      Rc<MtlAllocation> slice;
-      MtlDeviceSize offset;
-      MtlDeviceSize size;
-      bool initial;
-      bool rename;
-
-      void Bind(MtlContext* ctx);
-    };
-
-    bool UsesDma() const { return m_useDma; }
-
-    Reservation ReserveVsConstants(MtlDeviceSize size);
-
     void* Alloc(MtlDeviceSize size);
 
     template<typename T>
@@ -90,7 +75,7 @@ namespace dxvk {
 
     StreamCommand*        m_streamCmd = nullptr;
 
-    Rc<MtlAllocation> CreateBuffer(bool bind = true);
+    Rc<MtlAllocation> CreateBuffer();
 
     void SetupStreamCommand(
             MtlDeviceSize       Offset,

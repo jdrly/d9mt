@@ -70,7 +70,7 @@ static inline void exit_record(struct exit_trace *trace, uint64_t ns, unsigned p
 }
 
 enum exit_flush { EXIT_SKIPPED, EXIT_BUSY, EXIT_COMPLETED, EXIT_FAILED,
-                  EXIT_ASYNC, EXIT_DISABLED, EXIT_EMPTY, EXIT_ATTEMPTED,
+                  EXIT_DISABLED, EXIT_EMPTY, EXIT_ATTEMPTED,
                   EXIT_START_FAILED, EXIT_DONE, EXIT_TIMEOUT };
 
 static inline const char *exit_flush_result(enum exit_flush result) {
@@ -79,7 +79,6 @@ static inline const char *exit_flush_result(enum exit_flush result) {
     case EXIT_BUSY: return "archive leave busy";
     case EXIT_COMPLETED: return "archive leave completed";
     case EXIT_FAILED: return "archive leave failed";
-    case EXIT_ASYNC: return "archive async";
     case EXIT_DISABLED: return "archive skipped disabled";
     case EXIT_EMPTY: return "archive skipped empty";
     case EXIT_ATTEMPTED: return "archive enter attempted";

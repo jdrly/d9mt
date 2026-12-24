@@ -200,13 +200,6 @@ namespace dxvk::backend {
       Logger::err("MtlDeviceImpl: no Metal device");
       return;
     }
-    // D9MT_COMPILE_MAXCONC=1: ask Metal for more compiler threads (shouldMaximizeConcurrentCompilation),
-    // before the compiler exists. A scheduling request, not guaranteed parallelism, and those threads
-    // can compete with the game on Macs with few performance cores: off by default, an A/B switch.
-    if (env::getEnvVar("D9MT_COMPILE_MAXCONC") == "1") {
-      MTLDevice_setShouldMaximizeConcurrentCompilation(m_device.handle(), true);
-      Logger::info("D9MT: maximize concurrent compilation requested (D9MT_COMPILE_MAXCONC=1)");
-    }
     m_queue = WmtQueue::adopt(MTLDevice_newMTL4CommandQueue(m_device.handle()));
     m_compiler = WmtCompiler::adopt(MTLDevice_newMTL4Compiler(m_device.handle()));
 
@@ -289,9 +282,6 @@ namespace dxvk::backend {
       " woDemoted=", m_frontendStats.writeOnlyDemoted.load(),
       " stagingNew=", m_frontendStats.stagingNew.load(),
       " stagingReused=", m_frontendStats.stagingReused.load());
-    if (m_appProfile.reorderShadowVisits)
-      line += str::format(" shadowBytes=", shadowBudget.live.load(), " fxBytes=", shadowBudget.fx.load(),
-                          " shadowWorkingSetPeak=", shadowBudget.highWater);
     for (uint32_t i = 0u; i < uint32_t(MtlMemCategory::Count); i++) {
       int64_t n = m_memCount[i].load(std::memory_order_relaxed);
       if (!n)
@@ -481,8 +471,7 @@ namespace dxvk::backend {
     return buffer;
   }
 
-  WmtTexture MtlDeviceImpl::createRawTexture(
-    const MtlImageCreateInfo& info, uint64_t bytes, uint64_t* outGpuResourceId) {
+  Rc<MtlTexture> MtlDeviceImpl::createImage(const MtlImageCreateInfo& info) {
     WMTTextureInfo texInfo = {};
     texInfo.pixel_format = wmtFormat(info.format);
     texInfo.width = info.extent.width;
@@ -503,22 +492,39 @@ namespace dxvk::backend {
 
     if (!handle) {
       Logger::err("MtlDeviceImpl: createImage failed");
-      return WmtTexture();
+      return nullptr;
     }
 
-    if (outGpuResourceId)
-      *outGpuResourceId = texInfo.gpu_resource_id;
-    memAdd(info.category, bytes);
-    m_residency->allocCreated(handle, bytes);
+    Rc<MtlTextureImpl> texture = new MtlTextureImpl();
+    texture->owned = WmtTexture::adopt(handle);
+    texture->texture.tex = MtlObjectHandle(handle);
+    texture->texture.generation = 0u;
+    texture->format = info.format;
+    texture->extent = info.extent;
+    texture->gpuResourceId = texInfo.gpu_resource_id;
+    texture->info = info;
+    texture->m_info.type        = info.type;
+    texture->m_info.format      = info.format;
+    texture->m_info.extent      = info.extent;
+    texture->m_info.mipLevels   = info.mipLevels ? info.mipLevels : 1u;
+    texture->m_info.numLayers   = info.arrayLayers ? info.arrayLayers : 1u;
+    texture->m_info.sampleCount = info.sampleCount ? info.sampleCount : 1u;
+    texture->m_info.usage       = MtlTextureUsage(texInfo.usage);
+    texture->residencyDevice = this;
+    texture->m_device = this;  // MtlTexture::createView (StretchRect, ColorFill)
+    texture->bytes = textureBytes(info);
+    memAdd(info.category, texture->bytes);
+    m_residency->allocCreated(handle, texture->bytes);
     if (unlikely(m_labels))
-      labelResource(handle, info.category, &info, bytes);
+      labelResource(handle, info.category, &info, texture->bytes);
     m_diagImagesCreated++;
-    return WmtTexture::adopt(handle);
+    return texture;
   }
 
-  WmtTexture MtlDeviceImpl::createRawTextureView(
-    obj_handle_t texHandle, const MtlImageCreateInfo& imgInfo,
-    const MtlImageViewKey& key, uint64_t* outGpuResourceId, uint8_t* outKind) {
+  Rc<MtlTextureView> MtlDeviceImpl::createImageView(
+    const Rc<MtlTexture>& image, const MtlImageViewKey& key) {
+    auto* impl = static_cast<MtlTextureImpl*>(image.ptr());
+
     WMTTextureSwizzleChannels swizzle;
     if (key.usage & MtlTextureUsageRenderTarget) {
       /* Metal silently strips RenderTarget usage from a view with a
@@ -534,7 +540,7 @@ namespace dxvk::backend {
       swizzle.a = WMTTextureSwizzle(key.swizzle.a);
     }
 
-    MtlImageCreateInfo viewShape = imgInfo;
+    MtlImageCreateInfo viewShape = impl->info;
     viewShape.arrayLayers = key.layerCount;
     if (viewShape.cube
      && (key.layerCount == 0u || key.layerCount % 6u != 0u))
@@ -547,7 +553,7 @@ namespace dxvk::backend {
     uint64_t gpuResourceId = 0u;
     const WMTTextureType viewType = wmtTextureType(viewShape);
     obj_handle_t handle = MTLTexture_newTextureView(
-      texHandle,
+      impl->owned.handle(),
       wmtFormat(key.format),
       viewType,
       key.baseMip, key.mipCount,
@@ -557,104 +563,17 @@ namespace dxvk::backend {
 
     if (!handle) {
       Logger::err("MtlDeviceImpl: createImageView failed");
-      return WmtTexture();
-    }
-    if (outGpuResourceId)
-      *outGpuResourceId = gpuResourceId;
-    if (outKind)
-      *outKind = texkind::ofMetalType(uint32_t(viewType));
-    return WmtTexture::adopt(handle);
-  }
-
-  Rc<MtlTexture> MtlDeviceImpl::createImage(const MtlImageCreateInfo& info) {
-    const uint64_t bytes = textureBytes(info);
-    uint64_t gpuResourceId = 0u;
-    WmtTexture owned = createRawTexture(info, bytes, &gpuResourceId);
-    if (!owned)
       return nullptr;
-
-    Rc<MtlTextureImpl> texture = new MtlTextureImpl();
-    texture->texture.tex = MtlObjectHandle(owned.handle());
-    texture->texture.generation = 0u;
-    texture->owned = std::move(owned);
-    texture->format = info.format;
-    texture->extent = info.extent;
-    texture->gpuResourceId = gpuResourceId;
-    texture->info = info;
-    texture->m_info.type        = info.type;
-    texture->m_info.format      = info.format;
-    texture->m_info.extent      = info.extent;
-    texture->m_info.mipLevels   = info.mipLevels ? info.mipLevels : 1u;
-    texture->m_info.numLayers   = info.arrayLayers ? info.arrayLayers : 1u;
-    texture->m_info.sampleCount = info.sampleCount ? info.sampleCount : 1u;
-    texture->m_info.usage       = MtlTextureUsage(textureUsage(info, m_info.pfvImages));
-    texture->residencyDevice = this;
-    texture->m_device = this;  // MtlTexture::createView (StretchRect, ColorFill)
-    texture->bytes = bytes;
-    const MtlFormatInfo* fi = lookupFormatInfo(info.format);
-    texture->renameable = m_appProfile.reorderShadowVisits && memoryProfile().shadowCapBytes
-                       && info.type == MtlImageType::e2D
-                       && texture->m_info.mipLevels == 1u
-                       && texture->m_info.numLayers == 1u
-                       && texture->m_info.sampleCount == 1u
-                       && !info.cube
-                       && (fi->flags & MtlFormatFlagDepth) != 0u
-                       && (info.usage & MtlUsage::DepthStencil)
-                       && (info.usage & MtlUsage::Sampled);
-    if (texture->renameable)
-      texture->shadowPool = std::make_shared<ShadowBackingPool>();
-    return texture;
-  }
-
-  Rc<MtlTextureView> MtlDeviceImpl::createImageView(
-    const Rc<MtlTexture>& image, const MtlImageViewKey& key) {
-    auto* impl = static_cast<MtlTextureImpl*>(image.ptr());
-
-    std::unique_lock<std::mutex> lock;
-    if (unlikely(impl->renameable))
-      lock = std::unique_lock<std::mutex>(impl->shadowPool->viewMutex);
-
-    uint64_t gpuResourceId = 0u;
-    uint8_t  kind = 0xFEu;
-    WmtTexture owned;
-    ShadowBacking* activeBacking = nullptr;
-    if (unlikely(impl->renameable) && !impl->shadowPool->backings.empty()) {
-      activeBacking = &impl->shadowPool->backings[impl->shadowPool->activeIdx];
-      for (const auto& cv : activeBacking->views) {
-        if (cv.key == key) {
-          owned = WmtTexture::retain(cv.owned.handle());
-          gpuResourceId = cv.gpuResourceId;
-          kind = cv.kind;
-          break;
-        }
-      }
-    }
-    if (!owned) {
-      owned = createRawTextureView(
-        impl->owned.handle(), impl->info, key, &gpuResourceId, &kind);
-      if (!owned)
-        return nullptr;
-      if (activeBacking != nullptr) {
-        activeBacking->views.push_back({
-          key,
-          WmtTexture::retain(owned.handle()),
-          gpuResourceId,
-          kind
-        });
-      }
     }
 
     Rc<MtlTextureViewImpl> view = new MtlTextureViewImpl();
-    view->view.tex = MtlObjectHandle(owned.handle());
-    view->owned = std::move(owned);
+    view->owned = WmtTexture::adopt(handle);
+    view->view.tex = MtlObjectHandle(handle);
     view->key = key;
     view->image = image;
     view->gpuResourceId = gpuResourceId;
-    view->kind = kind;
+    view->kind = texkind::ofMetalType(uint32_t(viewType));
     view->residencyDevice = this;
-
-    if (unlikely(impl->renameable))
-      impl->liveViews.push_back(view.ptr());
     return view;
   }
 
@@ -878,17 +797,12 @@ namespace dxvk::backend {
       r.first = nullptr;
     }
     recycles.clear();
-    if (releaseArray) {
-      NSObject_releaseArray(objects.data(), objects.size());
-    } else {
-      for (obj_handle_t o : objects)
-        NSObject_release(o);
-    }
+    for (obj_handle_t o : objects)
+      NSObject_release(o);
     objects.clear();
     for (auto& s : signals)
       s.first->signal(s.second);
     signals.clear();
-    initCmdbuf.reset();
     cmdbuf.reset();
     keepAlive.clear();
   }
