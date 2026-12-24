@@ -32,8 +32,8 @@
 // (D9MT_BG_FPS) sleeps the same way. A Sleeper is per thread (threadSleeper): Present may run
 // on several threads of a multithreaded device at once, and it sleeps outside the device lock.
 //
-// Header-only and dependency-free (the sleep aside) so the plan and the cadence can be
-// unit-tested natively (test/native/frame_cap_test.cpp).
+// Header-only, no dependency but util_oversleep.h (the sleep aside), so the plan and the cadence
+// can be unit-tested natively (test/native/frame_cap_test.cpp).
 
 #include <cctype>
 #include <cmath>
@@ -48,6 +48,8 @@
 #include <chrono>
 #include <thread>
 #endif
+
+#include "../util/util_oversleep.h"
 
 namespace dxvk::framecap {
 
@@ -246,23 +248,18 @@ namespace dxvk::framecap {
 
   public:
 
-    static constexpr uint64_t MaxSpinNs  = 4000000u;
+    static constexpr uint64_t MaxSpinNs  = OversleepEstimator::MaxTailNs;
     static constexpr uint64_t LastNs     = 1000000u;  // the last piece is at most this long
 
     explicit Sleeper(uint64_t floorNs = 200000u)
-    : m_floorNs(floorNs < MaxSpinNs ? floorNs : MaxSpinNs) { }
+    : m_oversleep(floorNs) { }
 
-    // The spin before a deadline: the recent oversleep plus a quarter and 100 us, between the
-    // floor and MaxSpinNs.
-    uint64_t spinNs() const {
-      uint64_t ns = m_lateNs + m_lateNs / 4u + 100000u;
-      ns = ns < m_floorNs ? m_floorNs : ns;
-      return ns > MaxSpinNs ? MaxSpinNs : ns;
-    }
+    // The spin before a deadline.
+    uint64_t spinNs() const { return m_oversleep.tailNs(); }
 
-    // The last piece of the system's sleep recently overslept by this much (fast up, decays by
-    // 1/64 per sleep: half in about 44 sleeps, 1.5 s at 30 fps).
-    uint64_t lateNs() const { return m_lateNs; }
+    // The last piece of the system's sleep recently overslept by this much (half is forgotten in
+    // about 44 sleeps, 1.5 s at 30 fps).
+    uint64_t lateNs() const { return m_oversleep.lateNs(); }
 
     // Sleeps from `nowNs` until `untilNs` (both on `clockNs`'s time line), with `sleepNs` as the
     // system's sleep. Returns the time it woke up (>= untilNs).
@@ -278,10 +275,8 @@ namespace dxvk::framecap {
         nowNs = clockNs();
         // what the spin has to cover: the last piece's lateness, or any piece's that overslept
         // past the spin's start
-        if (last || nowNs + spin > untilNs) {
-          const uint64_t late = nowNs > target ? nowNs - target : 0u;
-          m_lateNs = late > m_lateNs ? late : m_lateNs - (m_lateNs - late) / 64u;
-        }
+        if (last || nowNs + spin > untilNs)
+          m_oversleep.wake(target, nowNs);
       }
       while (nowNs < untilNs)
         nowNs = clockNs();
@@ -295,8 +290,7 @@ namespace dxvk::framecap {
 
   private:
 
-    uint64_t m_floorNs;
-    uint64_t m_lateNs = 0u;
+    OversleepEstimator m_oversleep;
 
   };
 

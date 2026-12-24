@@ -64,9 +64,12 @@ namespace dxvk {
   }
 
 
-  Sleep::TimePoint Sleep::sleep(TimePoint t0, TimerDuration duration) {
-    if (duration <= TimerDuration::zero())
+  Sleep::TimePoint Sleep::sleep(TimePoint t0, TimerDuration duration, TimePoint* pollStart) {
+    if (duration <= TimerDuration::zero()) {
+      if (pollStart)
+        *pollStart = t0;
       return t0;
+    }
 
     if (!m_initialized.load())
       initialize();
@@ -88,6 +91,9 @@ namespace dxvk {
       remaining -= std::chrono::duration_cast<TimerDuration>(t1 - t0);
       t0 = t1;
     }
+
+    if (pollStart)
+      *pollStart = t1;
 
     while (remaining > TimerDuration::zero()) {
       t1 = dxvk::high_resolution_clock::now();

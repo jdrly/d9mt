@@ -264,6 +264,11 @@ that failure: who owns the host memory. `test/code_staging_window.c` is its coun
 on the GPU: dynamic vertex and index rings with managed uploads in between, past the window in every
 frame, each draw's pixel checked.
 
+`fps_limiter_test` (in `run-native-tests.sh`, under ASan/UBSan and TSan) runs the DXVK limiter and its
+sleep, compiled as for Windows, on a fake clock and a fake `NtDelayExecution`: `PACE`'s limiter fields
+add up, the sleep is `wait` and the busy-wait stays in `d9mtBusy`, and with profiling the limiter reads
+the clock and sleeps exactly as without it. It says nothing about Wine's own timers.
+
 `test/code_flat_select.c` draws with `D3DSHADE_FLAT` across the topologies
 d9mt draws flat and the ones it keeps Gouraud (triangle fans), a pixel shader
 without COLOR inputs and a VS/PS pair that needs semantic reconciliation. Its

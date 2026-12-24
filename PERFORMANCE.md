@@ -423,8 +423,8 @@ made and completed.
 
 **`PACE`**, once a second (`driver/d3d9/d3d9_pace.h`): `present=min/avg/max` and `sd` (the
 interval between the game's Present calls; even pacing is 16.7 ms with an `sd` near 0),
-`d9mt=min/avg/max`, `wait`, `game`, `cpu`, `d9mtBusy`, `gameCpu`. None of the last six is a
-per-thread figure:
+`d9mt=min/avg/max`, `wait`, `game`, `cpu`, `d9mtBusy`, `gameCpu`, and `limiter` when the DXVK
+limiter waited. None of the six from `d9mt` to `gameCpu` is a per-thread figure:
 
 - `d9mt` is **per-device outer-entry time**: the wall time of the D3D9 entries on the device, from
   any thread, that began while no other entry was open on it. An entry that begins while another
@@ -433,7 +433,8 @@ per-thread figure:
   without `D3DCREATE_MULTITHREADED`, so a streaming thread's call can count while the Present
   thread runs the game's code, and a call that begins during another thread's doesn't count.
 - `wait` is the device's blocked time from any thread (frame latency, the CS thread, the GPU,
-  the staging throttle, the background and cap sleeps), whether or not that entry counted in `d9mt`.
+  the staging throttle, the background and cap sleeps, the DXVK limiter's sleep but not its
+  busy-wait), whether or not that entry counted in `d9mt`.
   `game` is the frame minus `d9mt`.
 - `cpu` is `GetThreadTimes(GetCurrentThread())` on the Present thread. On Wine for macOS it
   returns the whole process's CPU time: SWTOR read 1,878 to 2,485 ms per second, more than one
@@ -442,6 +443,12 @@ per-thread figure:
 - `d9mtBusy` is `d9mt - wait` (at least 0) in wall time per second. `gameCpu = cpu - d9mtBusy`
   subtracts that per-device figure from `cpu`, so on Wine for macOS it is the process's CPU time
   less d9mt's busy time on the device, not the game thread's CPU time.
+- `limiter` is the number of Presents the DXVK limiter delayed in the window; without one, it and
+  the fields after it are missing. They are ms per second, summed over those Presents: `lead` (how
+  early they came), `delay` (how long they were held, `sleep + poll`), `sleep` (until the last
+  return from the system's sleep, its lateness included), `poll` (the busy-wait after it, which
+  stays in `d9mtBusy`) and `over` (how far past the deadline they left). Logs from before these
+  fields have the limiter's sleep in `d9mtBusy`, not in `wait`: don't compare the two across them.
 
 **`HITCH`**, per frame of at least `D9MT_HITCH_MS` (default 50) (`driver/d3d9/d3d9_hitch.h`):
 `inD9mtMs` (the same per-device outer-entry time as PACE's `d9mt`) close to `dtMs` means driver

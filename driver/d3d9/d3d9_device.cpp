@@ -6143,11 +6143,12 @@ namespace dxvk {
       Logger::warn(hitch::formatHitch(frame, stats) + hitch::stampSuffix(wallClockStamp(), vis, stalled));
     }
 
-    // PACE: the device's blocked time, from any thread (these don't nest in each other)
+    // PACE: the device's blocked time, from any thread (these don't nest in each other, nor in the
+    // DXVK limiter's sleep, which the window adds)
     const double waitMs = every.cat[hitch::Latency].ms + every.cat[hitch::CsSync].ms
                         + every.cat[hitch::GpuWait].ms + every.cat[hitch::Throttle].ms
                         + every.cat[hitch::BgSleep].ms + every.cat[hitch::CapSleep].ms;
-    if (m_paceWindow.frameEnd(nowNs, every.dtMs, every.inMs, waitMs)) {
+    if (m_paceWindow.frameEnd(nowNs, every.dtMs, every.inMs, waitMs, m_limiterStats.take())) {
       // GetThreadTimes on the Present thread (100 ns units; process-wide on Wine for macOS)
       FILETIME created, exited, kernel, user;
       uint64_t cpuNs = 0u;

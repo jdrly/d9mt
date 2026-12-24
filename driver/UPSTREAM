@@ -35,7 +35,8 @@ d9mt's own code (not from DXVK):
                shaders/d3d9_fixed_function_frag_flat.frag
   util/        util_cheap_clock.h, util_d9mt_debug.h, util_exit_trace.h
                util_fatal_log.cpp, util_fatal_log.h, util_fenced_pool.h
-               util_log_limit.h, util_rt_sample.cpp, util_rt_sample.h
+               util_fps_limiter_stats.h, util_log_limit.h, util_oversleep.h
+               util_rt_sample.cpp, util_rt_sample.h
 
 util/sha1/sha1.c is Steve Reid's public-domain SHA-1 (via OpenBSD), as in
 DXVK.
