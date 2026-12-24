@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """layout_cmp.py: the structs that cross the bridge have one memory layout on every 64-bit target.
 
-    layout_cmp.py [<header>...]        default: every header of the bridge's ABI
+    layout_cmp.py [-x c|c++] [<header>...]     default: every header of the bridge's ABI
 
 The PE side is built for x86_64 or ARM64EC Windows (long is 32 bits), the unix side for x86_64 or
 arm64 macOS (long is 64 bits), and a unix call passes a pointer to a struct as it is. clang dumps
 the layout of every struct and union for each target; size, alignment and each field's offset, name
-and type must match. CLANG names the compiler (default: clang). No target headers are needed.
+and type must match. -x says how to read the headers; without it a .hh, .hpp or .hxx is C++ and any
+other header is C. CLANG names the compiler (default: clang). No target headers are needed,
+so a header that includes the C++ standard library can't be checked as C++.
 """
 import os
 import pathlib
@@ -23,12 +25,13 @@ TARGETS = {
     'x86_64-apple-macosx26.0': True,
     'arm64-apple-macosx27.0': True,
 }
+CXX_SUFFIXES = {'.hh', '.hpp', '.hxx'}
 
 
-def layouts(target, header):
+def layouts(target, header, lang):
     """{record: its dump, with each long spelled as the type of its width}"""
     p = subprocess.run(
-        [os.environ.get('CLANG', 'clang'), f'--target={target}', '-xc', '-ffreestanding', '-fsyntax-only',
+        [os.environ.get('CLANG', 'clang'), f'--target={target}', f'-x{lang}', '-ffreestanding', '-fsyntax-only',
          f'-I{ROOT}/bridge', f'-I{ROOT}/airlib', '-Xclang', '-fdump-record-layouts-complete',
          '-Xclang', '-fdump-record-layouts-canonical', str(header)], capture_output=True, text=True)
     if p.returncode:
@@ -44,9 +47,9 @@ def layouts(target, header):
     return res
 
 
-def compare(header):
+def compare(header, lang):
     """The records of the header that differ between targets, and how many it has."""
-    dumps = {t: layouts(t, header) for t in TARGETS}
+    dumps = {t: layouts(t, header, lang) for t in TARGETS}
     ref, *others = TARGETS
     names = set().union(*dumps.values())
     bad = 0
@@ -59,10 +62,16 @@ def compare(header):
     return bad, len(names)
 
 
-def main(headers):
+def main(argv):
+    lang = None
+    if argv[:1] == ['-x']:
+        lang = argv[1] if len(argv) > 1 else None
+        if lang not in ('c', 'c++'):
+            sys.exit('usage: layout_cmp.py [-x c|c++] [<header>...]')
+        argv = argv[2:]
     failed = 0
-    for h in headers:
-        bad, n = compare(h)
+    for h in argv or [ROOT / h for h in HEADERS]:
+        bad, n = compare(h, lang or ('c++' if pathlib.Path(h).suffix in CXX_SUFFIXES else 'c'))
         if n == 0:
             print(f'{h}: no records found')
         print(f'{h}: {n} records, {bad} difference(s) across {len(TARGETS)} targets')
@@ -71,4 +80,4 @@ def main(headers):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:] or [ROOT / h for h in HEADERS]))
+    sys.exit(main(sys.argv[1:]))

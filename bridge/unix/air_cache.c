@@ -20,6 +20,7 @@
 #endif
 #include "../../airlib/d9mtair.h"
 #include "air_cache_lineage.h"
+#include "cache_paths.h"
 
 typedef int NTSTATUS;
 #define STATUS_SUCCESS 0
@@ -52,7 +53,7 @@ thunk_D9MTAirVersion(void *args) {
  * Every failure degrades to a plain compile.
  *   D9MT_AIR_CACHE=0            disable
  *   D9MT_AIR_CACHE=<unix path>  database file (relative = under the macOS
- *                               user cache dir, default d9mt/air-cache.sqlite3) */
+ *                               user cache dir, default D9MT_AIR_CACHE_DEFAULT) */
 @interface CacheReader : NSObject
 - (instancetype)initWithPath:(NSString *)path version:(uint64_t)version;
 - (dispatch_data_t)get:(NSData *)key;
@@ -104,7 +105,7 @@ air_cache_init(void) {
   const uint64_t adopt = lineage && lineage->adopt_table && lineage->adopt_target == target
                       && lineage->adopt_table != version ? lineage->adopt_table : 0u;
 
-  NSString *path = env ? [NSString stringWithUTF8String:env] : @"d9mt/air-cache.sqlite3";
+  NSString *path = env ? [NSString stringWithUTF8String:env] : @D9MT_AIR_CACHE_DEFAULT;
   if (!path)
     return;
   const int adopted = d9mt_cache_prepare(path, version, adopt);

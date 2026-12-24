@@ -5,7 +5,7 @@
 
 ARM64EC images carry x86_64's machine number; the load config's CHPE metadata pointer is what tells
 them apart. A DLL that imports the bridge must import d9mtmetal.dll, never winemetal.dll (the x86
-builds' bridge), and with <bridge dll> each name it imports from it must be exported there.
+builds' bridge). <bridge dll> must pass the same checks and export each name <dll> imports from it.
 """
 import os
 import struct
@@ -76,21 +76,30 @@ class Pe:
         return res
 
 
+def load(path):
+    """The exports of an ARM64EC image, and what it imports from d9mtmetal.dll."""
+    try:
+        pe = Pe(path)
+        if not pe.has_chpe():
+            raise ValueError('no CHPE metadata: an x86_64 image, not ARM64EC')
+        imports = pe.imports()
+        if 'winemetal.dll' in imports:
+            raise ValueError("imports winemetal.dll, the x86 builds' bridge")
+        return pe.exports(), imports.get('d9mtmetal.dll', set())
+    except (ValueError, struct.error) as e:
+        raise ValueError(f'{path}: {e}') from e
+
+
 def check(path, bridge):
-    pe = Pe(path)
-    if not pe.has_chpe():
-        raise ValueError('no CHPE metadata: an x86_64 image, not ARM64EC')
-    imports = pe.imports()
-    if 'winemetal.dll' in imports:
-        raise ValueError("imports winemetal.dll, the x86 builds' bridge")
-    used = imports.get('d9mtmetal.dll', set())
+    exports, used = load(path)
     if bridge:
+        bridge_exports, _ = load(bridge)
         if not used:
-            raise ValueError('imports nothing from d9mtmetal.dll')
-        missing = sorted(used - Pe(bridge).exports())
+            raise ValueError(f'{path}: imports nothing from d9mtmetal.dll')
+        missing = sorted(used - bridge_exports)
         if missing:
             raise ValueError(f'{bridge} does not export {", ".join(missing)}')
-    print(f'  {os.path.basename(path)}: ARM64EC, {len(pe.exports())} exports, '
+    print(f'  {os.path.basename(path)}: ARM64EC, {len(exports)} exports, '
           f'{len(used)} imports from d9mtmetal.dll')
 
 
@@ -98,5 +107,5 @@ if len(sys.argv) not in (2, 3):
     sys.exit('usage: check-arm64ec.py <dll> [<bridge dll>]')
 try:
     check(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)
-except (OSError, ValueError, struct.error) as e:
-    sys.exit(f'FATAL: {sys.argv[1]}: {e}')
+except (OSError, ValueError) as e:
+    sys.exit(f'FATAL: {e}')

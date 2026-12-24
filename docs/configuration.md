@@ -136,8 +136,8 @@ is never cleaned. `D9MT_USE_DEFAULT_METAL_CACHE=1` turns all of this off.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `D9MT_AIR_CACHE` | on | persistent compiled-shader cache (`<user cache dir>/d9mt/air-cache.sqlite3`); `0` turns it off, a path relocates it |
-| `D9MT_PSO_ARCHIVE` / `D9MT_PSO_ARCHIVE_DIR` | on | Metal 4 pipeline archives in `<user cache dir>/d9mt/pso/` (last 8 sessions); `0` turns them off, `_DIR` relocates them |
+| `D9MT_AIR_CACHE` | on | persistent compiled-shader cache (`<user cache dir>/d9mt/air-cache.sqlite3`, for an arm64 Wine `air-cache-arm64.sqlite3`); `0` turns it off, a path relocates it |
+| `D9MT_PSO_ARCHIVE` / `D9MT_PSO_ARCHIVE_DIR` | on | Metal 4 pipeline archives in `<user cache dir>/d9mt/pso/`, for an arm64 Wine `pso-arm64/` (last 8 sessions); `0` turns them off, `_DIR` relocates them |
 | `D9MT_USE_DEFAULT_METAL_CACHE` | off | `1` leaves Metal's own shader cache where macOS puts it, shared with every CrossOver app that has none of its own. By default each game gets one in `<user cache dir>/d9mt/<exe>/com.apple.metal` ([Metal shader cache](#metal-shader-cache)). Any other value counts as unset |
 | `D9MT_STATE_CACHE` | `~/Library/Caches/d9mt/state/<exe>.d9mtstate` | pipeline state cache file; `0` turns the cache off, a Unix directory or `.d9mtstate` file path relocates it. Launchers should set it to `"$(getconf DARWIN_USER_CACHE_DIR)d9mt/state"`, next to the AIR cache and PSO archives. Without it, d9mt uses that dir if Wine passes `TMPDIR` (CrossOver's doesn't), else `~/Library/Caches/d9mt/state` (home from `WINEHOMEDIR`), else the cache stays off (logged) |
 | `D9MT_STATE_CACHE_MAX` | `1024` | most pipelines kept per game (least recently used dropped first), `64`–`16384`; every session's PSO archive holds every prewarmed pipeline, ≈ 45 KB each |
