@@ -9,6 +9,8 @@
 //    released, each exactly once (no leak, no early release);
 //  - pipelines added from several threads while another one commits are all counted and resident;
 //  - without a residency set (newResidencySet failed) nothing is retained;
+//  - a failed host allocation: a rename that requires host memory stops before the bridge, and
+//    memory Metal allocated instead is never freed as the driver's own;
 //  - the tracker's lock: a live owner is waited for; while the process detaches, an owner that
 //    died holding it (ExitProcess kills the other threads first, e.g. a compile worker inside
 //    pipelineCreated) is not: every entry point and the destructor return, and skip (leak) their
@@ -114,15 +116,37 @@ extern "C" void NSObject_release(obj_handle_t h) {
     CHECK(g_committed.count(h) == 0u);
 }
 
+static constexpr auto kPrivate = WMTResourceStorageModePrivate;
 static std::map<void*, obj_handle_t> g_host;
 static bool g_failBuffer = false;
+static unsigned g_failHost = 0u;              // how many of the next VirtualAllocs fail
+static unsigned g_hostTries = 0u, g_newBuffers = 0u;
+static char g_metalMemory[64];                // what [buffer contents] returns
+
+#define MEM_COMMIT 0x1000u
+#define MEM_RESERVE 0x2000u
+#define PAGE_READWRITE 0x04u
+static void* VirtualAlloc(void*, size_t size, unsigned, unsigned) {
+  g_hostTries++;
+  if (g_failHost) {
+    g_failHost--;
+    return nullptr;
+  }
+  auto* ptr = new char[size];
+  g_host.emplace(ptr, 0u);
+  return ptr;
+}
 
 extern "C" obj_handle_t MTLDevice_newBuffer(obj_handle_t, WMTBufferInfo* info) {
   static obj_handle_t next = 0xf000u;
+  g_newBuffers++;
   if (g_failBuffer)
     return 0u;
   created(++next);
-  g_host.at(info->memory.get()) = next;
+  if (info->memory.get())
+    g_host.at(info->memory.get()) = next;
+  else if (info->options != kPrivate)        // the bridge: Metal allocates, and owns, the memory
+    info->memory.set(g_metalMemory);
   return next;
 }
 
@@ -136,6 +160,7 @@ extern "C" int VirtualFree(void* ptr, size_t size, unsigned type) {
 }
 
 namespace dxvk {
+  void Logger::warn(const std::string&) { }
   void Logger::err(const std::string& message) { std::lock_guard l(g_model); g_errors.push_back(message); }
 }
 
@@ -167,7 +192,13 @@ namespace dxvk::backend {
     unsigned m_diagBuffersCreated = 0, m_diagBuffersRenamed = 0, m_diagBuffersRecycled = 0;
 
     Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo&);
-    Rc<MtlAllocation> renameBuffer(MtlBuffer*);
+    Rc<MtlAllocation> renameBuffer(MtlBuffer*, bool);
+    void* hostAlloc(uint64_t);
+    MtlDeviceImpl* m_tracker = this;
+    unsigned drains = 0u;
+    void waitForIdle() { drains++; }
+    void processRetirements() { }
+    uint64_t completedSerial() { return 1u; }
     MtlResidencyTracker& residency() { return *m_residency; }
     MtlDeviceImpl& submissions() { return *this; }
     uint64_t nextSerial() { return 1u; }
@@ -177,11 +208,8 @@ namespace dxvk::backend {
     void memAdd(MtlMemCategory, uint64_t) { }
     void memSub(MtlMemCategory, uint64_t) { }
     void labelResource(obj_handle_t, MtlMemCategory, const char*, uint64_t) { }
-    WMTResourceOptions storageOptions(MtlCpuAccess) { return {}; }
-    void* hostAlloc(uint64_t size) {
-      auto* ptr = new char[size];
-      g_host.emplace(ptr, 0u);
-      return ptr;
+    WMTResourceOptions storageOptions(MtlCpuAccess access) {
+      return access == MtlCpuAccess::None ? kPrivate : WMTResourceStorageModeShared;
     }
   };
 
@@ -204,13 +232,14 @@ static void testBufferOwnership() {
   g_failBuffer = true;
   CHECK(!device.createBuffer(info));
   CHECK(g_host.size() == 1u);
-  CHECK(!device.renameBuffer(buffer.ptr()));
+  CHECK(!device.renameBuffer(buffer.ptr(), false));
+  CHECK(!device.renameBuffer(buffer.ptr(), true));
   CHECK(g_host.size() == 1u);
   g_failBuffer = false;
 
-  auto old = buffer->assignStorage(device.renameBuffer(buffer.ptr()));
+  auto old = buffer->assignStorage(device.renameBuffer(buffer.ptr(), false));
   auto* impl = static_cast<MtlBufferImpl*>(buffer.ptr());
-  impl->recycleStorage(buffer->assignStorage(device.renameBuffer(buffer.ptr())));
+  impl->recycleStorage(buffer->assignStorage(device.renameBuffer(buffer.ptr(), false)));
   impl->recycleStorage(std::move(old));
   old = nullptr;
   tracker.serialRetired(1u);
@@ -219,6 +248,63 @@ static void testBufferOwnership() {
   CHECK(refs(initial) == 0 && !g_host.count(ptr));
   buffer = nullptr;
   CHECK(refs(initial) == 0);
+}
+
+// hostAlloc fails, after its drain and retry: a rename that requires host memory never reaches the
+// bridge; any other takes Metal's memory, which the driver must not free (VirtualFree checks that).
+static void testHostAllocationFailure() {
+  MtlResidencyTracker tracker(1u, 2u);
+  MtlDeviceImpl device;
+  device.m_residency = &tracker;
+  device.profile.recycledPerBuffer = 1u;
+  dxvk::MtlBufferCreateInfo info;
+  info.size = 64u;
+  info.cpuAccess = dxvk::MtlCpuAccess::Write;
+  auto buffer = device.createBuffer(info);
+
+  auto fails = [&] (unsigned count) { g_failHost = count; g_hostTries = g_newBuffers = device.drains = 0u; };
+  for (int i = 0; i < 3; i++) {
+    fails(2u);
+    CHECK(!device.renameBuffer(buffer.ptr(), true));
+    CHECK(g_hostTries == 2u && device.drains == 1u && g_newBuffers == 0u && g_host.size() == 1u);
+  }
+  fails(1u);                                 // the drain made room
+  auto retried = device.renameBuffer(buffer.ptr(), true);
+  CHECK(retried && g_host.count(retried->mapPtr) && device.drains == 1u && g_newBuffers == 1u);
+
+  static_cast<MtlBufferImpl*>(buffer.ptr())->recycleStorage(std::move(retried));
+  fails(2u);
+  auto spare = device.renameBuffer(buffer.ptr(), true);   // a spare needs no host memory
+  CHECK(spare && g_hostTries == 0u && g_newBuffers == 0u);
+  spare = nullptr;
+
+  fails(2u);
+  auto metalOwned = device.renameBuffer(buffer.ptr(), false);
+  CHECK(metalOwned && metalOwned->mapPtr == g_metalMemory && g_newBuffers == 1u);
+  metalOwned = nullptr;
+  fails(2u);
+  auto created = device.createBuffer(info);
+  CHECK(created && created->mapPtr(0) == g_metalMemory);
+  created = nullptr;
+
+  info.cpuAccess = dxvk::MtlCpuAccess::None;
+  fails(2u);
+  auto gpuOnly = device.createBuffer(info);
+  auto renamed = device.renameBuffer(gpuOnly.ptr(), true);
+  CHECK(gpuOnly && !gpuOnly->mapPtr(0) && renamed && !renamed->mapPtr && g_hostTries == 0u);
+  g_failHost = 0u;
+
+  // Without a device to retire through, the destructor frees by itself.
+  { dxvk::Rc<MtlAllocationImpl> loose = new MtlAllocationImpl();
+    loose->mapPtr = g_metalMemory; }
+
+  gpuOnly = nullptr;
+  renamed = nullptr;
+  buffer = nullptr;
+  tracker.beforeSubmit(1u);
+  tracker.serialRetired(1u);
+  tracker.beforeSubmit(0u);
+  tracker.releaseCommitted(1u);
 }
 
 static void testSnapshotRetirement(bool batch) {
@@ -536,6 +622,8 @@ int main() {
   testSnapshotRetirement(false);
   testExactFencingAndReclaim();
   testBufferOwnership();
+  CHECK(g_host.empty());
+  testHostAllocationFailure();
   CHECK(g_host.empty());
   testLiveOwnerWaitedFor();
 

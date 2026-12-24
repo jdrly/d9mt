@@ -1,5 +1,5 @@
-// The staging window (D3D9DeviceEx::ThrottleAllocation, AllocStagingBuffer, FlushBuffer, LockBuffer's
-// DISCARD branch, EmitStagingCs, ExecuteFlush), run against a fake CS thread and GPU. The code under
+// The staging window (D3D9DeviceEx::ThrottleAllocation, AllocStagingBuffer, FlushBuffer, LockBuffer,
+// D3D9CommonBuffer::DiscardMapSlice, EmitStagingCs, ExecuteFlush), run against a fake CS thread and GPU. The code under
 // test is the driver's own: test/native/staging_window_extract.py cuts it out into the .inc files.
 // The byte sizes are the driver's divided by 1024: 4 KiB staging blocks and a 90 KiB window.
 //
@@ -11,10 +11,13 @@
 //    more is an early credit (the memory is still in use), less a stale one (a wait that's too long);
 //  - the bytes in flight before a charge never exceed the window;
 //  - every wait ends (a target nothing submitted would signal is a hang);
+//  - a DISCARD that gets no backing fails and changes nothing: the old backing still draws;
 //  - D9MT_PROFILE's counting changes nothing.
 //
 //   scripts/run-native-tests.sh
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -24,9 +27,12 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "../../driver/d3d9/d3d9_buffer_tracking.h"
 #include "../../driver/d3d9/d3d9_staging_stats.h"
+#include "../../driver/util/util_bit.h"
 #include "../../driver/util/util_fenced_pool.h"
 #include "../../driver/util/util_flush.h"
 #include "../../driver/util/util_likely.h"
@@ -37,8 +43,15 @@ static int g_fail = 0;
 namespace dxvk {
 
   using UINT = uint32_t;
+  using DWORD = uint32_t;
   using HRESULT = int32_t;
-  constexpr HRESULT D3D_OK = 0, D3DERR_OUTOFVIDEOMEMORY = -1;
+  using high_resolution_clock = std::chrono::steady_clock;
+  constexpr HRESULT D3D_OK = 0, D3DERR_OUTOFVIDEOMEMORY = -1, D3DERR_INVALIDCALL = -2, D3DERR_WASSTILLDRAWING = -3;
+  constexpr DWORD D3DLOCK_READONLY = 0x10u, D3DLOCK_NOOVERWRITE = 0x1000u, D3DLOCK_DISCARD = 0x2000u,
+                  D3DLOCK_DONOTWAIT = 0x4000u, D3DLOCK_NO_DIRTY_UPDATE = 0x8000u;
+  constexpr DWORD D3DUSAGE_WRITEONLY = 0x8u, D3DUSAGE_DYNAMIC = 0x200u;
+  enum D3DPOOL { D3DPOOL_DEFAULT, D3DPOOL_MANAGED };
+  inline bool IsPoolManaged(D3DPOOL pool) { return pool == D3DPOOL_MANAGED; }
   using MtlDeviceSize = uint64_t;
   template<typename T> using Rc = std::shared_ptr<T>;
   class RcObject { };
@@ -47,13 +60,14 @@ namespace dxvk {
 
   namespace hitch {
     bool g_enabled = false;
-    enum Cat : uint32_t { Throttle };
+    enum Cat : uint32_t { Throttle, BufLock };
     struct Profiler { };
-    struct Scope { Scope(Profiler&, Cat) { } };
+    struct Scope { Scope(Profiler&, Cat) { } void addAux() { } };
     uint64_t nowNs() { static uint64_t t = 0u; return t += 1000u; }
   }
 
   namespace stats {
+    enum class LockWait : uint32_t { Buffer, StaticBuffer };
     enum class FlushOrigin : uint32_t { ChunkFull, RenderTarget, EndScene, Buffer, Throttle, Present, Count };
     struct FlushCounts {
       uint64_t flushed[uint32_t(FlushOrigin::Count)] = { };
@@ -73,21 +87,47 @@ namespace dxvk {
     explicit MtlAllocation(size_t n) : mem(n), mapPtr(mem.data()), size(n) { }
     std::vector<uint8_t> mem;
     void*                mapPtr;
+    uint64_t             handle = 1u;
     MtlDeviceSize        size;
     bool                 recycled = false;
+  };
+
+  // What a rename's allocation runs into: hostAlloc fails after its drain and retry, Metal refuses the
+  // buffer (both null: test/native/residency_pso_test.cpp), or the backing lacks a mapping or a handle.
+  enum class Fail { None, Host, Metal, NoMapping, NoHandle };
+  struct Failures {
+    Fail                   next = Fail::None;
+    uint32_t               hits = 0u;
+    std::function<void ()> drain;
   };
 
   struct MtlBuffer {
     explicit MtlBuffer(size_t n) : storage(std::make_shared<MtlAllocation>(n)) { }
     Rc<MtlAllocation>              storage;
     std::vector<Rc<MtlAllocation>> retired;
+    Failures*                      failures = nullptr;
+    size_t                         maxSpares = 4u;   // the memory profile's recycledPerBuffer
 
-    Rc<MtlAllocation> allocateStorage() {
-      if (retired.empty())
-        return std::make_shared<MtlAllocation>(size_t(storage->size));
-      Rc<MtlAllocation> a = std::move(retired.back());
-      retired.pop_back();
-      a->recycled = true;
+    Rc<MtlAllocation> tryAllocateStorage() {
+      const Fail fail = failures ? failures->next : Fail::None;
+      Rc<MtlAllocation> a;
+      if (!retired.empty()) {
+        a = std::move(retired.back());
+        retired.pop_back();
+        a->recycled = true;
+      } else {
+        if (fail == Fail::Host || fail == Fail::Metal) {
+          failures->hits++;
+          if (fail == Fail::Host)
+            failures->drain();
+          return nullptr;
+        }
+        a = std::make_shared<MtlAllocation>(size_t(storage->size));
+      }
+      if (fail == Fail::NoMapping || fail == Fail::NoHandle) {
+        failures->hits++;
+        fail == Fail::NoMapping ? void(a->mapPtr = nullptr) : void(a->handle = 0u);
+      }
       return a;
     }
     Rc<MtlAllocation> assignStorage(Rc<MtlAllocation>&& next) {
@@ -112,7 +152,10 @@ namespace dxvk {
 
   class MtlDevice {
   public:
-    struct FrontendStats { std::atomic<uint64_t> stagingNew = { 0u }, stagingReused = { 0u }; };
+    struct FrontendStats {
+      std::atomic<uint64_t> stagingNew = { 0u }, stagingReused = { 0u }, writeOnlyDemoted = { 0u },
+        resourceGpuWaits = { 0u }, bufferLockWaits = { 0u }, bufferLockWaitUs = { 0u }, bufferLockFree = { 0u };
+    };
     bool open = false;
     Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo& info) { return std::make_shared<MtlBuffer>(size_t(info.size)); }
     FrontendStats& frontendStats() { return m_stats; }
@@ -212,7 +255,7 @@ namespace dxvk {
         w();
       completed += s.bytes;
       for (auto& r : s.recycles)
-        if (r.first->retired.size() < 4u)
+        if (r.first->retired.size() < r.first->maxSpares)
           r.first->retired.push_back(std::move(r.second));
       for (auto& sig : s.signals) {
         CHECK(sig.value >= sig.fence->v);
@@ -276,19 +319,17 @@ namespace dxvk {
   }
 
   enum D3D9_COMMON_BUFFER_TYPE { D3D9_COMMON_BUFFER_TYPE_MAPPING, D3D9_COMMON_BUFFER_TYPE_REAL };
-  struct D3D9_BUFFER_DESC { UINT Size; };
+  enum D3D9_COMMON_BUFFER_MAP_MODE { D3D9_COMMON_BUFFER_MAP_MODE_BUFFER, D3D9_COMMON_BUFFER_MAP_MODE_DIRECT };
+  struct D3D9_BUFFER_DESC { UINT Size; DWORD Usage; D3DPOOL Pool; };
 
-  struct D3D9Range {
-    uint32_t min = 0u, max = 0u;
-    void Clear() { min = max = 0u; }
-  };
+#include "range.inc"
 
   // Directly mapped (no staging copy), or with one that FlushBuffer uploads.
   class D3D9CommonBuffer {
   public:
     D3D9CommonBuffer(UINT size, bool direct)
-    : m_desc { size }, m_real(std::make_shared<MtlBuffer>(size)),
-      m_map(direct ? m_real : std::make_shared<MtlBuffer>(size)), m_mapped(m_map->storage), app(size) { }
+    : m_desc { size, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DPOOL_DEFAULT }, m_real(std::make_shared<MtlBuffer>(size)),
+      m_map(direct ? m_real : std::make_shared<MtlBuffer>(size)), m_allocation(m_map->storage), app(size) { }
 
     template<D3D9_COMMON_BUFFER_TYPE Type> const Rc<MtlBuffer>& GetBuffer() const {
       return Type == D3D9_COMMON_BUFFER_TYPE_MAPPING ? m_map : m_real;
@@ -297,23 +338,44 @@ namespace dxvk {
       return MtlBufferSlice(GetBuffer<Type>(), 0u, m_desc.Size);
     }
     const D3D9_BUFFER_DESC* Desc() const { return &m_desc; }
-    Rc<MtlAllocation> GetMappedSlice() const { return m_mapped; }
-    Rc<MtlAllocation> DiscardMapSlice() { return m_mapped = m_map->allocateStorage(); }
+    Rc<MtlAllocation> GetMappedSlice() const { return m_allocation; }
+#include "discard_slice.inc"
+    D3D9_COMMON_BUFFER_MAP_MODE GetMapMode() const {
+      return m_map == m_real ? D3D9_COMMON_BUFFER_MAP_MODE_DIRECT : D3D9_COMMON_BUFFER_MAP_MODE_BUFFER;
+    }
+    bool TracksUses() const { return m_map == m_real; }
+    bool IsDemotable() const { return false; }
+    void DemoteToBufferMode() { CHECK(!"no buffer here is demotable"); }
+    D3D9DirectBufferTracker& Tracker() { return m_tracker; }
+    uint64_t GetMappingBufferSequenceNumber() const { return m_tracker.lastUse(); }
+    DWORD GetMapFlags() const { return m_mapFlags; }
+    void SetMapFlags(DWORD flags) { m_mapFlags = flags; }
+    uint32_t GetLockCount() const { return m_lockCount; }
+    uint32_t IncrementLockCount() { return ++m_lockCount; }
+    void unlock() { CHECK(m_lockCount == 1u); m_lockCount--; }
     D3D9Range& DirtyRange() { return m_range; }
     bool NeedsReadback() const { return m_readback; }
     void SetNeedsReadback(bool state) { m_readback = state; }
 
   private:
+    const Rc<MtlBuffer>& GetMapBuffer() const { return m_map; }
+
     D3D9_BUFFER_DESC  m_desc;
     Rc<MtlBuffer>     m_real, m_map;
-    Rc<MtlAllocation> m_mapped;
+    Rc<MtlAllocation> m_allocation;
     D3D9Range         m_range;
+    D3D9DirectBufferTracker m_tracker;
+    DWORD             m_mapFlags = 0u;
+    uint32_t          m_lockCount = 0u;
     bool              m_readback = false;
   public:
     std::vector<uint8_t> app;   // what the app has written: what a draw issued now must read
   };
 
+  inline D3D9CommonBuffer* GetCommonBuffer(D3D9CommonBuffer* buffer) { return buffer; }
+
   enum class D3D9CmdType { None };
+  enum class D3D9DeviceLostState { Ok };
   struct D3D9DeviceLock { ~D3D9DeviceLock() { } };
 
   class D3D9DeviceEx {
@@ -322,6 +384,8 @@ namespace dxvk {
 
     Sim            sim;
     std::mt19937   rng;
+    Failures       failures;
+    uint64_t       maxInFlight = 0u;   // before a charge
 
     explicit D3D9DeviceEx(uint32_t seed = 1u, MtlDeviceSize window = 90u << 10, size_t chunkCommands = 8u)
     : rng(seed), m_chunkCommands(chunkCommands), m_stagingBufferFence(sim.staging), m_stagingPool(8u),
@@ -330,6 +394,13 @@ namespace dxvk {
       m_csThread.sim = &sim;
       m_csChunk = AllocCsChunk();
       m_stagingBuffer.reinit(m_dxvkDevice, StagingBufferSize);
+      failures.drain = [this] { while (sim.runGpu()) { } };   // hostAlloc waits for what is submitted
+    }
+
+    void inject(D3D9CommonBuffer& b, size_t maxSpares = 4u) {
+      const Rc<MtlBuffer>& map = b.GetBuffer<D3D9_COMMON_BUFFER_TYPE_MAPPING>();
+      map->failures  = &failures;
+      map->maxSpares = maxSpares;
     }
 
     // What the app does.
@@ -341,13 +412,53 @@ namespace dxvk {
 
     void discard(D3D9CommonBuffer& b, size_t size) {
       const uint64_t before = charged();
-      write(static_cast<uint8_t*>(DiscardLock(&b, UINT(size))), b, 0u, size);
+      lockWrite(b, 0u, size, D3DLOCK_DISCARD);
       checkWindow(before);
     }
 
     void noOverwrite(D3D9CommonBuffer& b, size_t offset, size_t size) {
-      write(static_cast<uint8_t*>(b.GetMappedSlice()->mapPtr), b, offset, size);
+      lockWrite(b, offset, size, D3DLOCK_NOOVERWRITE);
     }
+
+    void lockWrite(D3D9CommonBuffer& b, size_t offset, size_t size, DWORD flags) {
+      void* mem = nullptr;
+      CHECK(LockBuffer(&b, UINT(offset), UINT(size), &mem, flags) == D3D_OK && mem);
+      if (!mem)
+        return;
+      write(static_cast<uint8_t*>(mem) - offset, b, offset, size);
+      b.unlock();
+    }
+
+    // A DISCARD whose rename fails: the error, no pointer, and everything the app or a later flush
+    // could see is as before. What the throttle flushed on the way stays flushed.
+    void failDiscard(D3D9CommonBuffer& b, size_t size, Fail fail) {
+      auto state = [&] {
+        const auto& c = m_stagingStats.counts;
+        uint64_t charges = 0u;
+        for (const auto& u : c.use)
+          charges += u.charges;
+        return std::make_tuple(b.GetMappedSlice(), b.GetMapFlags(), b.GetLockCount(), b.DirtyRange().min,
+          b.DirtyRange().max, b.NeedsReadback(), b.Tracker().lastUse(), b.Tracker().inPlaceLocks(),
+          m_vbSlotTracking.needsUpload, charged(), m_stagingMemoryRecorded, m_discardMemoryCounter,
+          charges, c.backingNew, c.backingReused);
+      };
+      const auto before = state();
+      const uint32_t hits = failures.hits;
+      void* mem = this;
+      failures.next = fail;
+      CHECK(LockBuffer(&b, 0u, UINT(size), &mem, D3DLOCK_DISCARD) == D3DERR_OUTOFVIDEOMEMORY);
+      failures.next = Fail::None;
+      CHECK(failures.hits == hits + 1u);
+      CHECK(mem == nullptr);
+      CHECK(state() == before);
+    }
+
+    void bindVertexBuffer(uint32_t slot, D3D9CommonBuffer* b) {
+      m_state.vertexBuffers[slot].vertexBuffer = b;
+      m_vbSlotTracking.bound = b ? m_vbSlotTracking.bound | 1u << slot : m_vbSlotTracking.bound & ~(1u << slot);
+    }
+    uint32_t needsUpload() const { return m_vbSlotTracking.needsUpload; }
+    void     clearNeedsUpload() { m_vbSlotTracking.needsUpload = 0u; }
 
     void upload(D3D9CommonBuffer& b, size_t offset, size_t size,
                 stats::StagingUse use = stats::StagingUse::BufferUnlock) {
@@ -376,6 +487,8 @@ namespace dxvk {
       std::vector<uint8_t> expected(b.app.begin() + offset, b.app.begin() + offset + size);
       EmitCs([cBuffer = b.GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>(), offset, cExpected = std::move(expected)]
         (MtlContext* ctx) { ctx->draw(cBuffer, offset, cExpected); });
+      if (b.TracksUses())
+        b.Tracker().onUse(GetCurrentSequenceNumber());
     }
 
     void nop() { EmitCs([] (MtlContext*) { }); }
@@ -400,15 +513,8 @@ namespace dxvk {
 
     // The window holds before a charge, whatever the charge's own size.
     void checkWindow(uint64_t before) {
+      maxInFlight = std::max(maxInFlight, before - std::min(before, sim.completed));
       CHECK(before - std::min(before, sim.completed) <= m_stagingMaxInFlight);
-    }
-
-    void* DiscardLock(D3D9CommonBuffer* pResource, UINT SizeToLock) {
-      const auto& desc = *pResource->Desc();
-      const bool needsReadback = pResource->NeedsReadback();
-      uint8_t* data = nullptr;
-#include "discard.inc"
-      return data;
     }
 
     D3D9DeviceLock LockDevice() { return { }; }
@@ -425,6 +531,9 @@ namespace dxvk {
     void ThrottleAllocation(stats::StagingUse Use);
     void WaitStagingProfiled(stats::StagingUse Use, uint64_t Prior, uint64_t Target);
     MtlStagingBufferStats GetStagingMemoryStatistics() const;
+    bool CanOnlySWVP() const { return false; }
+    bool WaitForResource(const MtlBuffer&, uint64_t, DWORD, stats::LockWait) { sim.drain(); return true; }
+    HRESULT LockBuffer(D3D9CommonBuffer* pResource, UINT OffsetToLock, UINT SizeToLock, void** ppbData, DWORD Flags);
     HRESULT FlushBuffer(D3D9CommonBuffer* pResource, stats::StagingUse Use);
     void ConsiderFlush(GpuFlushType FlushType, stats::FlushOrigin Origin, bool AllowDefer = false);
     void ExecuteFlush(stats::FlushOrigin Origin, bool Synchronize9On12, bool Deferrable = false);
@@ -451,6 +560,12 @@ namespace dxvk {
     GpuFlushTracker           m_flushTracker;
     FlushPacer                m_flushPacer;
     Initializer*              m_initializer = &m_init;
+    struct { bool allowDiscard = true, ignoreDefaultBufferLockRange = false; uint32_t writeOnlyDemoteLocks = 0u; } m_d3d9Options;
+    struct { struct { D3D9CommonBuffer* vertexBuffer = nullptr; } vertexBuffers[16]; } m_state;
+    struct { uint32_t bound = 0u, needsUpload = 0u; } m_vbSlotTracking;
+    struct { uint32_t demoted = 0u; } m_lockWaits;
+    D3D9DeviceLostState       m_deviceLostState = D3D9DeviceLostState::Ok;
+    bool                      m_memStats = false;
 
 #include "device_inline.inc"
   };
@@ -602,6 +717,138 @@ static void belowTheWindow() {
   dev.finish();
 }
 
+// The rename's allocation fails: the Lock reports it, the old backing keeps its bytes and its draws, and
+// the next DISCARD that gets a backing works. For a vertex buffer bound to two streams and an index buffer.
+static void failedRename(Fail fail, bool carry, bool readback) {
+  hitch::g_enabled = true;           // the profile's counts must not see the failed rename either
+  D3D9DeviceEx dev(13u + uint32_t(fail));
+  dev.sim.carry = carry;
+  // With a spare there is no allocation to fail; a spare can be the backing that is no good.
+  const size_t spares = fail == Fail::Host || fail == Fail::Metal ? 0u : 4u;
+  D3D9CommonBuffer vb(16u * K, true), ib(8u * K, true);
+  dev.bindVertexBuffer(0u, &vb);
+  dev.bindVertexBuffer(3u, &vb);
+  for (D3D9CommonBuffer* b : { &vb, &ib }) {
+    dev.inject(*b, spares);
+    const size_t size = b->Desc()->Size;
+
+    dev.clearNeedsUpload();
+
+    // Nothing locked yet: the dirty range and the streams' upload bits must stay clear.
+    dev.failDiscard(*b, 64u, fail);
+    CHECK(b->DirtyRange().IsDegenerate() && dev.needsUpload() == 0u);
+
+    // Every fill of the CS chunk, so one failure comes right before the command that would flush it.
+    for (uint32_t nops = 0u; nops < 10u; nops++) {
+      dev.discard(*b, 256u);
+      dev.noOverwrite(*b, 256u, 512u);
+      dev.draw(*b, 0u, 768u);
+      dev.clearNeedsUpload();
+      for (uint32_t i = 0u; i < nops; i++)
+        dev.nop();
+      b->SetNeedsReadback(readback);
+      dev.failDiscard(*b, 64u, fail);
+      dev.failDiscard(*b, 0u, fail);
+      dev.draw(*b, 0u, 768u);        // the prior bytes, before and after the failures
+      b->SetNeedsReadback(false);
+      dev.noOverwrite(*b, 768u, 256u);
+      dev.draw(*b, 0u, 1024u);
+      dev.clearNeedsUpload();
+      b->SetNeedsReadback(readback);
+      dev.discard(*b, 128u);         // recovers, and does what the failures did not
+      CHECK(!b->NeedsReadback() && b->Tracker().lastUse() == 0u);
+      CHECK(b->DirtyRange().min == 0u && b->DirtyRange().max == size);
+      CHECK(dev.needsUpload() == (b == &vb ? 0x9u : 0u));
+      dev.noOverwrite(*b, 128u, 128u);
+      dev.draw(*b, 0u, 256u);
+    }
+  }
+
+  // Past the window: the throttle flushes and waits for valid work, then the rename fails.
+  D3D9CommonBuffer big(64u * K, true);
+  dev.inject(big, spares);
+  dev.discard(big, K);
+  dev.draw(big, 0u, K);
+  dev.discard(big, K);
+  dev.draw(big, 0u, K);
+  const uint64_t waits = dev.sim.waits;
+  dev.failDiscard(big, K, fail);
+  dev.discard(big, 2u * K);
+  dev.draw(big, 0u, 2u * K);
+  CHECK(dev.sim.waits > waits);
+  hitch::g_enabled = false;
+  dev.finish();
+}
+
+// A backing that came back needs no allocation: it is reused while fresh ones fail.
+static void spareSurvivesFailure() {
+  D3D9DeviceEx dev(17u);
+  D3D9CommonBuffer vb(4u * K, true);
+  dev.inject(vb);
+  dev.discard(vb, K);
+  dev.draw(vb, 0u, K);
+  dev.present();
+  dev.sim.drain();                   // the first backing is a spare now
+  dev.failures.next = Fail::Metal;
+  dev.discard(vb, K);
+  CHECK(vb.GetMappedSlice()->recycled && dev.failures.hits == 0u);
+  dev.draw(vb, 0u, K);
+  dev.failDiscard(vb, K, Fail::Metal);   // no spare left
+  dev.draw(vb, 0u, K);
+  dev.finish();
+}
+
+// The buffer goes away right after failures, with its draws still to run, and a new one takes over.
+static void releaseAfterFailure() {
+  D3D9DeviceEx dev(19u);
+  for (uint32_t i = 0u; i < 20u; i++) {
+    D3D9CommonBuffer vb(16u * K, true);
+    dev.inject(vb);
+    dev.bindVertexBuffer(0u, &vb);
+    dev.discard(vb, K);
+    dev.draw(vb, 0u, K);
+    dev.failDiscard(vb, K, i & 1u ? Fail::Metal : Fail::NoMapping);
+    dev.draw(vb, 0u, K);
+    dev.bindVertexBuffer(0u, nullptr);
+    if (i % 5u == 4u)
+      dev.present();
+  }
+  dev.finish();
+}
+
+// A DISCARD is charged its whole backing whatever it locks: a small one with NOOVERWRITE appends up to
+// the buffer's end costs the window exactly what one full-size DISCARD does.
+static void equalFillsEqualCharges() {
+  constexpr size_t size = 12u * K, piece = K;
+  struct Result { uint64_t charged, maxInFlight, waits, trace; };
+  auto run = [&] (bool appends, uint32_t gpuEvery) {
+    D3D9DeviceEx dev(23u);
+    D3D9CommonBuffer vb(size, true);
+    for (uint32_t i = 0u; i < 300u; i++) {
+      dev.discard(vb, appends ? piece : size);
+      if (appends)
+        for (size_t at = piece; at < size; at += piece)
+          dev.noOverwrite(vb, at, piece);
+      dev.draw(vb, 0u, size);
+      if (gpuEvery && i % gpuEvery == 0u) {
+        dev.sim.runCs();
+        dev.sim.runGpu();
+      }
+      if (i % 50u == 49u)
+        dev.present();
+    }
+    dev.finish();
+    CHECK(dev.charged() == 300u * size);
+    return Result { dev.charged(), dev.maxInFlight, dev.sim.waits, dev.sim.trace };
+  };
+  for (uint32_t gpuEvery : { 0u, 1u, 7u }) {
+    const Result a = run(true, gpuEvery), b = run(false, gpuEvery);
+    CHECK(a.charged == b.charged && a.maxInFlight == b.maxInFlight && a.waits == b.waits && a.trace == b.trace);
+    CHECK(gpuEvery || a.waits > 0u);
+    CHECK(a.maxInFlight > 0u && a.maxInFlight <= 90u * K);
+  }
+}
+
 // Everything at once, in any order the CS thread and the GPU can take. Returns the trace of what the
 // backend was given.
 static uint64_t soak(uint32_t seed, bool profiled) {
@@ -693,6 +940,13 @@ int main() {
   largerThanTheWindow();
   carriedFlush();
   belowTheWindow();
+  for (Fail fail : { Fail::Host, Fail::Metal, Fail::NoMapping, Fail::NoHandle })
+    for (bool carry : { false, true })
+      for (bool readback : { false, true })
+        failedRename(fail, carry, readback);
+  spareSurvivesFailure();
+  releaseAfterFailure();
+  equalFillsEqualCharges();
   for (uint32_t seed = 1u; seed <= 9u; seed++)
     CHECK(soak(seed, false) == soak(seed, true));
   line();

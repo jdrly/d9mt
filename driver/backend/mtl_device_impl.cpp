@@ -418,16 +418,13 @@ namespace dxvk::backend {
     if (residencyDevice) {
       residencyDevice->memSub(category, size);
       residencyDevice->residency().allocDestroyed(
-        owned.detach(), mapPtr,
+        owned.detach(), hostMem,
         residencyDevice->submissions().nextSerial(), size);
-      mapPtr = nullptr;
       return;
     }
     owned.reset();
-    if (mapPtr) {
-      VirtualFree(mapPtr, 0, MEM_RELEASE);
-      mapPtr = nullptr;
-    }
+    if (hostMem)
+      VirtualFree(hostMem, 0, MEM_RELEASE);
   }
 
   Rc<MtlBuffer> MtlDeviceImpl::createBuffer(const MtlBufferCreateInfo& info) {
@@ -436,15 +433,14 @@ namespace dxvk::backend {
     bufferInfo.options = storageOptions(info.cpuAccess);
     /* 32-bit process: CPU-visible backing must be allocated in our own
      * address space, not handed off to Metal. */
-    bufferInfo.memory.set(info.cpuAccess != MtlCpuAccess::None
-      ? hostAlloc(info.size)
-      : nullptr);
+    void* hostMem = info.cpuAccess != MtlCpuAccess::None ? hostAlloc(info.size) : nullptr;
+    bufferInfo.memory.set(hostMem);
 
     obj_handle_t handle = MTLDevice_newBuffer(m_device.handle(), &bufferInfo);
 
     if (!handle) {
-      if (bufferInfo.memory.get())
-        VirtualFree(bufferInfo.memory.get(), 0, MEM_RELEASE);
+      if (hostMem)
+        VirtualFree(hostMem, 0, MEM_RELEASE);
       Logger::err("MtlDeviceImpl: createBuffer failed");
       return nullptr;
     }
@@ -458,6 +454,7 @@ namespace dxvk::backend {
     storage->owned = WmtBuffer::adopt(handle);
     storage->handle.buf = MtlObjectHandle(handle);
     storage->mapPtr = bufferInfo.memory.get();
+    storage->hostMem = hostMem;
     storage->gpuAddress = bufferInfo.gpu_address;
     storage->size = info.size;
     storage->residencyDevice = this;
@@ -618,7 +615,7 @@ namespace dxvk::backend {
     return m_samplerCache.emplace(key, sampler).first->second;
   }
 
-  Rc<MtlAllocation> MtlDeviceImpl::renameBuffer(MtlBuffer* buffer) {
+  Rc<MtlAllocation> MtlDeviceImpl::renameBuffer(MtlBuffer* buffer, bool requireHostMemory) {
     auto* impl = static_cast<MtlBufferImpl*>(buffer);
 
     if (Rc<MtlAllocation> recycled = impl->takeRecycledStorage()) {
@@ -631,15 +628,18 @@ namespace dxvk::backend {
     WMTBufferInfo bufferInfo = {};
     bufferInfo.length = impl->size;
     bufferInfo.options = storageOptions(impl->info.cpuAccess);
-    bufferInfo.memory.set(impl->info.cpuAccess != MtlCpuAccess::None
-      ? hostAlloc(impl->size)
-      : nullptr);
+    const bool cpuVisible = impl->info.cpuAccess != MtlCpuAccess::None;
+    void* hostMem = cpuVisible ? hostAlloc(impl->size) : nullptr;
+    // The bridge takes a null pointer as a request for memory Metal owns.
+    if (unlikely(cpuVisible && !hostMem && requireHostMemory))
+      return nullptr;
+    bufferInfo.memory.set(hostMem);
 
     obj_handle_t handle = MTLDevice_newBuffer(m_device.handle(), &bufferInfo);
 
     if (!handle) {
-      if (bufferInfo.memory.get())
-        VirtualFree(bufferInfo.memory.get(), 0, MEM_RELEASE);
+      if (hostMem)
+        VirtualFree(hostMem, 0, MEM_RELEASE);
       Logger::err("MtlDeviceImpl: renameBuffer failed");
       return nullptr;
     }
@@ -648,6 +648,7 @@ namespace dxvk::backend {
     storage->owned = WmtBuffer::adopt(handle);
     storage->handle.buf = MtlObjectHandle(handle);
     storage->mapPtr = bufferInfo.memory.get();
+    storage->hostMem = hostMem;
     storage->gpuAddress = bufferInfo.gpu_address;
     storage->size = impl->size;
     storage->residencyDevice = this;

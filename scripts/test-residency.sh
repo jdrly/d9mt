@@ -2,7 +2,8 @@
 # test-residency.sh — pipeline states in the residency set (#63), two native tests, each plain,
 # with ASan/UBSan and with TSan:
 #  - test/native/residency_pso_test.cpp: the tracker (driver/backend/mtl_residency.cpp as is):
-#    commit before use, the removal committed before release, no leak, concurrent adds;
+#    commit before use, the removal committed before release, no leak, concurrent adds, and who owns
+#    a buffer's host memory when its allocation fails (hostAlloc and create/renameBuffer, cut out);
 #  - test/native/pso_residency_test.cpp: the PSO cache (driver/backend/mtl_pso_cache.cpp as is)
 #    with a stub compiler: every PSO built for a draw, an internal pipeline, the prewarm and a
 #    failed prewarm's replacement is in the set once done, and committed by the next submit. It
@@ -43,7 +44,7 @@ sed -n '/^  enum class MtlMemCategory /,/^  };/p; /^  struct MtlBufferCreateInfo
 sed -n '/^  class MtlAllocationImpl /,/^  };/p; /^  class MtlBufferImpl /,/^  };/p' \
   "$SRC/driver/backend/mtl_device_impl.h" > "$OUT/buffer_types.inc"
 sed -n '/^  inline .*MtlBufferImpl::/,/^  }$/p' "$SRC/driver/backend/mtl_device_impl.h" > "$OUT/buffer_impl.inc"
-sed -E -n '/^  MtlAllocationImpl::~MtlAllocationImpl/,/^  }$/p; /^  Rc<.*> MtlDeviceImpl::(create|rename)Buffer\(/,/^  }$/p' \
+sed -E -n '/^  MtlAllocationImpl::~MtlAllocationImpl/,/^  }$/p; /^  void\* MtlDeviceImpl::hostAlloc\(/,/^  }$/p; /^  Rc<.*> MtlDeviceImpl::(create|rename)Buffer\(/,/^  }$/p' \
   "$SRC/driver/backend/mtl_device_impl.cpp" >> "$OUT/buffer_impl.inc"
 TRACKER=(-I"$OUT" "$V2/test/native/residency_pso_test.cpp" "$SRC/driver/backend/mtl_residency.cpp")
 CACHE=("$V2/test/native/pso_residency_test.cpp" "$SRC/driver/backend/mtl_pso_cache.cpp"

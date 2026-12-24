@@ -29,6 +29,7 @@ namespace dxvk::backend {
   class MtlAllocationImpl : public MtlAllocation {
   public:
     WmtBuffer owned;
+    void*     hostMem = nullptr;  // hostAlloc's memory behind mapPtr; null when Metal owns the mapping
     class MtlDeviceImpl* residencyDevice = nullptr;
     MtlMemCategory category = MtlMemCategory::Other;
 
@@ -151,7 +152,7 @@ namespace dxvk::backend {
             MtlFormat                   format,
             MtlUsage                    usage) const override;
 
-    Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer) override;
+    Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer, bool requireHostMemory) override;
 
     Rc<MtlQuery> createGpuQuery(MtlQueryType type) override;
     Rc<MtlEvent> createGpuEvent() override;

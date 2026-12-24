@@ -151,6 +151,9 @@ namespace dxvk {
 
     Rc<MtlAllocation> allocateStorage();
 
+    // For a caller that handles null: a failed host allocation fails the rename.
+    Rc<MtlAllocation> tryAllocateStorage();
+
     Rc<MtlAllocation> assignStorage(Rc<MtlAllocation>&& next) {
       Rc<MtlAllocation> prev = std::move(m_storage);
       m_storage = std::move(next);

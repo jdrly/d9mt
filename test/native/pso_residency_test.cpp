@@ -108,7 +108,7 @@ namespace dxvk {
   void MtlDevice::waitForIdle() { }
   bool MtlDevice::supportsFormat(MtlFormat, MtlUsage) const { return false; }
   const MtlDeviceInfo& MtlDevice::deviceInfo() const { static MtlDeviceInfo info = {}; return info; }
-  Rc<MtlAllocation> MtlDevice::renameBuffer(MtlBuffer*) { return nullptr; }
+  Rc<MtlAllocation> MtlDevice::renameBuffer(MtlBuffer*, bool) { return nullptr; }
   MtlStageMask MtlDevice::getShaderStages() const { return MtlStageMask(0); }
   void MtlDevice::waitForResource(const MtlResource&) { }
   Rc<MtlStagingBuffer> MtlDevice::createStagingBuffer(MtlDeviceSize) { return nullptr; }
