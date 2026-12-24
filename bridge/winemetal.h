@@ -51,8 +51,6 @@ WINEMETAL_API void NSObject_retain(obj_handle_t obj);
 
 WINEMETAL_API void NSObject_release(obj_handle_t obj);
 
-WINEMETAL_API void NSObject_releaseArray(const obj_handle_t *objects, uint64_t count);
-
 WINEMETAL_API obj_handle_t NSArray_object(obj_handle_t array, uint64_t index);
 
 WINEMETAL_API uint64_t NSArray_count(obj_handle_t array);
@@ -2233,11 +2231,6 @@ WINEMETAL_API void MTL4CommandQueue_signalDrawable(obj_handle_t queue, obj_handl
 WINEMETAL_API void MTL4CommandQueue_signalEvent(obj_handle_t queue, obj_handle_t event, uint64_t value);
 WINEMETAL_API void MTL4CommandQueue_waitForEvent(obj_handle_t queue, obj_handle_t event, uint64_t value);
 
-WINEMETAL_API bool MTL4ArgumentTable_initNullBindings(
-    obj_handle_t table, uint64_t address, uint32_t address_count, const uint64_t *textures,
-    uint32_t texture_count, uint64_t sampler, uint32_t sampler_count
-);
-
 WINEMETAL_API void MTL4ArgumentTable_setAddress(obj_handle_t table, uint64_t gpu_address, uint64_t index);
 WINEMETAL_API void MTL4ArgumentTable_setAddressWithStride(
     obj_handle_t table, uint64_t gpu_address, uint64_t stride, uint64_t index
@@ -2329,20 +2322,13 @@ struct WMTPresentRecord {
   double presented_s; /* MTLDrawable.presentedTime; 0 = never shown (dropped) */
 };
 
-#pragma pack(push, 8)
 struct WMTViewPresentInfo {
   uint32_t valid;               /* 0 until the main thread has answered once */
   uint32_t fullscreen;          /* the window has NSWindowStyleMaskFullScreen */
   double screen_max_fps;        /* NSScreen.maximumFramesPerSecond */
   double screen_min_interval_s; /* NSScreen.minimumRefreshInterval */
   double screen_max_interval_s; /* NSScreen.maximumRefreshInterval (> min: adaptive sync) */
-  uint32_t promotion;
-  uint32_t foreground;
-  double target_interval_s;
-  double deadline_s;
 };
-#pragma pack(pop)
-STATIC_ASSERT(sizeof(WMTViewPresentInfo) == 56);
 
 /* a presented-time stream (one per presenter; 0 if out of memory) and its owner's release; a
  * stream lives on until the last pending presented handler has run */
@@ -2354,8 +2340,7 @@ WINEMETAL_API void MetalPresentStream_release(obj_handle_t stream);
  * WMT_PRESENT_TRACKED_BREAK: first a break marker (a record with both times -1: no on-screen
  * interval spans it) */
 #define WMT_PRESENT_TRACKED_BREAK 0x1u
-#define WMT_PRESENT_AT_TIME 0x2u
-WINEMETAL_API void MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double time_s,
+WINEMETAL_API void MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double after,
                                                 uint32_t flags);
 
 /* the stream's owner only: copies up to max records out, strictly in present order (a gap in

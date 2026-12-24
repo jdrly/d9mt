@@ -246,7 +246,7 @@ struct unixcall_present_stream {
 struct unixcall_present_tracked {
   obj_handle_t drawable;
   obj_handle_t stream;
-  double time_s;
+  double after;
   uint32_t flags;
   uint32_t pad;
 };
@@ -642,39 +642,6 @@ struct unixcall_mtl4_barrier {
   uint64_t before_stages;
   uint64_t visibility;
 };
-
-enum {
-  unix_mtl4_init_null_bindings = 222,
-  unix_nsobject_release_array = 223,
-  WMT_RELEASE_CHUNK = 4096,
-};
-
-struct unixcall_mtl4_init_null_bindings {
-  obj_handle_t table;
-  uint64_t address;
-  struct WMTConstMemoryPointer textures;
-  uint64_t sampler;
-  uint32_t address_count;
-  uint32_t texture_count;
-  uint32_t sampler_count;
-  uint32_t padding;
-};
-
-struct unixcall_nsobject_release_array {
-  struct WMTConstMemoryPointer objects;
-  uint64_t count;
-};
-
-static inline bool
-wmt_valid_array(const void *ptr, uint64_t count) {
-  return !count || (ptr && count <= (UINTPTR_MAX - (uintptr_t)ptr) / sizeof(uint64_t));
-}
-
-static inline bool
-wmt_valid_null_bindings(const struct unixcall_mtl4_init_null_bindings *p) {
-  return p->table && p->address_count <= 31 && p->texture_count <= 24 && p->sampler_count <= 16 &&
-         wmt_valid_array(p->textures.ptr, p->texture_count);
-}
 
 #pragma pack(pop)
 

@@ -33,8 +33,9 @@ namespace dxvk {
     if (isAuto)
       tier = autoMemoryTier(physRam);
 
-    MtlMemoryProfile p = memoryProfileForTier(tier, physRam);
+    MtlMemoryProfile p = memoryProfileForTier(tier);
     p.autoTier = isAuto;
+    p.physRam  = physRam;
 
     if (int32_t mb = config.getOption<int32_t>("d9mt.reportedVramMB", 0); mb > 0)
       p.reportedVramMB = uint32_t(mb);
@@ -50,8 +51,6 @@ namespace dxvk {
 
     if (int32_t n = config.getOption<int32_t>("d9mt.writeOnlyDemoteLocks", -1); n >= 0)
       p.writeOnlyDemoteLocks = uint32_t(n);
-    if (std::string v = env::getEnvVar("D9MT_WRITEONLY_DEMOTE"); !v.empty())
-      p.writeOnlyDemoteLocks = parseDemoteLocks(v, p.writeOnlyDemoteLocks);
 
     // D9MT_MEMSTATS=1/true: every 256 frames; =N (>= 16): every N frames; 0/false: off.
     std::string stats = env::getEnvVar("D9MT_MEMSTATS");

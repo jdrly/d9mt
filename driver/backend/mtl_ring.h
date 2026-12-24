@@ -34,11 +34,6 @@ public:
 
   RingSlice allocate(uint64_t size, uint64_t align);
 
-  bool inCurrentChunk(uint64_t address) const {
-    const auto& chunk = m_live.front();
-    return chunk.pending && address - chunk.gpuAddress < chunk.used;
-  }
-
   void onSubmit(uint64_t submitSerial);
 
   void onComplete(uint64_t completedSerial);

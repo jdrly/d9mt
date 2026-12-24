@@ -145,14 +145,6 @@ namespace dxvk::backend {
     const RenderPsoKey& key, obj_handle_t vsLibrary, obj_handle_t fsLibrary,
     const char* vsEntry, const char* fsEntry,
     const MtlShaderFunction* vsFn, const MtlShaderFunction* fsFn) {
-    // Debug switch: entries are dropped, but the residency tracker still holds every PSO built
-    // (#63), so a session under it grows by one PSO per rebuild.
-    static const bool s_noPsoCache = std::getenv("D9MT_NOPSOCACHE") != nullptr;
-    if (s_noPsoCache) {
-      m_last = nullptr;
-      m_cache.erase(key);
-    }
-
     if (m_last && m_lastKey == key)
       return m_last;
 
@@ -171,7 +163,7 @@ namespace dxvk::backend {
 
       // State cache: a prewarmed entry for this key replaces ours; either
       // way the miss is recorded (once per key: m_cache keeps it).
-      MtlStateCache* stateCache = s_noPsoCache ? nullptr : m_device->stateCache();
+      MtlStateCache* stateCache = m_device->stateCache();
       MtlPsoUse use = MtlPsoUse::Miss;
 
       if (unlikely(stateCache != nullptr) && m_registry) {

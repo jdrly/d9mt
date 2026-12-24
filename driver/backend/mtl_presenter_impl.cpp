@@ -122,7 +122,7 @@ namespace dxvk::backend {
         { std::lock_guard<dxvk::mutex> lock(m_descMutex);
           m_desc.vsync = vsync;
         }
-        applyProps(vsync ? "vsync on" : "vsync off", m_metalFX || m_device->appProfile().promotion);
+        applyProps(vsync ? "vsync on" : "vsync off", m_metalFX);
       }
     }
 
@@ -202,7 +202,7 @@ namespace dxvk::backend {
       m_geomSeenW = m_geomSeenH = 0.0;
 
       WMTLayerProps props = cur;
-      if (m_metalFX || m_device->appProfile().promotion)
+      if (m_metalFX)
         props.display_sync_enabled = m_desc.vsync;
       if (scale)
         props.contents_scale = scale;
@@ -356,7 +356,7 @@ namespace dxvk::backend {
         m_screenBreak.store(true);
     }
 
-    MtlScreenState screenState(double targetInterval) override {
+    MtlScreenState screenState() override {
       MtlScreenState st;
       if (m_layer) {
         WMTLayerProps props = { };
@@ -366,11 +366,7 @@ namespace dxvk::backend {
       }
       if (m_view) {
         WMTViewPresentInfo info = { };
-        info.promotion = m_device->appProfile().promotion;
-        info.target_interval_s = targetInterval;
         MetalView_presentInfo(m_view, &info);
-        st.deadlineS    = info.deadline_s;
-        st.foreground   = info.foreground != 0u;
         st.windowValid  = info.valid != 0u;
         st.fullscreen   = info.fullscreen != 0u;
         st.screenMaxFps = info.screen_max_fps;

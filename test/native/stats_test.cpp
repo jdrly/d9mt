@@ -1,19 +1,17 @@
 // Native unit test for the D9MT_PROFILE STATS line (no Wine, no Metal):
 //   clang++ -std=c++17 -I driver/d3d9 test/native/stats_test.cpp -o /tmp/st && /tmp/st
 #include "d3d9_stats.h"
-#include "../mtl/mtl_ab.h"
 #include "../backend/mtl_texture_kind.h"
 #include "d3d9_flush_pacing.h"
-#include "d3d9_present_resolve.h"
 #include "../../driver/util/util_flush.cpp"
 #include "../backend/mtl_profiler_scope.h"
 #include <unistd.h>
 
-#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 
 using namespace dxvk;
 
@@ -22,177 +20,6 @@ static int g_fail = 0;
 
 static bool has(const std::string& line, const char* part) {
   return line.find(part) != std::string::npos;
-}
-
-struct PresentQueue {
-  Rc<MtlTexture> src = new MtlTexture();
-  Rc<MtlTexture> dst = new MtlTexture();
-  std::shared_ptr<bool> result = std::make_shared<bool>(false);
-  bool visible = true, stalled = false, open = true;
-  std::string trace;
-  std::vector<std::function<void()>> commands;
-
-  bool isVisible() const { return visible; }
-  bool isDrawableStalled() const { return stalled; }
-  void DiscardAutoDepthStencilAtPresent() { commands.push_back([this] { trace += "discard "; }); }
-  void EndFrame(int) { commands.push_back([this] { trace += "end "; }); }
-  void Flush(stats::FlushOrigin origin) {
-    CHECK(origin == stats::FlushOrigin::Present);
-    commands.push_back([this] { trace += "flush "; });
-  }
-  bool tryFoldPresentResolve(const Rc<MtlTexture>& d, const Rc<MtlTexture>& s) {
-    CHECK(src == s && dst == d);
-    if (open)
-      trace += "fold ";
-    return open;
-  }
-  void resolveTexture(const Rc<MtlTexture>& d, const Rc<MtlTexture>& s, MtlResolveRegion region,
-                      MtlFormat format, MtlResolveMode, MtlResolveMode) {
-    CHECK(src == s && dst == d && region.present && format == src->info().format);
-    CHECK(region.extent == MtlSize(src->info().extent));
-    trace += "resolve ";
-  }
-  std::string run(bool eligible) {
-    trace.clear();
-    auto folded = eligible ? result : nullptr;
-    present::finishFrame(this, 0, folded, this, dst, src, [this] (auto cmd) {
-      commands.push_back([this, cmd] { cmd(this); });
-    });
-    commands.push_back([this, folded] { present::resolveAfterFlush(this, folded, dst, src); });
-    for (auto& command : commands)
-      command();
-    commands.clear();
-    return trace;
-  }
-};
-
-static void testPresentResolve() {
-  PresentQueue q;
-  auto& s = q.src->m_info;
-  auto& d = q.dst->m_info;
-  s.format = d.format = MtlFormat::BGRA8Unorm;
-  s.extent = d.extent = MtlExtent3D(800, 600, 1);
-  s.sampleCount = 4;
-  struct Rect { int left, top, right, bottom; };
-  Rect src = {0, 0, 800, 600}, dst = src;
-  auto run = [&] (bool enabled = true, bool reset = false, bool hidden = false, bool partial = false) {
-    return q.run(present::eligible(enabled, reset, hidden, partial, src, dst, q.dst, q.src));
-  };
-  const char* fallback = "discard end flush resolve ";
-  CHECK(run() == "discard fold end flush ");
-  CHECK(run(false) == fallback);
-  CHECK(run(true, true) == fallback);
-  CHECK(run(true, false, true) == fallback);
-  CHECK(run(true, false, false, true) == fallback);
-  q.open = false;
-  CHECK(run() == fallback);
-  q.open = true;
-  q.visible = false;
-  CHECK(run() == fallback);
-  q.visible = true;
-  q.stalled = true;
-  CHECK(run() == fallback);
-  q.stalled = false;
-  src.left = 1;
-  CHECK(run() == fallback);
-  src.left = 0;
-  dst.right = 640;
-  CHECK(run() == fallback);
-  dst.right = 800;
-  d.extent.height++;
-  CHECK(run() == fallback);
-  d.extent = s.extent;
-  d.format = MtlFormat::BGRA8Unorm_sRGB;
-  CHECK(run() == fallback);
-  d.format = s.format;
-  s.numLayers = 2;
-  CHECK(run() == fallback);
-  s.numLayers = 1;
-  CHECK(run() == "discard fold end flush ");
-  s.sampleCount = 1;
-  q.dst = nullptr;
-  CHECK(run() == "discard end flush ");
-}
-
-enum class Kind { Cbv, Texture, Sampler };
-struct Word { Kind kind; uint8_t reg; };
-static const Word words[] = { {Kind::Cbv, 0}, {Kind::Texture, 1}, {Kind::Sampler, 2} };
-
-static void testAbRefresh() {
-  using ab::Refresh;
-  struct Stage {
-    uint64_t abFnId = 1, abGpuAddress = 128, abSerial = 5;
-    std::array<int, 8> cbvs = {};
-    std::array<uint64_t, 3> abShadowWords = {};
-    uint32_t dirtyCbvs = 2, dirtyTextures = 0, dirtySamplers = 0;
-  } b;
-  const auto mask = ab::cbvMask(words, 8);
-  CHECK(mask == 1);
-  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Keep);
-  CHECK(ab::refresh(b, 1, 3, mask, 6) == Refresh::Full);
-  CHECK(ab::refresh(b, 1, 3, mask, 0) == Refresh::Full);
-  CHECK(ab::refresh(b, 1, 2, mask, 5) == Refresh::Full);
-  const Word next[] = { {Kind::Cbv, 1}, {Kind::Cbv, 7}, {Kind::Cbv, 1} };
-  CHECK(ab::cbvMask(next, 8) == 130);
-  CHECK(ab::refresh(b, 2, 3, ab::cbvMask(next, 8), 5) == Refresh::Full);
-  for (uint8_t reg : { 8, 32, 255 }) {
-    const Word invalid[] = { {Kind::Cbv, reg} };
-    CHECK(ab::refresh(b, 1, 3, ab::cbvMask(invalid, 8), 5) == Refresh::Full);
-  }
-  const Word gap[] = { {Kind(255), 0} };
-  CHECK(ab::cbvMask(gap, 8) == ab::Unknown);
-  const Word noCbvs[] = { {Kind::Texture, 1}, {Kind::Sampler, 2} };
-  CHECK(ab::cbvMask(noCbvs, 8) == 0);
-  CHECK(ab::refresh(b, 1, 3, 0, 5) == Refresh::Keep);
-  b.dirtyTextures = 1;
-  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Update);
-  b.dirtyTextures = 0;
-  b.dirtySamplers = 1;
-  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Update);
-  b.dirtySamplers = 0;
-  b.dirtyCbvs = 3;
-  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Update);
-  namespace tex = backend::texkind;
-  const tex::NullIds nulls = { 10, 11, 12 };
-  b.abShadowWords = { 42, tex::nullOf(tex::k2D, nulls), 17 };
-  auto resolved = b.abShadowWords;
-  uint32_t visits = 0;
-  auto resolve = [&](uint32_t i, uint64_t& value) {
-    visits++;
-    value = resolved[i];
-    return true;
-  };
-  auto update = [&] {
-    visits = 0;
-    bool upload = ab::updateWords<true>(b.abShadowWords.data(), 3, resolve);
-    CHECK(visits == 3 && b.abShadowWords == resolved);
-    return upload;
-  };
-  CHECK(!update());
-  resolved[0] += 1ull << 32;
-  CHECK(update());
-  resolved[1] = tex::nullOf(tex::kCube, nulls);
-  CHECK(update());
-  resolved[1] = 51;
-  CHECK(update());
-  resolved[1] = 52;
-  CHECK(update());
-  resolved[2]++;
-  CHECK(update());
-  CHECK(!update());
-  CHECK(ab::updateWords<false>(b.abShadowWords.data(), 3, resolve));
-  CHECK(ab::refresh(b, 1, 3, mask, 5, false) == Refresh::Full);
-  CHECK(ab::refresh(b, 1, 3, mask, 6, true) == Refresh::Full);
-  b.dirtyCbvs = b.dirtyTextures = b.dirtySamplers = ~0u;
-  CHECK(ab::refresh(b, 1, 3, 0, 5) == Refresh::Full);
-  b = Stage();
-  b.abGpuAddress = 0;
-  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Full);
-  b.abGpuAddress = 128;
-  ab::invalidateLayout(b);
-  CHECK(!b.abGpuAddress && !b.abFnId);
-  b.abGpuAddress = 128;
-  CHECK(ab::refresh(b, 1, 3, mask, 5) == Refresh::Full);
 }
 
 static void testFrontend() {
@@ -225,6 +52,9 @@ static void testFrontend() {
   const bool enabled = backend::prof::g_profEnabled;
   rstats::countDrawArgs(enabled, rs.v, 4);
   rstats::countDrawArgs(enabled, rs.v, 2);
+  enum class Kind { Cbv, Texture, Sampler };
+  struct Word { Kind kind; uint8_t reg; };
+  const Word words[] = { {Kind::Cbv, 0}, {Kind::Texture, 1}, {Kind::Sampler, 2} };
   auto build = [&] (uint32_t stage, bool reusable, uint32_t c, uint32_t t, uint32_t s) {
     rstats::countAbBuild(enabled, rs.v, stage, reusable, words, c, t, s);
   };
@@ -234,8 +64,6 @@ static void testFrontend() {
   build(1, true, 0, 0, 4);
   build(0, true, 2, 0, 0);
   build(1, true, 4, 1, 2);
-  rstats::countAbBuild(enabled, rs.v, 0, true, words, 1, 0, 0, false);
-  rstats::countAbBuild(enabled, rs.v, 1, true, words, 0, 1, 0, false);
   CHECK(enabled == hitch::g_enabled);
   if (!enabled) {
     CHECK(device.locks == 12 && !device.profiled);
@@ -253,8 +81,7 @@ static void testFrontend() {
   f.noteDraw(1, true, true, 0);
   CHECK(f.fusedCandidates == 3);
   CHECK(rs.v[rstats::DrawArgs] == 6 && rs.v[rstats::AbBuild] == 6);
-  CHECK(rs.v[rstats::AbAvoidVs] == 1 && rs.v[rstats::AbAvoidPs] == 2);
-  CHECK(rs.v[rstats::AbEqual] == 2 && rs.v[rstats::AbEqualBytes] == 48);
+  CHECK(rs.v[rstats::AbAvoidVs] == 1 && rs.v[rstats::AbAvoidPs] == 1);
 }
 
 // The device's flush decisions (ConsiderFlush, ExecuteFlush) over frames of recorded chunks, with
@@ -382,7 +209,6 @@ static void checkLines(const stats::Window::Lines& lines) {
 }
 
 int main(int, char** argv) {
-  testAbRefresh();
   testFrontend();
   if (!hitch::g_enabled) {
     if (g_fail) return 1;
@@ -390,7 +216,6 @@ int main(int, char** argv) {
     execv(argv[0], argv);
     return 1;
   }
-  testPresentResolve();
   testFlushPacing();
   constexpr uint64_t ms = 1000000u;
   stats::Window w;
@@ -409,8 +234,6 @@ int main(int, char** argv) {
 
   rstats::Snapshot rs;
   rs.v[rstats::Frames]        = 60u;
-  rs.v[rstats::PresentFolded]  = 52u;
-  rs.v[rstats::PresentFallback] = 8u;
   rs.v[rstats::RenderPasses]  = 60u * 30u;
   rs.v[rstats::PassesSkipped] = 60u * 2u;
   rs.v[rstats::CmdBufs]       = 60u * 13u;
@@ -436,11 +259,6 @@ int main(int, char** argv) {
   rs.v[rstats::ClearsRectDsIn] = 60u * 2u;
   rs.v[rstats::VisitsKept]     = 60u * 4u;
   rs.v[rstats::DsDropped]      = 60u * 1u;
-  rs.v[rstats::ShadowReordered] = 60u * 9u;
-  rs.v[rstats::ShadowRenames]   = 60u * 8u;
-  rs.v[rstats::ShadowFbPool]    = 1u;
-  rs.v[rstats::ShadowFbTransfer] = 2u;
-  rs.v[rstats::ShadowFbAllocation] = 3u;
   stats::CompileTotals ct;
   ct.shaders = 3u; ct.psos = 2u; ct.waits = 1u; ct.waitsNs = 12500000u;
   stats::Extra extra;
@@ -494,7 +312,6 @@ int main(int, char** argv) {
   CHECK(has(line, "| sh=3 pso=2 wait=1/12.5ms | allocMiB=5000 att=on"));
   CHECK(has(line, " att=on | split=8.0 splitSubmit=6.0 splitXfer=0.0 splitClear=2.0 splitMiB=420.0"));
   CHECK(has(line, " splitMiB=420.0 carried=0.0 carryRefused=0.0 carryCap=0.0"
-                  " presentFold=52 presentFallback=8"
                   " | flushChunk=3.0/21.0 flushRt=0.0/0.0 flushDs=0.0/0.0 flushEndScene=0.0/0.0"
                   " flushTex=0.0/0.0 flushBuf=0.0/2.0 flushThrottle=0.0/0.0 flushWait=0.0/0.0"
                   " flushQuery=0.0/0.0 flushPresent=1.0/0.0 flushOther=0.0/0.0 flushCapped=2.0"
@@ -521,8 +338,7 @@ int main(int, char** argv) {
   CHECK(lines.elig == "ELIG t=1 | drawCalls=0 streamCalls=0 streamBinds=0 offsetOnly=0 offsetToDraw=0 chunkRetry=1416"
     " changedVsB=0 copiedVsB=422912 changedPsB=0 copiedPsB=15104 drawArgs=0 abBuild=0 abAvoidVs=0 abAvoidPs=0 newPairs=0"
     " | splitMiBSubmit=315.0 splitMiBXfer=0.0 splitMiBClear=105.0 splitMiBOther=0.0"
-    " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0"
-    " shReord=9.0 shRen=8.0 shFb=1/0/0/0/0/0/2/0/0/0 shFbAlloc=3");
+    " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0");
 
   // The next window reports deltas only, and a negative saving (restores).
   for (int i = 0; i < 63; i++) {
@@ -554,18 +370,13 @@ int main(int, char** argv) {
   rs.v[rstats::AbBuild] = 3;
   rs.v[rstats::AbAvoidPs] = 2;
   rs.v[rstats::NewPairs] = 4;
-  rs.v[rstats::AbEqual] = 2;
-  rs.v[rstats::AbEqualBytes] = 48;
   lines = w.take(t, rs, ct, extra, fc, cc, lw);
   CHECK(lines.elig == "ELIG t=2 | drawCalls=3 streamCalls=1 streamBinds=1 offsetOnly=1 offsetToDraw=1 chunkRetry=0"
     " changedVsB=8 copiedVsB=48 changedPsB=4 copiedPsB=32 drawArgs=2 abBuild=3 abAvoidVs=0 abAvoidPs=2 newPairs=4"
-    " abEqual=2 abEqualB=48"
     " | splitMiBSubmit=0.0 splitMiBXfer=0.0 splitMiBClear=0.0 splitMiBOther=1.0"
-    " | clrOpen=0.0 clrPending=0.0 clrViewFull=0.0 clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0"
-    " shReord=0.0 shRen=0.0 shFb=0/0/0/0/0/0/0/0/0/0");
+    " | clrOpen=0.0 clrPending=0.0 clrViewFull=0.0 clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0");
   checkLines(lines);
   // The flush fields are this window's only: 63 Presents, nothing carried over.
-  CHECK(has(line, " presentFold=0 presentFallback=0 "));
   CHECK(has(line, " | flushChunk=0.0/0.0 flushRt=0.0/0.0 "));
   CHECK(has(line, " flushBuf=0.0/0.0 flushThrottle=0.0/0.0 flushWait=2.0/0.0 "));
   CHECK(has(line, " flushPresent=0.0/0.0 flushOther=0.0/0.0 flushCapped=0.0"));
@@ -590,15 +401,13 @@ int main(int, char** argv) {
     cc.uploadBytes[stage] += large;
   }
   for (auto counter : { rstats::DrawArgs, rstats::AbBuild, rstats::AbAvoidVs, rstats::AbAvoidPs,
-                        rstats::NewPairs, rstats::AbEqual, rstats::AbEqualBytes, rstats::ShadowFbAllocation })
+                        rstats::NewPairs })
     rs.v[counter] += large;
   lw.readback += large;
   lines = w.take(t, rs, ct, extra, fc, cc, lw);
   checkLines(lines);
   CHECK(has(line, "STATS t=3 ") && has(line, " readWait=10000000000000000000/0.00ms"));
   CHECK(has(lines.elig, "ELIG t=3 | drawCalls=9999999999999999997 streamCalls=9999999999999999999 "));
-  CHECK(has(lines.elig, " abEqual=10000000000000000000 abEqualB=10000000000000000000 |"));
-  CHECK(has(lines.elig, " shFbAlloc=10000000000000000000"));
 
   // RESTORE: what the restores were for, per second and for the session.
   {

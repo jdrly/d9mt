@@ -40,8 +40,7 @@ change has to start from a cause.
 - **`swg` starts at the `generic` defaults** and turns on only surgical fixes, each proven on its
   own against real SWG workloads and telemetry. It never takes over `swtor` toggles wholesale, and
   no `swtor` field is a preselected candidate for it.
-- **SWTOR-only switches stay SWTOR-only:** `sceneScale`, `presentFoldResolve`
-  (`applyPresentFoldResolve`) and `lowSpin` (`applyLowSpin`) have no effect under `swg`.
+- **SWTOR-only switches stay SWTOR-only:** `sceneScale` has no effect under `swg`.
 - **Every other D3D9 game keeps `generic`**, and a fix every game needs goes there, as in ADR-0008.
 - **The hash suite guards `swg`** with the `appswg` variant (`D9MT_APP_PROFILE=swg`) in
   `scripts/run-hash-tests.sh` and `ci/gpu/run.sh`, which requires the

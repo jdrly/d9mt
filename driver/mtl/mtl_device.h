@@ -127,8 +127,6 @@ namespace dxvk {
 
     virtual uint64_t getNextSerial();
 
-    virtual FrameWait waitFrameSlice(uint64_t) { return FrameWait::Cancelled; }
-
     // G1: a deferrable flush kept a pass open and its submission isn't complete-able until
     // the backend's next real submit (docs/g1-early-commit.md §4.5). Any thread.
     bool carryOpen() const { return m_carryOpen.load(std::memory_order_acquire); }
@@ -168,7 +166,7 @@ namespace dxvk {
 
     const MtlMemoryProfile& memoryProfile() const { return m_memProfile; }
 
-    // The game's app profile (mtl_app_profile.h), with its fields' overrides applied.
+    // The game's app profile (mtl_app_profile.h).
     const AppProfile& appProfile() const { return m_appProfile; }
 
     const overlay::Config& overlayConfig() const { return m_overlay; }

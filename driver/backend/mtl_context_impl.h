@@ -22,11 +22,6 @@
 
 namespace dxvk::backend {
 
-  inline bool deferredPassesEnabled() {
-    static const bool on = std::getenv("D9MT_DEFERRED") != nullptr;
-    return on;
-  }
-
   class MtlBackendQuery : public MtlQuery {
   public:
     void*        visCpu      = nullptr;
@@ -75,7 +70,7 @@ namespace dxvk::backend {
     void beginRecording() override;
     void endFrame() override;
     void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false) override;
-    uint64_t synchronizeWsi(MtlPresenterSync sync) override;
+    void synchronizeWsi(MtlPresenterSync sync) override;
 
     void bindShader(MtlShaderStage stage, Rc<MtlShaderFunction>&& fn) override;
     void setVertexLayout(uint32_t nAttr, const MtlVertexAttr* attrs,
@@ -125,7 +120,6 @@ namespace dxvk::backend {
     bool blitTextureView(const Rc<MtlTextureView>& dst, const MtlOffset3D dstBox[2],
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
                          MtlSamplerFilter filter, bool clearBars) override;
-    bool tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) override;
     void resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region,
                         MtlFormat format, MtlResolveMode color, MtlResolveMode stencil) override;
     void generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter filter) override;
@@ -188,7 +182,6 @@ namespace dxvk::backend {
       uint32_t dirtySamplers = ~0u;
       uint32_t dirtyCbvs     = ~0u;
       uint64_t abGpuAddress = 0u;
-      uint64_t abSerial = 0u;
       std::vector<uint64_t> abShadowWords;
       uint64_t abFnId = 0u;
       uint64_t tableFnId = 0u;   // the shader whose texture kinds the unbound table slots hold
@@ -227,7 +220,7 @@ namespace dxvk::backend {
     };
     static constexpr uint32_t kAttDepth = 4u, kAttStencil = 5u;
 
-    bool attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, bool present);
+    bool attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src);
     bool attachDepthResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
                             const MtlResolveRegion& region, uint8_t depthFilter);
     bool passTargetsMatch(const MtlExtent3D& extent) const;
@@ -244,7 +237,6 @@ namespace dxvk::backend {
       MtlRenderTargets targets;
       bool active = false;
       bool pending = false;
-      bool presentResolve = false;
       std::array<bool, 4> clearColor = { };
       std::array<MtlClearValue, 4> clearValues = { };
       bool clearDepth = false, clearStencil = false;
@@ -270,80 +262,8 @@ namespace dxvk::backend {
       uint8_t  writtenMask = 0u;   // aspects (AttSlot index bits) a draw may have written
       bool     discardDs = false;  // the depth-stencil is discarded right after the pass
       uint8_t  discardMask = 0u;   // aspects (AttSlot index bits) a full clear overwrites right after the pass
-      bool     hasReorderedVisits = false; // at least one drawing shadow visit was reordered ahead of this pass
       // D9MT_PROFILE: m_currentSerial / m_splitXfers / m_splitClears when the pass started (splitCheck)
       uint64_t openSerial = 0u, openXfers = 0u, openClears = 0u;
-    };
-
-    // Per-reason fallback counters when reorderShadowVisits falls back to D3D9 order for the
-    // rest of the current frame (Option A).
-    enum class ShadowFallbackReason : uint8_t {
-      Pool,
-      Allocation,
-      NotFresh,
-      TargetSampled,
-      VisitSamples,
-      VisitColor,
-      Query,
-      Transfer,
-      Restore,
-      EarlyEnc,
-      Other,
-    };
-
-    struct PsoPatch {
-      wmtcmd_mtl4_setpso*       cmd;
-      Rc<RenderPsoCache::Entry> pso;
-    };
-
-    // Parked open scene pass and its Metal encoder recording state while a drawing shadow visit
-    // records into its own command chunk and argument table pair (reorderShadowVisits).
-    struct SavedSceneState {
-      PendingPass               pass;
-      uint32_t                  feedbackLoop = 0u;
-      CmdChunk                  cmdChunk;
-      std::vector<PsoPatch>     psoPatches;
-      uint32_t                  argTableIndex = 0u;
-      bool                      argTablesBound = false;
-      Rc<RenderPsoCache::Entry> lastEncodedPso;
-      bool                      dynValid = false;
-      MtlViewport               lastViewport = {};
-      MtlRect                   lastScissor = {};
-      obj_handle_t              lastDsso = 0u;
-      uint32_t                  lastStencilRef = 0u;
-      MtlColor4                 lastBlendColor = {};
-      uint64_t                  lastCullMode = 0u;
-      uint64_t                  lastWinding = 0u;
-      MtlDepthBias              lastDepthBias = {};
-      bool                      lastDepthClamp = false;
-      bool                      lastFillLines = false;
-      uint8_t                   attWriteMask = 0u;
-      std::array<uint8_t, 2>    ffTex3DSlots = { };
-    };
-
-    struct FrameEntry {
-      FrameEntry() = default;
-      // Moves must stay noexcept: std::function's move ctor isn't noexcept
-      // under C++17, so an implicit move here would push vector growth onto
-      // the copy path, deep-copying a parked CmdChunk's freed-block chain.
-      FrameEntry(FrameEntry&&) noexcept = default;
-      FrameEntry& operator = (FrameEntry&&) noexcept = default;
-
-      enum class Kind : uint8_t { Render, Direct };
-      Kind kind = Kind::Render;
-
-      MtlRenderTargets targets;
-      std::array<bool, 4> clearColor = { };
-      std::array<MtlClearValue, 4> clearValues = { };
-      bool clearDepth = false, clearStencil = false;
-      float depthClear = 1.f;
-      uint32_t stencilClear = 0u;
-      uint64_t draws = 0u;
-      std::vector<CmdChunk> chunks;
-      std::array<uint8_t, 4> colorStore = { };
-      uint8_t depthStore = 0u, stencilStore = 0u;
-
-      std::function<void(obj_handle_t cmdbuf)> encode;
     };
 
     Rc<MtlDeviceImpl>  m_device;
@@ -368,36 +288,21 @@ namespace dxvk::backend {
     // m_pass first, and closePass turns the visit into the pending pass it would have been.
     PendingPass        m_visit;
     bool               m_visitPending  = false;
-    bool               m_visitDrawing  = false;  // a drawing shadow visit is active; open scene is parked in m_savedScene
     uint32_t           m_visitFeedback = 0u;
     uint32_t           m_passFeedbackLoop = 0u;
-    SavedSceneState    m_savedScene;
 
     CmdChunk           m_cmdChunk;
 
-    std::vector<FrameEntry> m_frameEntries;
-    std::vector<CmdChunk>   m_chunkPool;
-    std::unordered_set<const void*> m_frameSampled;
-    std::unordered_set<const void*> m_everTransferRead;
     bool m_frameBoundaryFlush = false;
 
     // Pool grows on demand: a fixed ring of 3 forced CPU/GPU lockstep at
     // ~12 command buffers per frame (recording buffer N waited for N-3).
     static constexpr uint32_t kMaxAllocators = 32u;
     std::vector<WmtAllocator> m_allocators;
-    std::vector<WmtAllocator> m_initAllocators;
     std::vector<uint64_t>     m_allocatorSerial;
     uint32_t     m_allocatorCursor = 0u;
     uint32_t     m_allocatorSlot = 0u;
     obj_handle_t m_allocator    = 0u;
-
-    // Out-of-order upload command buffer, committed ahead of m_cmdbuf so
-    // staging->VB/IB copies don't split the active render pass.
-    WmtCommandBuffer m_initCmdbuf;
-    obj_handle_t     m_initEncoder = 0u;
-    bool tryHoistBufferCopy(MtlBufferImpl* d, MtlBufferImpl* s,
-                            const Rc<MtlBuffer>& dst, const Rc<MtlBuffer>& src,
-                            MtlDeviceSize dstOff, MtlDeviceSize srcOff, MtlDeviceSize bytes);
 
     std::vector<ArgTablePair> m_argTables;
     uint32_t                 m_argTableCursor = 0u;
@@ -463,7 +368,6 @@ namespace dxvk::backend {
     RetireBatch& retireBatch() {
       if (unlikely(m_retire == nullptr))
         m_retire = std::make_unique<RetireBatch>();
-      m_retire->releaseArray = m_device->appProfile().releaseArray;
       return *m_retire;
     }
 
@@ -592,21 +496,12 @@ namespace dxvk::backend {
     void flushCmdChunk();
 
     // Attachment load/store optimization (mtl_attachment_opt.h). Off with
-    // D9MT_NO_ATTACHMENT_OPT=1 / d9mt.attachmentOpt = False and under
-    // D9MT_DEFERRED (deferred passes decide their own load/store actions).
+    // D9MT_NO_ATTACHMENT_OPT=1 / d9mt.attachmentOpt = False.
     bool         m_attOpt = false;
-    bool         m_abUsedMask = false;
-    bool         m_abSkipEqual = false;
-    bool         m_inpassClear = false;   // the app profile's inpassClear, without D9MT_DEFERRED
-    bool         m_keepPassOverVisit = false;  // keepPassOverClearVisit (or reorderShadowVisits), with m_attOpt
-    bool         m_clearVisitCarry = false;
-    bool         m_reorderShadowVisits = false; // app profile's reorderShadowVisits (C11), with m_attOpt
-    bool         m_reorderFallback = false;     // Option A: fell back to D3D9 order for the rest of this frame
-    bool         m_shadowPoolWarned = false;    // logged once on shadow-map backing pool exhaustion
-    uint32_t     m_shadowPoolSize = 12u;        // D9MT_SHADOW_POOL_SIZE (default 12)
+    bool         m_inpassClear = false;   // the app profile's inpassClear
+    bool         m_keepPassOverVisit = false;  // the app profile's keepPassOverClearVisit, with the attachment optimization
     bool         m_foldDepthResolve = false;   // the app profile's foldDepthResolve, with the attachment optimization
     bool         m_dropUnusedDs = false;       // the app profile's dropUnusedDepthAttachment, with the attachment optimization
-    bool         m_clearDiscard = false;  // a clear that ends a pass discards what it clears (D9MT_CLEAR_DISCARD=0: off)
     uint64_t     m_attEpoch = 0u;
     uint8_t      m_attWriteMask = 0u;   // aspects the current blend/depth-stencil state writes
     uint32_t     m_attTraceBudget = 0u;
@@ -619,30 +514,8 @@ namespace dxvk::backend {
     bool         resolveVisit();
     // A pending visit becomes the pending pass it would have been: the open pass ends first.
     void         realizeVisit();
-    void         noteReorderFallback(ShadowFallbackReason reason);
-    bool         drawWritesAnyColor(const PendingPass& p) const;
-    bool         drawSamplesMatching(const PendingPass* scene, const MtlTexture* extraForbidden) const;
-    bool         drawSamplesTarget(const PendingPass& scene, const MtlTexture* extraForbidden) const;
     bool         drawSamplesImage(const MtlTexture* img) const;
     __attribute__((noinline, cold)) void closeIfDrawingSamplesDs();
-    bool         shadowFrameFits();
-    bool         admitShadowFrame(uint64_t completed);
-    bool         renameShadowTexture(MtlTextureImpl* img);
-    bool         tryBeginDrawingVisit();
-    void         finishDrawingVisitPass();
-    void         restoreSavedScene();
-    void         finishDrawingVisit();
-    void         abortDrawingVisit(ShadowFallbackReason reason);
-    void         noteTextureBackingSampledSlow(MtlTexture* img);
-    void         noteTextureBackingUsedSlow(MtlTexture* img);
-    inline void  noteTextureBackingSampled(MtlTexture* img) {
-      if (unlikely(m_reorderShadowVisits) && img != nullptr)
-        noteTextureBackingSampledSlow(img);
-    }
-    inline void  noteTextureBackingUsed(MtlTexture* img) {
-      if (unlikely(m_reorderShadowVisits) && img != nullptr)
-        noteTextureBackingUsedSlow(img);
-    }
     static bool  foldClear(PendingPass& p, const Rc<MtlTextureView>& view, MtlAspectMask clear,
                            const MtlClearValue& value);
     uint32_t     m_visitClears = 0u;   // D9MT_PROFILE: the clears folded into the visit (m_splitClears once it is realized)
@@ -684,12 +557,8 @@ namespace dxvk::backend {
     void         splitNoteClosed();
     void         splitCheck(uint64_t loadBytes);
 
-    void recordPassEntry();
-    CmdChunk takeChunk();
     void prepareDirectEncode(uint32_t passCloseCounter);
     void encodeDirect(std::function<void(obj_handle_t)>&& fn);
-    void noteTransferRead(const MtlTexture* tex);
-    void flushFramePasses();
 
     void appendTableAddress(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuAddress, uint32_t index);
     void appendTableTexture(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuResourceId, uint32_t index);
@@ -704,6 +573,10 @@ namespace dxvk::backend {
     // NOPs; returns the number of draws dropped.
     static uint32_t dropPsoBind(wmtcmd_mtl4_setpso* cmd);
 
+    struct PsoPatch {
+      wmtcmd_mtl4_setpso*       cmd;
+      Rc<RenderPsoCache::Entry> pso;
+    };
     std::vector<PsoPatch> m_psoPatches;
 
     struct PsoSnapshot {
@@ -774,13 +647,12 @@ namespace dxvk::backend {
     bool commitRecorded();
     void abandonRecording();
     void commitPrefix();
-    bool carryOpenPass(bool isRtFlush = false);
+    bool carryOpenPass();
     void completeCarry();
     static constexpr uint32_t kMaxCarriesPerSerial = 2u;
-    static constexpr uint32_t kMaxCarriesPerSerialReorder = 64u;
     bool     m_earlyCommit         = false;       // D9MT_EARLY_COMMIT (default on with attOpt)
     bool     m_earlyCommitAlways   = false;       // =always: no backlog gate (tests)
-    uint64_t m_earlyCommitMinBytes = 8ull << 20;  // D9MT_EARLY_COMMIT_MIN_MIB
+    static constexpr uint64_t kEarlyCommitMinBytes = 8ull << 20;
     uint32_t m_carries             = 0u;          // carries of the open serial
     bool     m_completePending     = false;       // a carried flush completes when its pass closes
     bool     m_frameEnding         = false;       // endFrame ran: the next submit is the frame's last
@@ -820,8 +692,6 @@ namespace dxvk::backend {
     // barrier: it orders later encoders only, not the pass's own later
     // draws), and a draw whose vertex stage has an image of the current
     // epoch bound gets a fence first (resolveVertexHazard).
-    // D9MT_PASS_BARRIER=all: every pass ends with the barrier before All.
-    bool         m_narrowBarrier = false;
     bool         m_vtxCheck      = false;  // look at the vertex-stage textures at the next draw
     uint64_t     m_vtxEpoch      = 1u;
     void         markVertexHazards();

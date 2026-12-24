@@ -1,6 +1,6 @@
 /* code_flat_select: D3DSHADE_FLAT's function selection on the PE side (the 0.1.8 recompile
  * bundle, "flat shading on the PE side"). The AIR compiler doesn't honour flat yet, so every
- * frame must hash the same as base; the selection itself is checked through D9MT_FLAT_CHECK=1:
+ * frame must hash the same as base.
  *
  * One frame, one VS/PS pair reading COLOR0, SHADEMODE FLAT held, the draws alternating
  *   1 non-indexed triangle list   effective flat 1, flat PS
@@ -17,18 +17,8 @@
  *   8 the reorder pair            0
  *
  * Draw 2 changed the frames with #187. Before it, d9mt drew that indexed fan's four indices as a
- * triangle list, so only 1 of its 2 triangles, and the checks below never looked at the missing
- * one.
+ * triangle list, so only 1 of its 2 triangles.
  *
- * D9MT_FLAT_CHECK=1 logs "D9MT-FLAT-DRAW topo=<D3DPT> indexed=<0|1> effective=<0|1> ps=sm
- * psflat=<0|1>" per draw (expected, frame 1: 1/1, 0/0, 0/0, 1/1, 1/0, 1/1, 0/0, 0/0) and one
- * "D9MT-FLAT-CHECK <ps> <flat|gouraud> <prev reconciled=0|1|standalone> ok (...)" per PS
- * function compiled. Its expectations come from the shader's original IR, not the flat mask:
- * inputs named by the semantic the original IR declares at their location; COLOR0/COLOR1
- * exactly flat in the flat IR and not in the Gouraud one; every other semantic (the centroid
- * TEXCOORD1 included) with its original interpolation in both. The reorder PS's two "prev"
- * lines must say reconciled=1 (the ordering evidence); its "ok" names the inputs the
- * reconciliation removed (TEXCOORD3).
  * Shader bytes: scripts/sm3_corpus.py assemble (the source is in each array's comment). */
 #include <windows.h>
 #include <d3d9.h>

@@ -176,7 +176,6 @@ namespace dxvk::backend {
         compile_stats::waitOnRenderThread(m_fs->task.ptr());
     }
 
-    static const bool mruOff = std::getenv("D9MT_NO_PSOMRU") != nullptr;
     uint32_t passSamples = 0u;
     for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets && !passSamples; i++) {
       const Rc<MtlTextureView>& v = m_pass.targets.color[i];
@@ -216,12 +215,10 @@ namespace dxvk::backend {
                     | (m_msaa.alphaToCoverage ? 1u : 0u);
     snap.topoClass  = 0u;   // not part of the key (RenderPsoKey::topologyClass)
 
-    if (!mruOff) {
-      for (uint32_t i = 0u; i < 4u; i++) {
-        if (m_psoMruPso[i] != nullptr
-         && std::memcmp(&m_psoMruKey[i], &snap, sizeof(snap)) == 0)
-          return emitPso(m_psoMruPso[i].ptr());
-      }
+    for (uint32_t i = 0u; i < 4u; i++) {
+      if (m_psoMruPso[i] != nullptr
+       && std::memcmp(&m_psoMruKey[i], &snap, sizeof(snap)) == 0)
+        return emitPso(m_psoMruPso[i].ptr());
     }
     prof::bump(prof::CntPsoKeyBuild);
 
@@ -530,25 +527,8 @@ namespace dxvk::backend {
 
       if (abShader) {
         const uint64_t fnId = uint64_t(fn->library);
-        bool layoutChanged = b.abFnId != fnId;
-        uint32_t dirtyCbvs = b.dirtyCbvs;
-        if (unlikely(m_abUsedMask || m_abSkipEqual)) {
-          const bool current = !m_abSkipEqual || (m_dirty != DirtyEverything
-            && m_device->uploadRing().inCurrentChunk(b.abGpuAddress));
-          const auto refresh = ab::refresh(b, fnId, fn->abWords.size(), fn->abCbvMask,
-                                           m_cmdbuf ? m_currentSerial : 0u, current);
-          layoutChanged = refresh == ab::Refresh::Full;
-          if (layoutChanged) {
-            b.abGpuAddress = 0u;
-            b.abSerial = m_currentSerial;
-          } else if (m_abUsedMask && refresh == ab::Refresh::Keep && dirtyCbvs) {
-            if (unlikely(prof::g_profEnabled))
-              m_rs[st ? rstats::AbAvoidPs : rstats::AbAvoidVs]++;
-            dirtyCbvs = 0u;
-          }
-        }
-        if (layoutChanged)
-          dirtyCbvs = ~0u;
+        const bool layoutChanged = b.abFnId != fnId;
+        const uint32_t dirtyCbvs = layoutChanged ? ~0u : b.dirtyCbvs;
         const uint32_t dirtyTexs = layoutChanged ? ~0u : b.dirtyTextures;
         const uint32_t dirtySmps = layoutChanged ? ~0u : b.dirtySamplers;
         const bool rebuild = layoutChanged || b.abGpuAddress == 0u
@@ -558,6 +538,11 @@ namespace dxvk::backend {
         b.dirtyCbvs = b.dirtyTextures = b.dirtySamplers = 0u;
 
         if (rebuild) {
+          if (unlikely(prof::g_profEnabled)) {
+            prof::bump(prof::CntAbRebuild);
+            const bool reusable = !layoutChanged && b.abGpuAddress && b.abShadowWords.size() == fn->abWords.size();
+            rstats::countAbBuild(prof::g_profEnabled, m_rs, st, reusable, fn->abWords, dirtyCbvs, dirtyTexs, dirtySmps);
+          }
           const uint32_t words = uint32_t(fn->abWords.size());
           if (b.abShadowWords.size() != words) {
             b.abShadowWords.assign(words, 0u);
@@ -567,12 +552,13 @@ namespace dxvk::backend {
           b.abFnId = fnId;
           uint64_t* sw = b.abShadowWords.data();
           const texkind::NullIds nulls = { m_null2DId, m_nullCubeId, m_null3DId };
-          const auto resolve = [&](uint32_t i, uint64_t& v) __attribute__((always_inline)) {
+          for (uint32_t i = 0u; i < words; i++) {
             const MtlShaderFunction::AbWord& e = fn->abWords[i];
+            uint64_t v;
             switch (e.kind) {
               case MtlShaderFunction::AbWordKind::Cbv: {
                 if (!full && !(dirtyCbvs & (1u << e.reg)))
-                  return false;
+                  continue;
                 // unbound: #38's null buffer, as in the argument table
                 v = m_nullAddress;
                 if (e.reg < b.cbvs.size()) {
@@ -584,7 +570,7 @@ namespace dxvk::backend {
               } break;
               case MtlShaderFunction::AbWordKind::Texture: {
                 if (!full && !(dirtyTexs & (1u << e.reg)))
-                  return false;
+                  continue;
                 // unbound, or a view of another kind than the declared one: the null texture
                 // of the slot's declared kind (2D, cube, 3D; mtl_texture_kind.h)
                 v = texkind::nullOf(e.dim, nulls);
@@ -593,7 +579,6 @@ namespace dxvk::backend {
                   if (likely(texkind::matches(e.dim, tv->kind))) {
                     v = tv->gpuResourceId;
                     lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
-                    noteTextureBackingSampled(tv->image.ptr());
                     if (unlikely(passDsImg != nullptr && tv->image.ptr() == passDsImg))
                       m_pass.dsSampled = true;
                   } else {
@@ -603,7 +588,7 @@ namespace dxvk::backend {
               } break;
               case MtlShaderFunction::AbWordKind::Sampler: {
                 if (!full && !(dirtySmps & (1u << e.reg)))
-                  return false;
+                  continue;
                 v = m_nullSamplerId;
                 if (e.reg < b.samplers.size() && b.samplers[e.reg] != nullptr)
                   v = static_cast<MtlSamplerStateImpl*>(
@@ -613,23 +598,13 @@ namespace dxvk::backend {
                 v = 0u;
                 break;
             }
-            return true;
-          };
-          const bool upload = unlikely(m_abSkipEqual && !full)
-            ? ab::updateWords<true>(sw, words, resolve)
-            : ab::updateWords<false>(sw, words, resolve);
-          if (unlikely(prof::g_profEnabled)) {
-            if (upload)
-              prof::bump(prof::CntAbRebuild);
-            rstats::countAbBuild(true, m_rs, st, !full && b.abGpuAddress, fn->abWords,
-                                 dirtyCbvs, dirtyTexs, dirtySmps, upload);
+            sw[i] = v;
           }
-          if (upload) {
-            RingSlice rs = m_device->uploadRing().allocate(uint64_t(words) * 8u, 16u);
-            if (rs.cpuPtr) {
-              std::memcpy(rs.cpuPtr, sw, uint64_t(words) * 8u);
-              b.abGpuAddress = rs.gpuAddress;
-            }
+          RingSlice rs = m_device->uploadRing().allocate(
+            uint64_t(words) * 8u, 16u);
+          if (rs.cpuPtr) {
+            std::memcpy(rs.cpuPtr, sw, uint64_t(words) * 8u);
+            b.abGpuAddress = rs.gpuAddress;
           }
         }
         appendTableAddress(shadow, table, b.abGpuAddress, kAbIndex);
@@ -694,7 +669,6 @@ namespace dxvk::backend {
             if (tv->kind <= texkind::k3D) {
               ids[tv->kind] = tv->gpuResourceId;
               lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
-              noteTextureBackingSampled(tv->image.ptr());
               if (unlikely(passDsImg != nullptr && tv->image.ptr() == passDsImg))
                 m_pass.dsSampled = true;
             }
@@ -727,7 +701,6 @@ namespace dxvk::backend {
             continue;
           }
           lifetime::noteUse(tv->view.tex, m_currentSerial, lifetime::Use::Sampled);
-          noteTextureBackingSampled(tv->image.ptr());
           if (unlikely(passDsImg != nullptr && fn != nullptr && tv->image.ptr() == passDsImg
            && (slot >= fn->textureDim.size() || fn->textureDim[slot] != MtlShaderFunction::NoTextureDim)))
             m_pass.dsSampled = true;
@@ -886,10 +859,9 @@ namespace dxvk::backend {
       }
 
       // Encoders start in Clip mode; only a change (or a clamp on a fresh
-      // encoder) needs a command. Deferred passes may merge encoders, so
-      // they always state it on the first flush.
+      // encoder) needs a command.
       const bool clamp = !m_rasterizer.depthClip || vsBias;
-      if (first ? (clamp || deferredPassesEnabled()) : clamp != m_lastDepthClamp) {
+      if (first ? clamp : clamp != m_lastDepthClamp) {
         auto* dc = m_cmdChunk.append<wmtcmd_mtl4_setdepthclipmode>(
           uint16_t(WMTMtl4RenderCommandSetDepthClipMode));
         dc->mode = uint64_t(clamp ? WMTDepthClipModeClamp : WMTDepthClipModeClip);
@@ -901,7 +873,7 @@ namespace dxvk::backend {
                  && uint32_t(MtlTriangleFillMode::Lines) == uint32_t(WMTTriangleFillModeLines),
                     "MtlTriangleFillMode must match WMTTriangleFillMode");
       const bool lines = m_rasterizer.fillMode == MtlTriangleFillMode::Lines;
-      if (fillModeNeedsCommand(first, lines, m_lastFillLines, deferredPassesEnabled())) {
+      if (fillModeNeedsCommand(first, lines, m_lastFillLines)) {
         auto* fm = m_cmdChunk.append<wmtcmd_mtl4_settrianglefillmode>(
           uint16_t(WMTMtl4RenderCommandSetTriangleFillMode));
         fm->mode = uint64_t(lines ? WMTTriangleFillModeLines : WMTTriangleFillModeFill);
@@ -929,19 +901,8 @@ namespace dxvk::backend {
 
   void MtlContextImpl::emitGraphicsBarrier(MtlStageMask, MtlBarrierScope,
                                            MtlStageMask, MtlBarrierScope) {
-    if (unlikely(m_visitDrawing))
-      abortDrawingVisit(ShadowFallbackReason::Transfer);
-    else
-      realizeVisit();
+    realizeVisit();
     if (m_pass.active) {
-      if (deferredPassesEnabled()) {
-        auto* cmd = m_cmdChunk.append<wmtcmd_mtl4_barrier>(
-          uint16_t(WMTMtl4RenderCommandBarrier));
-        cmd->after_stages  = uint64_t(WMTStageFragment);
-        cmd->before_stages = uint64_t(WMTStageAll);
-        cmd->visibility    = uint64_t(WMTVisibilityOptionDevice);
-        return;
-      }
       flushCmdChunk();
       // In the open encoder: Metal orders only later encoders after it, not
       // this pass's later draws, so it must not start a new vertex epoch
@@ -958,8 +919,6 @@ namespace dxvk::backend {
     auto* s = static_cast<MtlBufferImpl*>(src.ptr());
     if (!d || !s)
       return;
-    if (tryHoistBufferCopy(d, s, dst, src, dstOff, srcOff, bytes))
-      return;
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
@@ -974,58 +933,6 @@ namespace dxvk::backend {
       MTLCommandEncoder_endEncoding(enc);
       NSObject_release(enc);
     });
-  }
-
-  bool MtlContextImpl::tryHoistBufferCopy(MtlBufferImpl* d, MtlBufferImpl* s,
-                                          const Rc<MtlBuffer>& dst, const Rc<MtlBuffer>& src,
-                                          MtlDeviceSize dstOff, MtlDeviceSize srcOff, MtlDeviceSize bytes) {
-    /* DXVK's prepareOutOfOrderTransfer equivalent: a staging->VB/IB upload
-     * whose destination this command buffer has not touched yet can run
-     * before the whole command buffer, so it doesn't end the render pass.
-     *  - dst: VB/IB only. Their GPU use is stamped per command buffer
-     *    (flushVertexBuffers / prepareDraw / drawIndexed / copies); uniform
-     *    buffers and textures are not stamped on use and stay in order.
-     *  - src: CPU-write-only staging (the D3D9 staging pool). Such a buffer
-     *    is never a GPU write target, so reading it early can't miss a GPU
-     *    product; its own serial can't tell reads from writes.
-     *  - one hoisted copy per dst per command buffer (the stamp below makes
-     *    later ones go in order), so copies in the init encoder never alias.
-     * Off by default (D9MT_XFER_HOIST=1 enables): the two-command-buffer
-     * commit path has not been validated in-game yet. */
-    static const bool on = [] {
-      const char* v = std::getenv("D9MT_XFER_HOIST");
-      return v != nullptr && v[0] == '1';
-    }();
-    if (!on || (m_clearVisitCarry && m_visitPending && m_completePending))
-      return false;
-    const uint32_t vbib = uint32_t(MtlUsage::VertexBuffer) | uint32_t(MtlUsage::IndexBuffer);
-    if (!(uint32_t(d->info.usage) & vbib)
-     || (uint32_t(d->info.usage) & uint32_t(MtlUsage::UniformBuffer)))
-      return false;
-    if (s->info.usage != MtlUsage::Staging || s->info.cpuAccess != MtlCpuAccess::Write)
-      return false;
-    ensureCommandBuffer();
-    if (d->trackingSerial() == m_currentSerial)
-      return false;
-
-    if (!m_initCmdbuf) {
-      if (!m_initAllocators[m_allocatorSlot])
-        m_initAllocators[m_allocatorSlot] = WmtAllocator::adopt(
-          MTLDevice_newCommandAllocator(m_device->wmtDevice()));
-      m_initCmdbuf = WmtCommandBuffer::adopt(
-        MTLDevice_newMTL4CommandBuffer(m_device->wmtDevice()));
-      MTL4CommandBuffer_beginCommandBuffer(m_initCmdbuf.handle(),
-        m_initAllocators[m_allocatorSlot].handle());
-      m_initEncoder = MTL4CommandBuffer_computeCommandEncoder(m_initCmdbuf.handle());
-    }
-
-    d->setTrackingSerial(m_currentSerial);
-    s->setTrackingSerial(m_currentSerial);
-    MTL4ComputeCommandEncoder_copyFromBufferToBuffer(
-      m_initEncoder, s->handle.buf, srcOff, d->handle.buf, dstOff, bytes);
-    m_keepAlive.push_back(dst);
-    m_keepAlive.push_back(src);
-    return true;
   }
 
   void MtlContextImpl::uploadBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
@@ -1055,9 +962,6 @@ namespace dxvk::backend {
     }
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(d);
-    noteTextureBackingUsed(s);
-    noteTransferRead(s);
     WMTOrigin srcOrigin = { uint64_t(srcOff.x), uint64_t(srcOff.y), uint64_t(srcOff.z) };
     WMTSize   srcSize   = { extent.width, extent.height, extent.depth };
     WMTOrigin dstOrigin = { uint64_t(dstOff.x), uint64_t(dstOff.y), uint64_t(dstOff.z) };
@@ -1218,10 +1122,6 @@ namespace dxvk::backend {
     }
 
     const fx::Key key = { se.width, se.height, fit.width, fit.height };
-    if (unlikely(m_clearVisitCarry && m_completePending && !m_visitDrawing)) {
-      prof::bump(prof::CntPassCloseXfer);
-      closePass();
-    }
     auto& submissions = m_device->submissions();
     uint64_t completed = submissions.completedSerialCached();
     if (pool.key == key && pool.slots.front() &&
@@ -1259,11 +1159,6 @@ namespace dxvk::backend {
       else
         attWrite(output.ptr(), rstore::Reason::Present);
     }
-    noteTransferRead(src.ptr());
-    noteTextureBackingUsed(src.ptr());
-    if (direct)
-      noteTextureBackingUsed(dst.ptr());
-    flushFramePasses();
     MTL4CommandBuffer_endCommandBuffer(m_cmdbuf.handle());
     m_fxPrefix = m_cmdbuf.detach();
     retireBatch().objects.push_back(m_fxPrefix);
@@ -1323,7 +1218,6 @@ namespace dxvk::backend {
       attWrite(d, rstore::Reason::Upload);
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(d);
     WMTSize   size   = { extent.width, extent.height, extent.depth };
     WMTOrigin origin = { uint64_t(dstOff.x), uint64_t(dstOff.y), uint64_t(dstOff.z) };
     MtlDeviceSize bytesPerRow = 0u, bytesPerImage = 0u;
@@ -1357,8 +1251,6 @@ namespace dxvk::backend {
       attRead(s, rstore::Reason::Readback);
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(s);
-    noteTransferRead(s);
     WMTOrigin origin = { uint64_t(srcOff.x), uint64_t(srcOff.y), uint64_t(srcOff.z) };
     WMTSize   size   = { extent.width, extent.height, extent.depth };
     MtlDeviceSize bytesPerRow = 0u, bytesPerImage = 0u;
@@ -1390,26 +1282,16 @@ namespace dxvk::backend {
     return matches(m_pass.targets.depthStencil);
   }
 
-  bool MtlContextImpl::tryFoldPresentResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) {
-    if (!m_attOpt || !m_pass.active || m_pass.encoder || m_visitPending || m_visitDrawing
-     || (d9mtdbg::flags() & d9mtdbg::NoAttachOpt))
-      return false;
-    return passTargetsMatch(src->info().extent) && attachResolve(dst, src, true);
-  }
-
-  bool MtlContextImpl::attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, bool present) {
+  bool MtlContextImpl::attachResolve(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) {
     auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
-    if (!present && passSampled(d))
+    if (passSampled(d))
       return false;
     for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
       const Rc<MtlTextureView>& v = m_pass.targets.color[i];
       if (v == nullptr || v->image.ptr() != src.ptr() || m_pass.resolveTo[i] != nullptr
        || v->key.format != s->format || v->key.baseMip || v->key.baseLayer)
         continue;
-      if (present && (v->key.layerCount != 1u || (m_pass.discardMask & (1u << i))))
-        continue;
-      m_pass.presentResolve = present;
       d->setTrackingSerial(m_currentSerial);
       s->setTrackingSerial(m_currentSerial);
       d->attColor.content = d->attDepth.content = d->attStencil.content = attopt::Content::Defined;
@@ -1452,7 +1334,6 @@ namespace dxvk::backend {
 
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(d);
     d->attColor.content = d->attDepth.content = d->attStencil.content = attopt::Content::Defined;
     m_pass.resolveDs       = dst;
     m_pass.resolveDsFilter = depthFilter;
@@ -1468,12 +1349,7 @@ namespace dxvk::backend {
                                       MtlResolveRegion region, MtlFormat format,
                                       MtlResolveMode color, MtlResolveMode stencil) {
     (void)stencil;
-    if (unlikely(m_visitDrawing))
-      abortDrawingVisit(ShadowFallbackReason::Transfer);
-    else
-      realizeVisit();   // never fold into an open pass a visit has left: its later draws would be resolved too
-    if (m_pass.active && m_pass.hasReorderedVisits)
-      noteReorderFallback(ShadowFallbackReason::Transfer);
+    realizeVisit();   // never fold into an open pass a visit has left: its later draws would be resolved too
     auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
     if (!d || !s)
@@ -1539,7 +1415,7 @@ namespace dxvk::backend {
      && !region.srcSubresource.mipLevel && !region.srcSubresource.baseLayer
      && !region.dstSubresource.mipLevel && !region.dstSubresource.baseLayer
      && d->format == s->format && dst->info().sampleCount <= 1u) {
-      if (attachResolve(dst, src, false)) {
+      if (attachResolve(dst, src)) {
         prof::bump(prof::CntPassCloseBlit);
         closePass();
         return;
@@ -1554,13 +1430,10 @@ namespace dxvk::backend {
 
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    noteTransferRead(s);
 
     WMTRenderPassInfo info = {};
     info.colors[0].texture         = s->texture.tex;
     info.colors[0].load_action     = WMTLoadActionLoad;
-    if (unlikely(prof::g_profEnabled) && region.present)
-      m_rs[rstats::PresentFallback]++;
     // The game may go on using the samples; only Present ends their life (a DISCARD swap chain).
     info.colors[0].store_action    = region.present
       ? WMTStoreActionMultisampleResolve : WMTStoreActionStoreAndMultisampleResolve;
@@ -1628,9 +1501,6 @@ namespace dxvk::backend {
 
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(d);
-    noteTextureBackingUsed(s);
-    noteTransferRead(s);
 
     WMTRenderPassInfo info = {};
     if (hasDepth) {
@@ -1731,13 +1601,8 @@ namespace dxvk::backend {
       /* End an active pass in either mode (a second encoder can't be opened
        * while it is live) and execute pending clears first, so an older
        * folded clear on this image can't land after this one. */
-      if (unlikely(m_visitDrawing))
-        abortDrawingVisit(ShadowFallbackReason::Transfer);
-      else
-        realizeVisit();
+      realizeVisit();
       if (m_pass.active) {
-        if (unlikely(m_pass.hasReorderedVisits))
-          noteReorderFallback(ShadowFallbackReason::Transfer);
         prof::bump(prof::CntPassCloseClear);
         if (unlikely(prof::g_profEnabled))
           m_rs[rstats::ClearsOpen]++;
@@ -1907,7 +1772,6 @@ namespace dxvk::backend {
 
     auto* tv = static_cast<MtlTextureViewImpl*>(view.ptr());
     view->image->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(view->image.ptr());
     m_keepAlive.push_back(view);
 
     WMTRenderPassInfo info = {};
@@ -2147,9 +2011,6 @@ namespace dxvk::backend {
     auto* srcTv = static_cast<MtlTextureViewImpl*>(srcView.ptr());
     dstView->image->setTrackingSerial(m_currentSerial);
     srcView->image->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(dstView->image.ptr());
-    noteTextureBackingUsed(srcView->image.ptr());
-    noteTransferRead(srcView->image.ptr());
     m_keepAlive.push_back(dstView);
     m_keepAlive.push_back(srcView);
 
@@ -2235,7 +2096,6 @@ namespace dxvk::backend {
       attWrite(view->image.ptr(), rstore::Reason::MipGen);
     if (view->image != nullptr) {
       view->image->setTrackingSerial(m_currentSerial);
-      noteTransferRead(view->image.ptr());
     }
     lifetime::noteUse(tex, m_currentSerial, lifetime::Use::CopyDst);
     encodeDirect([this, keepView = view, tex](obj_handle_t cmdbuf) {
@@ -2278,17 +2138,12 @@ namespace dxvk::backend {
     if (!renderable)
       return;
 
-    if (unlikely(m_visitDrawing))
-      abortDrawingVisit(ShadowFallbackReason::Transfer);
     if (m_pass.active) {
-      if (unlikely(m_pass.hasReorderedVisits))
-        noteReorderFallback(ShadowFallbackReason::Transfer);
       prof::bump(prof::CntPassCloseBlit);
       closePass();
     }
     ensureCommandBuffer();
     t->setTrackingSerial(m_currentSerial);
-    noteTextureBackingUsed(t);
 
     const MtlFormatInfo* fi = lookupFormatInfo(t->format);
     const bool depthStencil = (fi->flags & (MtlFormatFlagDepth | MtlFormatFlagStencil)) != 0u;
@@ -2337,8 +2192,6 @@ namespace dxvk::backend {
   void MtlContextImpl::invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& slice) {
     if (slice == nullptr)
       return;
-    if (unlikely(m_clearVisitCarry && m_visitPending && m_completePending))
-      realizeVisit();
     ensureCommandBuffer();
 
     /* The tracking serial answers "is the GPU still using what the CPU maps":
@@ -2399,16 +2252,7 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q || q->type != MtlQueryType::Occlusion)
       return;
-    if (unlikely(m_visitDrawing)) {
-      abortDrawingVisit(ShadowFallbackReason::Query);
-    } else {
-      realizeVisit();
-      if (m_pass.active && m_pass.hasReorderedVisits) {
-        noteReorderFallback(ShadowFallbackReason::Query);
-        prof::bump(prof::CntPassCloseSubmit);
-        closePass();
-      }
-    }
+    realizeVisit();
     ensureVisBuffer();
     q->visCpu  = m_visCpu;
     q->tracker = &m_device->submissions();
@@ -2437,7 +2281,7 @@ namespace dxvk::backend {
      * single offset, so the set gets a fresh zeroed slot that every active
      * query adds to its own slot list (the GPU only accumulates into it;
      * passes use MTLVisibilityResultTypeAccumulate). */
-    const bool emit = m_pass.active || deferredPassesEnabled();
+    const bool emit = m_pass.active;
     if (m_activeOcclusion.empty()) {
       if (emit) {
         auto* cmd = m_cmdChunk.append<wmtcmd_mtl4_setvisibilitymode>(
@@ -2479,10 +2323,7 @@ namespace dxvk::backend {
     if (q->type != MtlQueryType::Occlusion)
       return;
 
-    if (unlikely(m_visitDrawing))
-      abortDrawingVisit(ShadowFallbackReason::Query);
-    else
-      realizeVisit();
+    realizeVisit();
     if (removeActiveOcclusion(q))
       newVisSegment();
   }

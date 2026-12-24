@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Detection test for the "D3D9 SM3 hazard" warning (d3d9_shader_analysis.cpp,
 GitHub issue #8): creates every shader with the driver under Wine (nothing is
-compiled: D9MT_COMPILE_THREADS=0, D9MT_PS_PREFETCH=0) and checks that the
+compiled: D9MT_COMPILE_THREADS=0, D9MT_APP_PROFILE=swtor) and checks that the
 d3d9 log has exactly the warnings an independent scan of the shader's
 assembly text predicts, in creation order, and none for anything else.
 
@@ -208,7 +208,7 @@ def main(argv):
             expected_lines.append((f, stage, ' '.join(expect)))
 
     results, crashes, log = runner.run(['create s/%s' % f for f, _, _ in shaders],
-                                       {'D9MT_COMPILE_THREADS': '0', 'D9MT_PS_PREFETCH': '0'})
+                                       {'D9MT_COMPILE_THREADS': '0', 'D9MT_APP_PROFILE': 'swtor'})
     got = re.findall(r'D3D9 SM3 hazard: ([vp]s_\d+) (VS|PS) (.*)', log)
     failed = [i for i, l in results.items() if not l.endswith(' 00000000')]
     print('[hazard] %d shaders created (%d distinct), %d create failures, %d crashes'

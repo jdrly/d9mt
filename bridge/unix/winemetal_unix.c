@@ -45,7 +45,6 @@
 #include "../winemetal_thunks.h"
 #include "../airconv_thunks.h"
 #include "present_ring.h"
-#include "present_deadline.h"
 #include "overlay_timing.h"
 #include "exit_trace.h"
 #include "pso_health.h"
@@ -144,10 +143,7 @@ dxmt_apitrace_truthy_env_value(const char *value) {
 
 static bool
 dxmt_apitrace_runtime_enabled(void) {
-  const char *enabled = getenv("DXMT_APITRACE_ENBALED");
-  if (!enabled || !enabled[0])
-    enabled = getenv("DXMT_APITRACE_ENABLED");
-  return dxmt_apitrace_truthy_env_value(enabled);
+  return dxmt_apitrace_truthy_env_value(getenv("DXMT_APITRACE_ENABLED"));
 }
 
 static apitrace_metal_session_t *
@@ -6373,20 +6369,11 @@ _MTLDevice_newArgumentTable(void *obj) {
  *    goes to its own file (<unix-time>-<pid>-<seq>.mtl4archive);
  *  - flushing while another thread compiles through the same compiler
  *    crashes, so compiles hold g_pso_lock shared and flushes hold it
- *    exclusively. By default flushes run on the compiling (render) thread
+ *    exclusively. Flushes run on the compiling (render) thread
  *    every D9MT_PSO_FLUSH_EVERY new PSOs and once at exit, at DLL detach
  *    (only if uncontended: see _D9MT_processDetach). A flush of 256 PSOs
  *    takes 0.5-0.7 s, which stalls the render thread waiting for that PSO
- *    (#11). With D9MT_PSO_ASYNC_FLUSH=1 flushes run on their own thread
- *    instead, at a quiet moment:
- *    D9MT_PSO_FLUSH_EVERY PSOs are pending and no build ran for 2 s, or
- *    anything is pending and no build ran for 10 s (the end of a session:
- *    there is no flush at exit, which crashed or hung there when exiting
- *    threads held Metal's or libc's locks). A flush due for 60 s without a
- *    quiet moment goes in between two builds: new builds hold off until it
- *    has the lock, the ones in flight finish first. A build that arrives
- *    during a flush still waits for it, and PSOs built in a session's last
- *    10 s are not saved;
+ *    (#11);
  *  - newArchiveWithURL segfaults on a non-archive file and accepts a
  *    truncated one, so every archive carries a .sum (size + SHA-256) written
  *    after it and is only loaded when that matches; anything else is deleted.
@@ -6403,8 +6390,8 @@ _MTLDevice_newArgumentTable(void *obj) {
  * retention and partition rule, not a correctness one (Metal's archive lookup
  * matches functions by content, so a stale archive can't return a wrong
  * shader, but it would be searched on every miss for up to 8 sessions).
- * Runtime switches that don't change the target (D9MT_AIR_INVARIANT,
- * D9MT_AIR_FASTMATH) aren't in the partition, and the AIR cache's state
+ * A runtime switch that doesn't change the target (D9MT_AIR_INVARIANT)
+ * isn't in the partition, and the AIR cache's state
  * (D9MT_AIR_CACHE=0, a failed prepare) doesn't matter: the identity opens no
  * database. A live process holds its partition's lease (<base>/.locks/<leaf>.lock,
  * flock shared); another partition is removed only under its lease taken
@@ -6425,10 +6412,7 @@ _MTLDevice_newArgumentTable(void *obj) {
  * it used, hits included).
  *   D9MT_PSO_ARCHIVE=0             disable (no lookup, no capture)
  *   D9MT_PSO_ARCHIVE_DIR=<unix dir> base directory override (0 = disable)
- *   D9MT_PSO_FLUSH_EVERY=<n>        PSOs per flush (default 256)
- *   D9MT_PSO_ASYNC_FLUSH=1          flush on the flush thread (default 0)
- *   D9MT_PSO_FLUSH_FORCE_MS=<n>     the flush thread's overdue deadline (default
- *                                   60000; tests only) */
+ *   D9MT_PSO_FLUSH_EVERY=<n>        PSOs per flush (default 256; tests) */
 #define D9MT_PSO_KEEP_SESSIONS 8u
 #define D9MT_PSO_MAX_ARCHIVES  256u
 #define D9MT_PSO_FLUSH_DEFAULT 256u
@@ -6445,20 +6429,7 @@ static _Atomic unsigned                  g_pso_backed, g_pso_miss;
 static unsigned                          g_pso_flushed, g_pso_failed, g_pso_serialized;
 static unsigned long long                g_pso_stall_ns, g_pso_wait_ns;
 static unsigned                          g_pso_flush_every = D9MT_PSO_FLUSH_DEFAULT;
-static bool                              g_pso_async_flush;  /* the flush thread runs */
 static _Atomic unsigned                  g_pso_pending;
-static _Atomic uint64_t                  g_pso_last_build;   /* CLOCK_UPTIME_RAW ns */
-static pthread_mutex_t                   g_pso_flush_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t                    g_pso_flush_cond = PTHREAD_COND_INITIALIZER;
-static _Atomic bool                      g_pso_flush_gate;   /* an overdue flush waits for g_pso_lock */
-static pthread_cond_t                    g_pso_gate_cond = PTHREAD_COND_INITIALIZER;
-
-#define D9MT_PSO_QUIET_NS (2000000000ull)
-#define D9MT_PSO_IDLE_NS  (10000000000ull)
-#define D9MT_PSO_FORCE_NS (60000000000ull)
-#define D9MT_PSO_RETRY_NS (50000000ull)
-static uint64_t                          g_pso_force_ns = D9MT_PSO_FORCE_NS;
-
 /* d9mt's own file operations in the partition are relative to its directory fd, never follow
  * a symlink (O_NOFOLLOW, unlinkat/renameat of the entry itself) and never block on a FIFO or
  * device (O_NONBLOCK, then a regular file required): nothing outside the PSO directory is read
@@ -6652,7 +6623,7 @@ pso_flush_uncontended(void) {
     pso_report_writer("exit_tail");
   enum exit_flush result;
   @autoreleasepool {
-    result = g_pso_async_flush ? EXIT_ASYNC : pso_flush_locked();
+    result = pso_flush_locked();
   }
   pthread_rwlock_unlock(&g_pso_lock);
   return result;
@@ -6664,73 +6635,6 @@ static void
 pso_flush_atexit(void) {
   if (!atomic_load(&g_pso_exit_tried))
     pso_flush_uncontended();
-}
-
-static void *
-pso_flush_thread(void *arg) {
-  (void)arg;
-  pthread_setname_np("d9mt-pso-flush");
-  uint64_t due_since = 0u;
-  pthread_mutex_lock(&g_pso_flush_mutex);
-  for (;;) {
-    const unsigned pending = atomic_load(&g_pso_pending);
-    if (!pending) {
-      due_since = 0u;
-      pthread_cond_wait(&g_pso_flush_cond, &g_pso_flush_mutex);
-      continue;
-    }
-    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    const uint64_t last = atomic_load(&g_pso_last_build);
-    const uint64_t quiet = now > last ? now - last : 0u;
-    const bool due = pending >= g_pso_flush_every;
-    if (due && !due_since)
-      due_since = now;
-    const bool forced = due && now - due_since >= g_pso_force_ns;
-    uint64_t wait;
-    if (forced || (due && quiet >= D9MT_PSO_QUIET_NS) || quiet >= D9MT_PSO_IDLE_NS) {
-      bool locked;
-      if (forced) {
-        /* Overdue: builds that keep the lock shared without a gap (one
-         * after another, or overlapping) would keep trywrlock out forever,
-         * and pthread rwlocks don't promise a waiting writer precedence.
-         * New builds wait at the gate (pso_build_gate) while the builds in
-         * flight drain, then wait for the flush on the lock itself. */
-        atomic_store(&g_pso_flush_gate, true);
-        pthread_mutex_unlock(&g_pso_flush_mutex);
-        pso_writer_lock();
-        pthread_mutex_lock(&g_pso_flush_mutex);
-        atomic_store(&g_pso_flush_gate, false);
-        pthread_cond_broadcast(&g_pso_gate_cond);
-        pthread_mutex_unlock(&g_pso_flush_mutex);
-        locked = true;
-      } else {
-        pthread_mutex_unlock(&g_pso_flush_mutex);
-        locked = !pthread_rwlock_trywrlock(&g_pso_lock);
-      }
-      if (locked) {
-        @autoreleasepool {
-          pso_flush_locked();
-        }
-        pthread_rwlock_unlock(&g_pso_lock);
-      }
-      pthread_mutex_lock(&g_pso_flush_mutex);
-      if (locked) {
-        due_since = 0u;
-        continue;
-      }
-      /* a build holds the lock shared: try again shortly */
-      wait = D9MT_PSO_RETRY_NS;
-    } else if (due) {
-      wait = D9MT_PSO_QUIET_NS - quiet;
-      if (g_pso_force_ns - (now - due_since) < wait)
-        wait = g_pso_force_ns - (now - due_since);
-    } else {
-      wait = D9MT_PSO_IDLE_NS - quiet;
-    }
-    const struct timespec ts = { (time_t)(wait / 1000000000ull), (long)(wait % 1000000000ull) };
-    pthread_cond_timedwait_relative_np(&g_pso_flush_cond, &g_pso_flush_mutex, &ts);
-  }
-  return NULL;
 }
 
 static NSString *
@@ -6760,11 +6664,6 @@ pso_archive_init(id<MTLDevice> device) {
   const char *every = getenv("D9MT_PSO_FLUSH_EVERY");
   if (every && atoi(every) > 0)
     g_pso_flush_every = (unsigned)atoi(every);
-  const char *async = getenv("D9MT_PSO_ASYNC_FLUSH");
-  const bool want_async = async && !strcmp(async, "1");
-  const char *force = getenv("D9MT_PSO_FLUSH_FORCE_MS");
-  if (force && atoi(force) > 0)
-    g_pso_force_ns = (uint64_t)atoi(force) * 1000000ull;
 
   NSString *base;
   if (env) {
@@ -7002,18 +6901,10 @@ pso_archive_init(id<MTLDevice> device) {
     g_pso_dir = [dir retain];
     g_pso_dir_fd = dirfd;
     g_pso_session = [[NSString stringWithFormat:@"%010llu-%d", (unsigned long long)now, (int)getpid()] retain];
-    pthread_t thread;
-    if (want_async && !pthread_create(&thread, NULL, pso_flush_thread, NULL)) {
-      pthread_detach(thread);
-      g_pso_async_flush = true;
-      fprintf(stderr, "d9mt: PSO archives flushed by the flush thread (D9MT_PSO_ASYNC_FLUSH=1)\n");
-    } else if (want_async) {
-      fprintf(stderr, "d9mt: PSO archive flush thread not started: flushing on the build thread\n");
-    }
   } else {
     close(dirfd);
   }
-  if ((g_pso_serializer && !g_pso_async_flush) || g_pso_health)
+  if (g_pso_serializer || g_pso_health)
     atexit(pso_flush_atexit);
   fprintf(stderr, "d9mt: PSO archives: %lu loaded from %s, capture %s (flush every %u)%s\n",
           (unsigned long)archives.count, inventory ? leaf.UTF8String : dir.UTF8String, g_pso_serializer ? "on" : "off",
@@ -7036,40 +6927,16 @@ pso_archive_setup(id<MTLDevice> device, MTL4CompilerDescriptor *desc) {
     desc.pipelineDataSetSerializer = g_pso_serializer;
 }
 
-/* With the flush thread, before a build takes g_pso_lock shared: while an
- * overdue flush waits for the lock, wait until it has it (pso_flush_thread). */
-static void
-pso_build_gate(void) {
-  if (!atomic_load(&g_pso_flush_gate))
-    return;
-  pthread_mutex_lock(&g_pso_flush_mutex);
-  while (atomic_load(&g_pso_flush_gate))
-    pthread_cond_wait(&g_pso_gate_cond, &g_pso_flush_mutex);
-  pthread_mutex_unlock(&g_pso_flush_mutex);
-}
-
-/* After each build: counts it and flushes when a flush is due, or with the
- * flush thread wakes it when the first PSO becomes pending (it then waits for
- * an idle period) and when a flush is due. */
+/* After each build: counts it and flushes when a flush is due. */
 static void
 pso_note_compiled(void) {
   if (!g_pso_serializer)
     return;
-  if (!g_pso_async_flush) {
-    if (atomic_fetch_add(&g_pso_pending, 1u) + 1u < g_pso_flush_every)
-      return;
-    pso_writer_lock();
-    pso_flush_locked();
-    pthread_rwlock_unlock(&g_pso_lock);
+  if (atomic_fetch_add(&g_pso_pending, 1u) + 1u < g_pso_flush_every)
     return;
-  }
-  atomic_store(&g_pso_last_build, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-  const unsigned n = atomic_fetch_add(&g_pso_pending, 1u) + 1u;
-  if (n == 1u || n == g_pso_flush_every) {
-    pthread_mutex_lock(&g_pso_flush_mutex);
-    pthread_cond_signal(&g_pso_flush_cond);
-    pthread_mutex_unlock(&g_pso_flush_mutex);
-  }
+  pso_writer_lock();
+  pso_flush_locked();
+  pthread_rwlock_unlock(&g_pso_lock);
 }
 
 /* The exit flush (#191, #164): bridge/main.c calls it at DLL_PROCESS_DETACH of the process's
@@ -7079,11 +6946,10 @@ pso_note_compiled(void) {
  * left Metal's temporary file behind. The flush runs on a thread of its own, and the detach waits
  * for it at most D9MT_PSO_EXIT_WAIT_NS: a thread terminated inside Metal may hold a lock the
  * flush needs, and the process must still exit. A flush still running then ends with the
- * process, and the next start removes what it left. Not with the flush thread (it has no exit
- * flush). The atexit flush stays for a process that ends without DLL detach (TerminateProcess of
- * itself, or no Wine); once this one was tried it does nothing, so the exit stays bounded even
- * when this flush didn't start or didn't finish. Nothing is printed on a timeout: a terminated
- * thread may hold stderr's lock. */
+ * process, and the next start removes what it left. The atexit flush stays for a process that
+ * ends without DLL detach (TerminateProcess of itself, or no Wine); once this one was tried it
+ * does nothing, so the exit stays bounded even when this flush didn't start or didn't finish.
+ * Nothing is printed on a timeout: a terminated thread may hold stderr's lock. */
 #define D9MT_PSO_EXIT_WAIT_NS (5000000000ull)
 static pthread_mutex_t g_pso_exit_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_pso_exit_cond = PTHREAD_COND_INITIALIZER;
@@ -7129,8 +6995,8 @@ pso_exit_flush_thread(void *arg) {
 
 static void
 pso_exit_wait(void) {
-  if ((!g_pso_serializer || g_pso_async_flush) && !g_pso_health) {
-    exit_archive(g_pso_async_flush ? EXIT_ASYNC : EXIT_DISABLED);
+  if (!g_pso_serializer && !g_pso_health) {
+    exit_archive(EXIT_DISABLED);
     return;
   }
   atomic_store(&g_pso_exit_tried, true);
@@ -7238,7 +7104,6 @@ _MTL4CommandBuffer_useResidencySet(void *obj) {
  * 10). The feedback names no commit, so the line gives the GPU times, the host time now (the same
  * clock) and the commits so far. One line per failed commit, through the diagnostic limit (30 per
  * 10 s, then a count of the suppressed): a dead queue fails every later commit.
- *   D9MT_COMMIT_FEEDBACK=0       no handler: commit:count: as before
  *   D9MT_COMMIT_FEEDBACK_TEST=n  tests only: every commit's feedback reads as error n, with one
  *                                faulted and one affected encoder in its userInfo; q<n>: error n of
  *                                MTL4CommandQueueErrorDomain (named with a "queue " prefix) */
@@ -7372,9 +7237,6 @@ commit_feedback_handler(void) {
   static dispatch_once_t once;
   static MTL4CommitFeedbackHandler handler;
   dispatch_once(&once, ^{
-    const char *on = getenv("D9MT_COMMIT_FEEDBACK");
-    if (on && !strcmp(on, "0"))
-      return;
     const char *test = getenv("D9MT_COMMIT_FEEDBACK_TEST");
     const BOOL fake_queue = test && test[0] == 'q';
     const long fake = test ? strtol(test + (fake_queue ? 1 : 0), NULL, 10) : 0;
@@ -7441,21 +7303,16 @@ _MTL4CommandQueue_commit(void *obj) {
     if (k < 24 || (k % 100) == 0)
       fprintf(stderr, "D9MT-WSI[unix] queue_commit #%u count=%lu\n", k, (unsigned long)count);
   }
-  MTL4CommitFeedbackHandler handler = commit_feedback_handler();
-  if (handler) {
-    /* One options object per commit, on purpose: a reused MTL4CommitOptions runs its handlers
-     * for its first commit only (measured, not in the SDK), so a shared one would report the
-     * session's first commit and stay silent on every later fault. Don't hoist this. */
-    MTL4CommitOptions *options = [[MTL4CommitOptions alloc] init];
-    [options addFeedbackHandler:handler];
-    if (params->timing.ptr)
-      overlay_feedback(options, params->timing.ptr);
-    [(id<MTL4CommandQueue>)params->queue commit:(const id<MTL4CommandBuffer> _Nonnull *)handles count:count
-                                        options:options];
-    [options release];
-  } else {
-    [(id<MTL4CommandQueue>)params->queue commit:(const id<MTL4CommandBuffer> _Nonnull *)handles count:count];
-  }
+  /* One options object per commit, on purpose: a reused MTL4CommitOptions runs its handlers
+   * for its first commit only (measured, not in the SDK), so a shared one would report the
+   * session's first commit and stay silent on every later fault. Don't hoist this. */
+  MTL4CommitOptions *options = [[MTL4CommitOptions alloc] init];
+  [options addFeedbackHandler:commit_feedback_handler()];
+  if (params->timing.ptr)
+    overlay_feedback(options, params->timing.ptr);
+  [(id<MTL4CommandQueue>)params->queue commit:(const id<MTL4CommandBuffer> _Nonnull *)handles count:count
+                                      options:options];
+  [options release];
   return STATUS_SUCCESS;
 }
 
@@ -7524,45 +7381,6 @@ _MTL4ArgumentTable_setSamplerState(void *obj) {
   struct unixcall_mtl4_argtable_setresource *params = obj;
   MTLResourceID rid = { params->gpu_resource_id };
   [(id<MTL4ArgumentTable>)params->table setSamplerState:rid atIndex:(NSUInteger)params->index];
-  return STATUS_SUCCESS;
-}
-
-static NTSTATUS
-_MTL4ArgumentTable_initNullBindings(void *obj) {
-  const struct unixcall_mtl4_init_null_bindings *p = obj;
-  if (!wmt_valid_null_bindings(p))
-    return STATUS_UNSUCCESSFUL;
-
-  struct unixcall_mtl4_argtable_setaddress address = { p->table, p->address, 0, 0 };
-  if (p->address)
-    for (address.index = 0; address.index < p->address_count; address.index++)
-      _MTL4ArgumentTable_setAddress(&address);
-
-  const uint64_t *textures = p->textures.ptr;
-  struct unixcall_mtl4_argtable_setresource resource = { p->table, 0, 0 };
-  for (resource.index = 0; resource.index < p->texture_count; resource.index++) {
-    resource.gpu_resource_id = textures[resource.index];
-    if (resource.gpu_resource_id)
-      _MTL4ArgumentTable_setTexture(&resource);
-  }
-  resource.gpu_resource_id = p->sampler;
-  if (p->sampler)
-    for (resource.index = 0; resource.index < p->sampler_count; resource.index++)
-      _MTL4ArgumentTable_setSamplerState(&resource);
-  return STATUS_SUCCESS;
-}
-
-static NTSTATUS
-_NSObject_releaseArray(void *obj) {
-  const struct unixcall_nsobject_release_array *p = obj;
-  const obj_handle_t *objects = p->objects.ptr;
-  if (p->count > WMT_RELEASE_CHUNK || !wmt_valid_array(objects, p->count))
-    return STATUS_UNSUCCESSFUL;
-  for (uint64_t i = 0; i < p->count; i++) {
-    NSObject *object = (NSObject *)objects[i];
-    if (object)
-      _NSObject_release(&object);
-  }
   return STATUS_SUCCESS;
 }
 
@@ -7926,8 +7744,6 @@ _MTL4Compiler_newRenderPipelineState(void *obj) {
   descriptor.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)info->input_primitive_topology;
 
   NSError *err = NULL;
-  if (g_pso_async_flush)
-    pso_build_gate();
   pthread_rwlock_rdlock(&g_pso_lock);
   params->ret_pso = (obj_handle_t)[(id<MTL4Compiler>)params->compiler newRenderPipelineStateWithDescriptor:descriptor
                                                                                      compilerTaskOptions:g_pso_task_options
@@ -8035,13 +7851,8 @@ _MetalDrawable_presentTracked(void *obj) {
       d9mt_present_ring_record(ring, seq, submit_s, d.presentedTime);
     }];
   }
-  if (params->flags & WMT_PRESENT_AT_TIME) {
-    if (d9mt_deadline_pending(params->time_s, CACurrentMediaTime()))
-      [drawable presentAtTime:params->time_s];
-    else
-      [drawable present];
-  } else if (params->time_s > 0.0)
-    [drawable presentAfterMinimumDuration:params->time_s];
+  if (params->after > 0.0)
+    [drawable presentAfterMinimumDuration:params->after];
   else
     [drawable present];
   return STATUS_SUCCESS;
@@ -8072,55 +7883,11 @@ _MetalPresentStream_drain(void *obj) {
 static _Atomic uint32_t g_pinfo_valid, g_pinfo_fullscreen, g_pinfo_pending;
 static _Atomic double g_pinfo_max_fps, g_pinfo_min_iv, g_pinfo_max_iv;
 
-@interface D9mtViewPacing : NSObject {
-@public
-  _Atomic bool pending;
-}
-@property(atomic) struct WMTViewPresentInfo snapshot;
-@end
-
-@implementation D9mtViewPacing
-@end
-
-static struct WMTViewPresentInfo
-d9mt_read_present_info(NSView *view, bool promotion) {
-  NSWindow *win = view.window;
-  NSScreen *screen = win.screen;
-  return (struct WMTViewPresentInfo){
-    .valid = win != nil,
-    .fullscreen = (win.styleMask & NSWindowStyleMaskFullScreen) != 0,
-    .screen_max_fps = screen ? (double)screen.maximumFramesPerSecond : 0.0,
-    .screen_min_interval_s = screen ? (double)screen.minimumRefreshInterval : 0.0,
-    .screen_max_interval_s = screen ? (double)screen.maximumRefreshInterval : 0.0,
-    .foreground = promotion && win.isKeyWindow && win.isOnActiveSpace && !win.isMiniaturized
-               && (win.occlusionState & NSWindowOcclusionStateVisible),
-  };
-}
-
 static NTSTATUS
 _MetalView_presentInfo(void *obj) {
   struct unixcall_generic_obj_ptr_noret *params = obj;
   NSView *view = (NSView *)params->handle;
   struct WMTViewPresentInfo *info = params->arg.ptr;
-  const double interval = info->target_interval_s;
-  if ((info->promotion || interval > 0.0) && view) {
-    static char pacing_key;
-    D9mtViewPacing *pacing = objc_getAssociatedObject(view, &pacing_key);
-    if (!pacing) {
-      pacing = [[[D9mtViewPacing alloc] init] autorelease];
-      objc_setAssociatedObject(view, &pacing_key, pacing, OBJC_ASSOCIATION_RETAIN);
-    }
-    *info = pacing.snapshot;
-    if (interval > 0.0)
-      info->deadline_s = d9mt_present_deadline(CACurrentMediaTime(), interval, info->valid, info->foreground);
-    if (!atomic_exchange(&pacing->pending, true)) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        pacing.snapshot = d9mt_read_present_info(view, true);
-        atomic_store(&pacing->pending, false);
-      });
-    }
-    return STATUS_SUCCESS;
-  }
   info->valid = atomic_load(&g_pinfo_valid);
   info->fullscreen = atomic_load(&g_pinfo_fullscreen);
   info->screen_max_fps = atomic_load(&g_pinfo_max_fps);
@@ -8128,12 +7895,13 @@ _MetalView_presentInfo(void *obj) {
   info->screen_max_interval_s = atomic_load(&g_pinfo_max_iv);
   if (view && atomic_exchange(&g_pinfo_pending, 1) == 0) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      struct WMTViewPresentInfo next = d9mt_read_present_info(view, false);
-      atomic_store(&g_pinfo_fullscreen, next.fullscreen);
-      atomic_store(&g_pinfo_max_fps, next.screen_max_fps);
-      atomic_store(&g_pinfo_min_iv, next.screen_min_interval_s);
-      atomic_store(&g_pinfo_max_iv, next.screen_max_interval_s);
-      atomic_store(&g_pinfo_valid, next.valid);
+      NSWindow *win = view.window;
+      NSScreen *screen = win.screen;
+      atomic_store(&g_pinfo_fullscreen, (win.styleMask & NSWindowStyleMaskFullScreen) ? 1u : 0u);
+      atomic_store(&g_pinfo_max_fps, screen ? (double)screen.maximumFramesPerSecond : 0.0);
+      atomic_store(&g_pinfo_min_iv, screen ? (double)screen.minimumRefreshInterval : 0.0);
+      atomic_store(&g_pinfo_max_iv, screen ? (double)screen.maximumRefreshInterval : 0.0);
+      atomic_store(&g_pinfo_valid, win ? 1u : 0u);
       atomic_store(&g_pinfo_pending, 0);
     });
   }
@@ -8329,7 +8097,6 @@ D9MT_POOLED(_DeveloperHUDProperties_instance)
 D9MT_POOLED(_DeveloperHUDProperties_remove)
 D9MT_POOLED(_DeveloperHUDProperties_updateLabel)
 D9MT_POOLED(_DispatchData_alloc_init)
-D9MT_POOLED(_MTL4ArgumentTable_initNullBindings)
 D9MT_POOLED(_MTL4ArgumentTable_setAddress)
 D9MT_POOLED(_MTL4ArgumentTable_setAddressWithStride)
 D9MT_POOLED(_MTL4ArgumentTable_setSamplerState)
@@ -8807,8 +8574,6 @@ const void *__wine_unix_call_funcs[] = {
     &_D9MT_exitTrace,
     &_MTLDevice_newOverlayPipeline_pooled,
     &_MetalDrawable_overlayScale_pooled,
-    [unix_mtl4_init_null_bindings] = &_MTL4ArgumentTable_initNullBindings_pooled,
-    [unix_nsobject_release_array] = &_NSObject_releaseArray,
 
 };
 
@@ -9038,8 +8803,6 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_D9MT_exitTrace,
     &_MTLDevice_newOverlayPipeline_pooled,
     &_MetalDrawable_overlayScale_pooled,
-    [unix_mtl4_init_null_bindings] = &_MTL4ArgumentTable_initNullBindings_pooled,
-    [unix_nsobject_release_array] = &_NSObject_releaseArray,
 
 };
 #endif

@@ -43,8 +43,8 @@ def main():
         cut(presenter, '    void startAcquirer(', '    void applyProps('),
     ))
     (out / 'presenter_handoff.inc').write_text(handoff.replace(' override {', ' {'))
-    task = cut(swapchain, '    ] (MtlContext* ctx) -> uint64_t {\n', '\n    };\n')
-    (out / 'present_task.inc').write_text(task.split('\n', 1)[1] + '\n')
+    task = cut(swapchain, '      cScreenBreak  = screenBreak\n    ] (MtlContext* ctx) {\n', '\n    });\n')
+    (out / 'present_task.inc').write_text(task.split('\n', 2)[2] + '\n')
 
 
 if __name__ == '__main__':

@@ -12,10 +12,7 @@
 #include "../../driver/mtl/mtl_present_delivery.h"
 #include "../../driver/mtl/mtl_overlay.h"
 #include "../../bridge/unix/overlay_timing.h"
-#include "../../bridge/unix/present_deadline.h"
-#include "d3d9_frame_lead.h"
 
-#include <future>
 #include <thread>
 
 #include <cmath>
@@ -33,165 +30,6 @@ static bool has(const std::string& line, const char* part) {
 }
 
 static const double R60 = 1000.0 / 60.0, R120 = 1000.0 / 120.0;
-
-static void testFrameLead() {
-  CHECK(!FrameLead::create(0));
-  const auto running = [] { return false; };
-  for (uint32_t limit : { 1u, 2u, 3u }) {
-    auto lead = FrameLead::create(limit);
-    for (uint32_t i = 0; i < limit; ++i) {
-      auto id = lead->tryReserve();
-      CHECK(id != 0);
-      lead->resolve(id, 17 + 5 * i);
-    }
-    CHECK(!lead->tryReserve());
-    for (uint32_t i = 0; i < limit; ++i) {
-      int slices = 0;
-      CHECK(lead->waitForRoom([&] (uint64_t serial) {
-        CHECK(serial == 17 + 5 * i);
-        CHECK(!lead->tryReserve());
-        return ++slices == 3 ? FrameWait::Complete : FrameWait::Pending;
-      }, running) == FrameWait::Complete);
-      CHECK(slices == 3);
-      CHECK(lead->tryReserve() != 0);
-      CHECK(!lead->tryReserve());
-    }
-  }
-
-  auto lead = FrameLead::create(2);
-  auto windowA = lead->tryReserve();
-  auto windowB = lead->tryReserve();
-  lead->resolve(windowB, 0);
-  CHECK(lead->tryReserve() != 0);
-  CHECK(!lead->tryReserve());
-  auto other = FrameLead::create(1);
-  CHECK(other->tryReserve() != 0);
-  lead->reset();
-  CHECK(!other->tryReserve());
-  auto first = lead->tryReserve();
-  auto second = lead->tryReserve();
-  lead->resolve(windowA, 91);
-  lead->resolve(first, 0);
-  CHECK(lead->tryReserve() != 0);
-  lead->resolve(second, 94);
-  bool sawNew = false;
-  CHECK(lead->waitForRoom([&] (uint64_t serial) {
-    if (serial == 99) {
-      sawNew = true;
-      return FrameWait::Complete;
-    }
-    CHECK(serial == 94);
-    lead->reset();
-    auto next = lead->tryReserve();
-    lead->resolve(next, 99);
-    CHECK(lead->tryReserve() != 0);
-    return FrameWait::Complete;
-  }, running) == FrameWait::Complete);
-
-  CHECK(sawNew);
-  auto slow = FrameLead::create(1);
-  slow->resolve(slow->tryReserve(), 100);
-  CHECK(slow->waitForRoom([] (uint64_t) { return FrameWait::Pending; }, running,
-    std::chrono::milliseconds(0)) == FrameWait::Pending);
-  CHECK(!slow->tryReserve());
-  CHECK(slow->waitForRoom([] (uint64_t serial) {
-    CHECK(serial == 100);
-    return FrameWait::Complete;
-  }, running) == FrameWait::Complete);
-  CHECK(slow->tryReserve() != 0);
-
-  for (bool teardown : { false, true }) {
-    auto queue = FrameLead::create(1);
-    auto pending = queue->tryReserve();
-    std::promise<void> entered;
-    uint64_t waited = 0;
-    FrameWait result = FrameWait::Pending;
-    std::thread producer([&] {
-      bool firstCheck = true;
-      result = queue->waitForRoom([&] (uint64_t serial) {
-        waited = serial;
-        return FrameWait::Complete;
-      }, [&] {
-        if (firstCheck)
-          entered.set_value();
-        firstCheck = false;
-        return false;
-      });
-    });
-    entered.get_future().wait();
-    if (teardown)
-      queue->reset(true);
-    queue->resolve(pending, 101);
-    producer.join();
-    CHECK(result == (teardown ? FrameWait::Cancelled : FrameWait::Complete));
-    CHECK(waited == (teardown ? 0u : 101u));
-  }
-
-  auto stopped = FrameLead::create(1);
-  stopped->resolve(stopped->tryReserve(), 70);
-  CHECK(stopped->waitForRoom([] (uint64_t) { return FrameWait::Cancelled; }, running) == FrameWait::Cancelled);
-  CHECK(stopped->waitForRoom([] (uint64_t) { return FrameWait::Complete; }, [] { return true; }) == FrameWait::Cancelled);
-}
-
-static void testPresentDeadline() {
-  const double interval = screen::deadlineInterval(1, 120, false, 0, false, false);
-  CHECK(interval == 1.0 / 120);
-  for (auto sync : { 0u, 2u, 4u })
-    CHECK(!screen::deadlineInterval(sync, 120, false, 0, false, false));
-  for (double hz : { 0.0, -1.0, double(NAN), double(INFINITY) })
-    CHECK(!screen::deadlineInterval(1, hz, false, 0, false, false));
-  CHECK(!screen::deadlineInterval(1, 120, true, 0, false, false));
-  CHECK(!screen::deadlineInterval(1, 120, false, 1.0 / 60, false, false));
-  CHECK(!screen::deadlineInterval(1, 120, false, 0, true, false));
-  CHECK(!screen::deadlineInterval(1, 120, false, 0, false, true));
-
-  const double target = d9mt_present_deadline(10, interval, true, true);
-  CHECK(target == 10 + interval);
-  CHECK(!d9mt_present_deadline(10, interval, false, true));
-  CHECK(!d9mt_present_deadline(10, interval, true, false));
-  CHECK(d9mt_deadline_pending(target, 10 + interval / 2));
-  CHECK(!d9mt_deadline_pending(target, target));
-  CHECK(!d9mt_deadline_pending(target, target + interval));
-  for (double bad : { 0.0, -1.0, double(NAN), double(INFINITY) }) {
-    CHECK(!d9mt_present_deadline(10, bad, true, true));
-    CHECK(!d9mt_deadline_pending(bad, 10));
-  }
-}
-
-static void testPromotion() {
-  constexpr double fast = 1.0 / 120, slow = 1.0 / 24, fixed = 1.0 / 60;
-  auto declined = [] (screen::PromotionPacing p) {
-    CHECK(p.displaySync && p.minDurationS == 0.0);
-  };
-  auto panel = [] (double minS, double maxS) {
-    return screen::promotionPacing(1, true, false, false, 0, true, minS, maxS);
-  };
-
-  auto p = panel(fast, slow);
-  CHECK(!p.displaySync && p.minDurationS == fast);
-  screen::Info info;
-  info.displaySync = p.displaySync;
-  info.capMs = p.minDurationS * 1000;
-  CHECK(has(screen::formatInfo(info), "displaySync=0 drawables=0 interval=1 cap=8.3 "));
-  declined(panel(fixed, fixed));
-  declined(panel(0, slow));
-  declined(panel(-fast, slow));
-  declined(panel(slow, fast));
-  declined(panel(fast, INFINITY));
-  declined(panel(NAN, slow));
-  p = panel(fast, slow);
-  CHECK(!p.displaySync && p.minDurationS == fast);
-  CHECK(panel(fixed, slow).minDurationS == fixed);
-
-  for (auto interval : { 0u, 2u })
-    declined(screen::promotionPacing(interval, true, false, false, 0, true, fast, slow));
-  declined(screen::promotionPacing(1, true, false, false, 0, false, fast, slow));
-  declined(screen::promotionPacing(1, false, false, false, 0, true, fast, slow));
-  declined(screen::promotionPacing(1, true, true, false, 0, true, fast, slow));
-  declined(screen::promotionPacing(1, true, false, true, 0, true, fast, slow));
-  declined(screen::promotionPacing(1, true, false, false, 60, true, fast, slow));
-  CHECK(!screen::promotionPacing(1, true, false, false, 120, true, fast, slow).displaySync);
-}
 
 static void testOverlay() {
   using namespace overlay;
@@ -280,8 +118,8 @@ static void testOverlay() {
   CHECK(row(0) == "FPS 100.0" && row(1) == "10.00 MS  1% LOW 100.0");
   CHECK(row(2) == "GPU 5.00 MS" && row(3) == "DRAWS 43" && row(4) == "CPU PRESENT 2.00 MS");
   CHECK(has(row(5), "SWTOR FLUSH 1"));
-  CHECK(std::string(Display(cfg, appProfileFor(AppProfileId::Swg)).switches) == "SWG FLUSH 0 PREFETCH 1 LEAD 0");
-  CHECK(std::string(Display(cfg, appProfileFor(AppProfileId::Generic)).switches) == "GENERIC FLUSH 0 PREFETCH 1 LEAD 0");
+  CHECK(std::string(Display(cfg, appProfileFor(AppProfileId::Swg)).switches) == "SWG FLUSH 0 PREFETCH 1");
+  CHECK(std::string(Display(cfg, appProfileFor(AppProfileId::Generic)).switches) == "GENERIC FLUSH 0 PREFETCH 1");
   d.reset();
   d.update(++now, 100, 1, 9, 0);
   CHECK(!d.intervals.count && row(0) == "FPS N/A" && row(2) == "GPU N/A" && row(3) == "DRAWS N/A");
@@ -365,9 +203,6 @@ int main() {
   testDelivery();
   testOverlay();
   testOverlayFeedback();
-  testPresentDeadline();
-  testPromotion();
-  testFrameLead();
   {
     using screen::TraceMode;
     CHECK(screen::parseTrace(nullptr) == TraceMode::Off);

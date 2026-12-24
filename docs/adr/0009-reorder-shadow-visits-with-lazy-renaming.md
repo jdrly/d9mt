@@ -1,10 +1,13 @@
 ---
-status: proposed
+status: deprecated
 date: 2026-12-07
 deciders: Jan Drlý
 ---
 
 # Reorder drawing shadow visits ahead of the open scene pass with lazy shadow-map renaming
+
+Deprecated on 2026-12-24: it stayed off on every app profile, and I removed the implementation
+with its switches and tests. What follows is the record of that design and its measurements.
 
 ## Context
 

@@ -125,7 +125,7 @@ fi
 
 is_timing_test() {
   case "$1" in
-    diag_burn_test|diag_burn_test_x64|prof_clock_test|prof_clock_test_x64|frame_cap_test|hitch_test) return 0 ;;
+    prof_clock_test|prof_clock_test_x64|frame_cap_test|hitch_test) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -222,7 +222,7 @@ run_host_job() {
 # and test its own TSCs, which ran backwards between threads on a hosted runner.
 on_macos() {
   case "$1" in
-    diag_burn_test|diag_burn_test_x64|prof_clock_test|prof_clock_test_x64) return 0 ;;
+    prof_clock_test|prof_clock_test_x64) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -275,8 +275,6 @@ host buffer_tracking_test -I driver/d3d9 -I driver/mtl test/native/buffer_tracki
 host canary_gate_test -I driver/backend test/native/canary_gate_test.cpp
 host conditions_duplicate_operand_test -O1 -I third_party/dxbc-spirv test/native/conditions_duplicate_operand_test.cpp "$DXBC_LIB"
 host conditions_signed_zero_test -O1 -I third_party/dxbc-spirv test/native/conditions_signed_zero_test.cpp "$DXBC_LIB"
-host diag_burn_test -I driver/d3d9 test/native/diag_burn_test.cpp
-host diag_burn_test_x64 -arch x86_64 -I driver/d3d9 test/native/diag_burn_test.cpp
 host draw_bounds_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/backend test/native/draw_bounds_test.cpp
 host fan_indices_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/fan_indices_test.cpp
 host ds_discard_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/ds_discard_test.cpp
@@ -351,7 +349,6 @@ skip residency_pso_test "scripts/test-residency.sh (DXVK's native headers; plain
 skip pso_residency_test "scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan)"
 skip submission_abandon_test "scripts/test-residency.sh (DXVK's native headers; plain and ASan/UBSan)"
 skip device_teardown_test "scripts/test-residency.sh (extracts the device destructor from mtl_device_impl.cpp; plain and ASan/UBSan)"
-skip shadow_pool_test "scripts/test-residency.sh (extracts createImageView and renameShadowTexture; plain, ASan/UBSan and TSan)"
 skip upload_copy_test "scripts/test-upload-copy.sh (extracts d3d9_device.cpp; ASan/UBSan)"
 skip query_getdata_test "scripts/test-query-getdata.sh (compiles d3d9_query.cpp against fakes, with planted-fault controls; ASan/UBSan)"
 skip sampler_lod_bias_test "scripts/test-sampler-lod-bias.sh (extracts createSampler's fill from mtl_device_impl.cpp; ASan/UBSan)"

@@ -355,7 +355,6 @@ namespace dxvk {
     imageInfo.mipLevels       = m_desc.MipLevels;
     imageInfo.sampleCount     = 1u;
     imageInfo.usage           = MtlUsage::None;
-    imageInfo.resolveTarget   = m_desc.IsResolveTarget;
     imageInfo.cube            = ResourceType == D3DRTYPE_CUBETEXTURE;
 
     DecodeMultiSampleType(m_desc.MultiSample, m_desc.MultisampleQuality, &imageInfo.sampleCount);

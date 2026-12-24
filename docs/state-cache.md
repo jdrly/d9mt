@@ -671,7 +671,7 @@ index, ring; plain C++, unit-tested natively).
     the CS thread waiting for it. That thread does its AIR lookup (a compile
     on a miss) and `newLibrary`, and its Phase A too when `psIrPrefetch` is
     off as well; the others wait. A pixel shader no recorded pipeline names
-    is made at its first draw (`D9MT_PS_PREFETCH`, `D9MT_PS_IR_PREFETCH`).
+    is made at its first draw.
 - **PSO archives**: unchanged in the bridge.
   - Prewarm builds use the same compiler, so they are archive hits when
     possible and are captured by the serializer.
@@ -994,7 +994,7 @@ Other Metal layers:
     at vsync.
 - Every AIR cache, PSO archive and state cache is in `/tmp`
   (`scripts/run-statecache-bench.sh`); 3–4 runs per arm.
-- "Fastmath" runs use `D9MT_AIR_FASTMATH=1`: the AIR bytes differ from the
+- "Fastmath" runs used the driver's `D9MT_AIR_FASTMATH=1` (since removed): the AIR bytes differ from the
   recording run, so Metal gets nothing for free. That is exactly a bridge
   update that changes the AIR. A rerun with the same AIR flags and fresh
   d9mt caches cost as much as the first run (8.0–8.4 s vs 8.0–8.8 s), so

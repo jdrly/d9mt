@@ -1,6 +1,6 @@
 /* C2: a pass's targets switched for other targets that are only cleared, then switched back
- * ("a visit"). With the app profile's keepPassOverClearVisit (the `swtor` app profile, or
- * D9MT_KEEP_PASS_OVER_CLEAR_VISIT=1) d9mt keeps the first pass open across such a visit;
+ * ("a visit"). With the app profile's keepPassOverClearVisit (the `swtor` app profile) d9mt
+ * keeps the first pass open across such a visit;
  * otherwise it ends the pass, runs the visit, and opens the pass again. Both must give the same
  * pixels. CV_MSAA (code_clear_visit_msaa.c) draws the scene into a 4x render target and a 4x
  * D24S8 surface and resolves it into the back buffer with StretchRect.

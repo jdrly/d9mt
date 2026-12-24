@@ -5,7 +5,6 @@
 
 #include "d3d9_ds_discard.h"
 #include "d3d9_flush_pacing.h"
-#include "d3d9_draw_range.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
 #include "d3d9_format.h"
@@ -26,7 +25,6 @@
 
 
 #include <cstdint>
-#include <memory>
 #include <unordered_set>
 #include "d3d9_bridge.h"
 
@@ -54,6 +52,12 @@ namespace dxvk {
   class D3D9Query;
   class D3D9StateBlock;
   class D3D9UserDefinedAnnotation;
+
+  enum class D3D9CmdType : uint32_t {
+    None,
+    Draw,
+    DrawIndexed,
+  };
 
   enum class D3D9DeviceDirtyFlag : uint32_t {
     Framebuffer,
@@ -980,24 +984,11 @@ namespace dxvk {
             UINT                              Length,
             UINT                              Stride);
 
-    template<bool AllowFlush = true>
-    void BindVertexBufferRange(UINT slot, D3D9VertexRange range, UINT stride) {
-      EmitCs<AllowFlush>([slot, range, stride] (MtlContext* ctx) {
-        range.bind(ctx, slot, stride);
-      });
-    }
-
-    template<bool AllowFlush = true>
-    void MaterializeVertexRange() {
-      if (unlikely(m_csBatch.pending()))
-        BindVertexBufferRange<AllowFlush>(0, m_csBatch.take(), m_state.vertexBuffers[0].stride);
-    }
-
-    void MaterializeRangeAtBufferLock() {
-      if (unlikely(m_d3d9Options.drawVbRange)
-       && (m_multithread.heldByCaller() || m_csBatch.recordedBy(this_thread::get_id())))
-        MaterializeVertexRange();
-    }
+    void BindVertexBufferRange(
+            UINT                              Slot,
+            UINT                              Offset,
+            UINT                              Length,
+            UINT                              Stride);
 
     void BindIndices();
 
@@ -1020,9 +1011,6 @@ namespace dxvk {
 
     // D9MT_PROFILE: the game entered Present (PACE, d3d9_pace.h).
     void PaceEntry() { m_paceWindow.presentEntry(hitch::nowNs()); }
-
-    // D9MT_DIAG_BURN_US (d3d9_diag_burn.h): cheap-clock ticks to spin at Present's entry, 0 = none.
-    uint64_t DiagBurnTicks() const { return m_diagBurnTicks; }
 
     // D9MT_PROFILE: end of a Present (all swapchains); logs a HITCH line for
     // a long frame, and a STATS line (plus RESTORE when there were restores)
@@ -1137,11 +1125,6 @@ namespace dxvk {
     const D3D9ConstantLayout& GetVertexConstantLayout() { return m_consts[uint32_t(D3D9ShaderType::VertexShader)].layout; }
     const D3D9ConstantLayout& GetPixelConstantLayout()  { return m_consts[uint32_t(D3D9ShaderType::PixelShader)].layout; }
 
-    void InvalidateCsVsConstants() {
-      if (m_csVsConstants)
-        m_csVsConstants->Invalidate();
-    }
-
     void ResetState(D3DPRESENT_PARAMETERS* pPresentationParameters);
     HRESULT ResetSwapChain(D3DPRESENT_PARAMETERS* pPresentationParameters, D3DDISPLAYMODEEX* pFullscreenDisplayMode);
 
@@ -1232,10 +1215,9 @@ namespace dxvk {
 
     template<bool AllowFlush = true, typename Cmd>
     void EmitCs(Cmd&& command) {
-      if (unlikely(m_csBatch.type != D3D9CmdType::None)) {
-        MaterializeVertexRange<AllowFlush>();
+      if (unlikely(m_csDataType != D3D9CmdType::None)) {
         m_csData = nullptr;
-        m_csBatch.type = D3D9CmdType::None;
+        m_csDataType = D3D9CmdType::None;
       }
 
       if (unlikely(!m_csChunk->push(command))) {
@@ -1264,18 +1246,7 @@ namespace dxvk {
 
     template<typename M, bool AllowFlush = true, typename Cmd>
     DxvkCsDataBlock* EmitCsCmd(D3D9CmdType type, size_t count, Cmd&& command) {
-      if constexpr (std::is_same_v<M, MtlDrawArgs> || std::is_same_v<M, MtlDrawIndexedArgs>) {
-        if (unlikely(m_csBatch.pending()))
-          return PushCsCmd<M, AllowFlush>(type, count, m_csBatch.fuse(m_state.vertexBuffers[0].stride, command));
-      } else {
-        MaterializeVertexRange<AllowFlush>();
-      }
-      return PushCsCmd<M, AllowFlush>(type, count, std::move(command));
-    }
-
-    template<typename M, bool AllowFlush, typename Cmd>
-    DxvkCsDataBlock* PushCsCmd(D3D9CmdType type, size_t count, Cmd&& command) {
-      m_csBatch.type = type;
+      m_csDataType = type;
       m_csData = m_csChunk->pushCmd<M, Cmd>(command, count);
 
       if (unlikely(!m_csData)) {
@@ -1286,8 +1257,6 @@ namespace dxvk {
           ConsiderFlush(GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::ChunkFull, true);
 
         m_csData = m_csChunk->pushCmd<M, Cmd>(command, count);
-        if (m_d3d9Options.csRetryAppend && m_csData)
-          m_csBatch.type = type;
       }
 
       return m_csData;
@@ -1296,7 +1265,6 @@ namespace dxvk {
     void EmitCsChunk(DxvkCsChunkRef&& chunk);
 
     void FlushCsChunk() {
-      MaterializeVertexRange();
       if (likely(!m_csChunk->empty())) {
         EmitCsChunk(std::move(m_csChunk));
         m_csChunk = AllocCsChunk();
@@ -1709,7 +1677,6 @@ namespace dxvk {
     uint32_t                        m_robustSSBOAlignment     = 1;
     uint32_t                        m_robustUBOAlignment      = 1;
 
-    std::unique_ptr<D3D9CsVsConstants> m_csVsConstants;
     D3D9ConstantSets                m_consts[uint32_t(D3D9ShaderType::PixelShader) + 1];
 
     D3D9UserDefinedAnnotation*      m_annotation = nullptr;
@@ -1721,7 +1688,7 @@ namespace dxvk {
     DxvkCsChunkRef                  m_csChunk;
     uint64_t                        m_csSeqNum = 0ull;
 
-    D3D9DrawBatch                   m_csBatch;
+    D3D9CmdType                     m_csDataType = D3D9CmdType::None;
     DxvkCsDataBlock*                m_csData = nullptr;
 
     Rc<sync::Fence>                 m_submissionFence;
@@ -1775,11 +1742,6 @@ namespace dxvk {
     bool m_unlockAdditionalFormats = false;
 
     D3D9DebugState                  m_dbg;
-
-    // D9MT_DIAG_BURN_US, D9MT_DIAG_BURN_CS_US (d3d9_diag_burn.h): ticks, 0 = none. Last, so no
-    // other member moves.
-    uint64_t                        m_diagBurnTicks   = 0u;
-    uint64_t                        m_diagBurnCsTicks = 0u;
 
     // D9MT_RT_SAMPLE (util_rt_sample.h): the sampler of the thread that created the device, empty
     // when off. Last, so no other member moves.

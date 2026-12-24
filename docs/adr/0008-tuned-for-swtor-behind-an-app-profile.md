@@ -88,44 +88,32 @@ target other GPUs and other games than SWTOR on Apple's GPUs.
 `MtlInstance` at Direct3DCreate9 (`driver/mtl/mtl_device_stub.cpp`), which logs
 `d9mt: app profile <name> (exe <file name>)`. Tested by `test/native/app_profile_test.cpp` and the
 hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
-- `staticBuffersDirect`: static buffers mapped directly on every memory profile; its override
-  `D9MT_STATIC_BUFFERS_DIRECT`, the `swtor-unlimited` variant;
+- `staticBuffersDirect`: static buffers mapped directly on every memory profile, the
+  `swtor-unlimited` variant;
 - `inpassClear` (#129): a part-surface depth/stencil clear of the open pass's own depth-stencil
-  is drawn inside that pass; its override `D9MT_INPASS_CLEAR`. The device carries the app profile
+  is drawn inside that pass. The device carries the app profile
   (`MtlDevice::appProfile`) for the backend;
 - `keepPassOverClearVisit`: an open pass stays open across a visit to other targets that only
-  clears them; its override `D9MT_KEEP_PASS_OVER_CLEAR_VISIT`;
+  clears them;
 - `psPrefetch` and `psIrPrefetch` (C5): a pixel shader's function, and with both off its Phase A
   too, are made when a draw or the state cache's prewarm first asks for them instead of at the
-  shader's creation. Their overrides are `D9MT_PS_PREFETCH`, which predates the app profile and
-  keeps reading a non-empty value other than `0` as on (empty, or 260 characters or more, is
-  unset), and `D9MT_PS_IR_PREFETCH`. Unlike the fields before them, their generic value is on;
-  `swtor` turns off `psPrefetch` only, and `psIrPrefetch` stays for A/Bs;
-- `flushCap` (#143): weak flush hints no longer submit a command buffer mid-frame. Its override
-  `D9MT_FLUSH_CAP` predates the app profile and keeps reading a non-empty value other than `1` as
-  off. The device's `D3D9Options` reads the field;
+  shader's creation. Unlike the fields before them, their generic value is on;
+  `swtor` turns off `psPrefetch` only;
+- `flushCap` (#143): weak flush hints no longer submit a command buffer mid-frame. The device's `D3D9Options` reads the field;
 - `frameFlushPacing`: at most one `SetRenderTarget(0)` hint submits per Present, and `EndScene`'s
-  doesn't (`FlushPacer`, `driver/d3d9/d3d9_flush_pacing.h`; `docs/g1-early-commit.md` §7). No
-  override: `D9MT_APP_PROFILE` compares it;
+  doesn't (`FlushPacer`, `driver/d3d9/d3d9_flush_pacing.h`; `docs/g1-early-commit.md` §7);
 - `discardDepthAtPresent` (C7): the implicit depth-stencil is discarded at EndScene and Present while
-  every frame starts with a full clear of it (`DsDiscardGuard`, `driver/d3d9/d3d9_ds_discard.h`); its override
-  `D9MT_DISCARD_DEPTH_AT_PRESENT`. With an MSAA surface and `frameFlushPacing`, Present is the only
+  every frame starts with a full clear of it (`DsDiscardGuard`, `driver/d3d9/d3d9_ds_discard.h`). With an MSAA surface and `frameFlushPacing`, Present is the only
   discard point, since the game resolves the surface after `EndScene`;
 - `dropUnusedDepthAttachment` (C8): a pass none of whose draws uses depth or stencil leaves its
-  depth-stencil out (createPassEncoder, decided at the pass's end); its override
-  `D9MT_DROP_UNUSED_DEPTH_ATTACHMENT`;
+  depth-stencil out (createPassEncoder, decided at the pass's end);
 - `foldDepthResolve`: an MSAA depth-stencil resolve of the open pass's depth-stencil becomes that
   pass's store action (`attachDepthResolve`), so the colour resolve that follows still folds too and
   no sample is loaded again. Metal wants the same store action on depth and stencil when both
   resolve, so the pass stores both when either must be stored. On GPUs that resolve through a resolve image, the copy out of it waits
-  for the pass's end. Any other command ends the pass first. No override;
+  for the pass's end. Any other command ends the pass first;
 - `constUploadAlign16` (C10): shader constant and spec data uploads are packed at 16 bytes in their
-  rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`); its override
-  `D9MT_CONST_UPLOAD_ALIGN16`;
-- `reorderShadowVisits` (C11, [ADR-0009](0009-reorder-shadow-visits-with-lazy-renaming.md), default
-  off pending Apple9/Apple10 hardware evidence): drawing shadow visits are reordered ahead of the
-  open scene pass with lazy shadow-map backing renaming at first draw; its override
-  `D9MT_REORDER_SHADOW_VISITS` (backing pool cap `D9MT_SHADOW_POOL_SIZE`).
+  rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`).
 
 ### Update as of 2026-12-23
 
@@ -133,3 +121,10 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
 matched by `swgclient_r.exe` or `D9MT_APP_PROFILE=swg`, hash suite variant `appswg`). Every field
 starts at its `generic` default, so SWGL behaves as before until a fix proven on SWGL turns one on.
 Every other game stays on `generic`.
+
+### Update as of 2026-12-24
+
+I removed the experimental fields that were off on every app profile, with their code, and the
+fields' own `D9MT_*` overrides. What stays in a profile is its game's settled tuning, and
+`D9MT_APP_PROFILE` is the only switch for it: it compares whole profiles. A new environment switch
+needs an entry in `scripts/check-switches.py`, which CI runs.

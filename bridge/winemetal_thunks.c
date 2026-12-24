@@ -1811,11 +1811,11 @@ MetalView_visibility(obj_handle_t view) {
 }
 
 WINEMETAL_API void
-MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double time_s, uint32_t flags) {
+MetalDrawable_presentTracked(obj_handle_t drawable, obj_handle_t stream, double after, uint32_t flags) {
   struct unixcall_present_tracked params;
   params.drawable = drawable;
   params.stream = stream;
-  params.time_s = time_s;
+  params.after = after;
   params.flags = flags;
   params.pad = 0;
   UNIX_CALL(213, &params);
@@ -1975,31 +1975,4 @@ MetalDrawable_overlayScale(obj_handle_t drawable) {
   struct unixcall_overlay_scale params = { drawable, 1 };
   UNIX_CALL(221, &params);
   return (float)params.scale;
-}
-
-WINEMETAL_API bool
-MTL4ArgumentTable_initNullBindings(
-    obj_handle_t table, uint64_t address, uint32_t address_count, const uint64_t *textures,
-    uint32_t texture_count, uint64_t sampler, uint32_t sampler_count
-) {
-  struct unixcall_mtl4_init_null_bindings params = {
-    table, address, {0}, sampler, address_count, texture_count, sampler_count, 0
-  };
-  WMT_MEMPTR_SET(params.textures, textures);
-  return wmt_valid_null_bindings(&params) && !WINE_UNIX_CALL(unix_mtl4_init_null_bindings, &params);
-}
-
-WINEMETAL_API void
-NSObject_releaseArray(const obj_handle_t *objects, uint64_t count) {
-  if (!wmt_valid_array(objects, count))
-    return;
-  while (count) {
-    struct unixcall_nsobject_release_array params;
-    WMT_MEMPTR_SET(params.objects, objects);
-    params.count = count > WMT_RELEASE_CHUNK ? WMT_RELEASE_CHUNK : count;
-    if (WINE_UNIX_CALL(unix_nsobject_release_array, &params))
-      return;
-    objects += params.count;
-    count -= params.count;
-  }
 }

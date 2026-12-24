@@ -3,8 +3,8 @@
  *   topo   : triangle strip <-> line strip. Since #33 a topology change doesn't resolve the PSO
  *            at all, so this is the floor of a state switch.
  *   blend  : SRCBLEND ONE <-> SRCALPHA (alpha blending on): every draw resolves the PSO. With
- *            the MRU's interned generations (#40) A->B->A hits the MRU; with D9MT_NO_PSOMRU=1
- *            each draw builds the full RenderPsoKey and looks it up (the key hash's cost, #34).
+ *            the MRU's interned generations (#40) A->B->A hits the MRU,
+ *            without building the full RenderPsoKey (the key hash's cost, #34).
  *   blend2 : DESTBLEND INVSRCALPHA <-> ONE; blendop: BLENDOP ADD <-> REVSUBTRACT; blend4:
  *            SRCBLEND cycles 4 values (4 keys). Other key sets for blend, so a result that depends
  *            on where two particular keys land in the PSO cache's hash table shows as a sign flip.
