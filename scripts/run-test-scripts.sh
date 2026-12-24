@@ -69,6 +69,10 @@ if [ "$listed" != "$tree" ]; then
   exit 1
 fi
 
+unknown="$(awk 'NF && $1 !~ /^(portable|build-jobs|macos|wine|advisory|by-hand)$/' <<< "$TABLE")"
+[ -z "$unknown" ] || { echo "FATAL: no such lane in scripts/run-test-scripts.sh: $unknown" >&2; exit 1; }
+
+unset WORK  # the AIR scripts each remove and fill $WORK, whose default differs
 LOGS="$(mktemp -d "${TMPDIR:-/tmp}/d9mt-test-scripts.XXXXXX")"
 trap 'rm -rf "$LOGS"' EXIT
 run_one() {

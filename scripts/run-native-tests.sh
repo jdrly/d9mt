@@ -6,7 +6,7 @@
 #
 #   scripts/run-native-tests.sh [--macos-only]
 #
-# --macos-only: only the tests a Linux host skips (-arch x86_64); CI runs the others on Linux.
+# --macos-only: only the tests a Linux host skips (on_macos below); CI runs the others on Linux.
 #
 # Never starts Wine and never stops a wineserver: ENGINE and WINEPREFIX are not read. The mingw
 # tests run under Wine by hand (their source comments give the command); the dedicated scripts
@@ -217,22 +217,31 @@ run_host_job() {
   fi
 }
 
+# The tests of the tick clock (driver/util/util_cheap_clock.h), for arm64 and x86_64. A tick is
+# steady_clock's nanosecond on arm64 and the TSC on x86, so a Linux host would leave out the first
+# and test its own TSCs, which ran backwards between threads on a hosted runner.
+on_macos() {
+  case "$1" in
+    diag_burn_test|diag_burn_test_x64|prof_clock_test|prof_clock_test_x64) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 host() { # <name> <compiler args...>
   local n="$1"; shift
   listed+="$n "
-  local needs_dxbc=0 has_arch=0 a
+  local needs_dxbc=0 a
   for a in "$@"; do
     [ "$a" = "$DXBC_LIB" ] && needs_dxbc=1
-    [ "$a" = -arch ] && has_arch=1
   done
-  if [ "$has_arch" = 1 ] && [ "$HOST_OS" != Darwin ]; then
+  if on_macos "$n" && [ "$HOST_OS" != Darwin ]; then
     TEST_ORDER+=("$n")
-    printf '%s: skipped, run by macOS (-arch x86_64)\n' "$n" > "$OUT/$n.result"
+    printf '%s: skipped, run by macOS (the tick clock)\n' "$n" > "$OUT/$n.result"
     printf '0\n' > "$OUT/$n.rc"
     return
   fi
   TEST_ORDER+=("$n")
-  if [ "$has_arch" = 0 ] && [ "$MACOS_ONLY" = 1 ]; then
+  if [ "$MACOS_ONLY" = 1 ] && ! on_macos "$n"; then
     printf '%s: skipped, run on Linux (--macos-only)\n' "$n" > "$OUT/$n.result"
     printf '0\n' > "$OUT/$n.rc"
     return

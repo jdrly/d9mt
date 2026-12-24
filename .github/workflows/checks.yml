@@ -440,7 +440,7 @@ jobs:
         run: git diff --exit-code
 
       # linux-tests runs the other native tests.
-      - name: Native tests (x86_64, under Rosetta)
+      - name: Native tests (the tick clock)
         run: scripts/run-native-tests.sh --macos-only
 
       # Three at once on the runner's three CPUs.

@@ -363,7 +363,8 @@ its own that a later push doesn't cancel. Its jobs:
   recipe's hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
   `scripts/build-driver.sh` for x64 and x86, and fails if a build changes a tracked file or keeps
   a metallib header that is older than its shader sources. Then it runs
-  `scripts/run-native-tests.sh --macos-only` (the two x86_64 tests, under Rosetta) and
+  `scripts/run-native-tests.sh --macos-only` (`diag_burn_test` and
+  `prof_clock_test`, for arm64 and x86_64: a tick is another clock on each) and
   `scripts/run-test-scripts.sh macos`: `test-air-versions.sh`, `test-air-forms.sh`,
   `test-air-invariance.sh` and `test-air-cache-lineage.sh`, three at once.
   - The two Wine scripts, `test-fatal-log.sh` and `test-cs-sync.sh`, run console programs with no
