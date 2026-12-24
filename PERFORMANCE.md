@@ -364,7 +364,7 @@ argument.
 
 ## 4. Diagnostics
 
-`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER`, `STAGING` and
+`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `CAUSE`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER`, `STAGING` and
 `PROF` lines. Off (`unset`, empty, or `0`), they cost one predictable branch per scope; the lock-wait counts add a few
 predictable branches on the paths that wait (WaitForResource, the CS sync), none per draw. Set `DXVK_LOG_PATH=<dir>` to get
 them in `<game>_d3d9.log`.
@@ -411,6 +411,40 @@ them in `<game>_d3d9.log`.
 - **No GPU time**: MTL4 command buffers don't report it. Use the **Metal HUD**
   (`MTL_HUD_ENABLED=1`) for GPU time and for *Direct* vs *Composited* presentation, the check for
   every present-path change.
+
+**`CAUSE`**, after `STATS` with the same `t=` (fields in `driver/d3d9/d3d9_stats.h`): what the pass
+splits come from. Exact totals of the second, not per frame: divide by `frames=`, the render
+thread's frames, as `STATS` does. Fields that are zero are left out, and a long line goes on in
+another `CAUSE` line of the same `t=`.
+- `<cause>=seen/closed/splits/bytes`: how often it happened, the passes with an encoder it ended, the
+  splits whose only cause it was, and the bytes those load.
+  - `sub…`: submits, `seen` being the serials they advanced. By the front end's origins (`subChunk`,
+    `subRt`, `subDs`, `subEndScene`, `subTex`, `subBuf`, `subThrottle`, `subWait`, `subQuery`,
+    `subPresent`, `subOther`), then `subInit` (the initializer), `subDrawable` (Present's own submit,
+    also when the present is skipped) and `subCarried` (a carried flush completing at its pass's end);
+  - `xfer…`: direct encodes: `xferBuf` and `xferTex` (uploads), `xferCopy`, `xferBlit`, `xferResolve`,
+    `xferReadback`, `xferMips`, `xferInitBuf`, `xferRestore`, `xferScale`;
+  - `clr…`: `clrColor` and `clrDs` (full-surface), `clrRectColor` and `clrRectDs` (part-surface, with a
+    pass of their own);
+  - `initTex` (a new attachment's first clear), `clrView` (`clrViewFull`), `foldResolve` (a resolve
+    folded into the pass it ends) and `none` (a view or target change, a vertex fence, the end of a
+    clear's own pass);
+  - `mixSubmit`, `mixXfer`, `mixClear`, `mixOther`: splits with several causes, under the first class
+    that is among them. So `sub…` plus `mixSubmit` is `splitSubmit`, `xfer…` plus `mixXfer` is
+    `splitXfer`, `clr…` without `clrView` plus `mixClear` is `splitClear`, and all of them are `split`;
+    the bytes add up to `splitMiBSubmit` and the others in the same way.
+- `carryPrefix`: command buffers committed before a carried pass, which advance no serial.
+- `shape<Color|Ds><Full|Rect>[Tex]<Open|Pend>`: every clear, by aspect, whole surface or a rect,
+  whether the image can be sampled (`Tex`), and whether a pass was open (`Pend`: pending targets, or
+  none).
+- `inpass[Tex]<Open|Pend>`: part-surface depth/stencil clears drawn inside their pass
+  (`clrRectDsIn`). `reject<Why>`: the others, by the first reason that held (`Disabled`, `Sealed`,
+  `Query`, `NoPass`, `Feedback`, `OtherTarget`, `Format`, `View`, `Sampled`, `Pipeline`); both together
+  are `clrRectDs`. `inpassThenSampled` and `rejectThenSampled`: of each, those whose image a later draw
+  samples before the targets change or the frame ends.
+
+A split is never counted across Present: a pass that closed before the frame's end isn't matched with
+the next frame's first one.
 
 **`STAGING`**, after `STATS` with the same `t=`, in seconds that charged the staging window
 (`driver/d3d9/d3d9_staging_stats.h`): what the staging throttle (`flushThrottle`, HITCH's `throttle`)

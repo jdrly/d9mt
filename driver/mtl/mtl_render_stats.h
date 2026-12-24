@@ -13,6 +13,62 @@
 
 namespace dxvk::rstats {
 
+  // What ends a render pass, or happens between one pass's end and the next one's start: a one-byte
+  // tag that flushes, direct encodes and clears carry. In the order of its classes, which are
+  // SplitsSubmit, SplitsXfer, SplitsClear and the rest of Splits.
+  enum class Cause : uint8_t {
+    // a command buffer submit: the front end's flush origins, in stats::FlushOrigin's order
+    SubmitChunk = 0, SubmitRt, SubmitDs, SubmitEndScene, SubmitTexture, SubmitBuffer,
+    SubmitThrottle, SubmitWait, SubmitQuery, SubmitPresent, SubmitOther,
+    SubmitInit,      // the initializer's flush
+    SubmitDrawable,  // Present's own submit (the drawable's, or the one of a skipped present)
+    SubmitCarried,   // a carried flush completing at its pass's end (G1)
+    // a direct encode
+    XferBuffer, XferTexture, XferCopy, XferBlit, XferResolve, XferReadback, XferMips,
+    XferInitBuffer, XferRestore, XferScale,
+    // a clear: full-surface (clearRenderTarget), or a rect of it (a draw of its own)
+    ClearColor, ClearDs, ClearRectColor, ClearRectDs,
+    // the rest
+    InitImage,       // a new attachment's first clear
+    ClearView,       // a color clear through clearImageView that covers the whole mip level
+    FoldedResolve,   // a resolve folded into the store of the pass it ends
+    None,            // a view or target change, a vertex fence, the end of a clear's own pass
+    Count
+  };
+
+  constexpr uint32_t causeBit(Cause c) {
+    return c < Cause::None ? 1u << uint32_t(c) : 0u;
+  }
+  static_assert(uint32_t(Cause::None) < 32u);
+
+  constexpr uint32_t kSubmitCauses = causeBit(Cause::XferBuffer) - 1u;
+  constexpr uint32_t kXferCauses   = (causeBit(Cause::ClearColor) - 1u) & ~kSubmitCauses;
+  constexpr uint32_t kClearCauses  = (causeBit(Cause::InitImage) - 1u) & ~kSubmitCauses & ~kXferCauses;
+
+  // Splits and their bytes by cause: one bucket per Cause, then one per class for the splits that
+  // had several causes, of which one is of that class and none of an earlier one.
+  enum MixedBucket : uint32_t { MixedSubmit = uint32_t(Cause::Count), MixedXfer, MixedClear, MixedOther, CauseBuckets };
+
+  // Clears by shape: color or depth-stencil, full or a rect, the image sampled (its usage) or not,
+  // a pass open or not (pending targets, or none).
+  enum ClearShape : uint32_t { ShapeDs = 1u, ShapeRect = 2u, ShapeSampled = 4u, ShapeOpen = 8u, ClearShapeCount = 16u };
+
+  // Why a part-surface depth/stencil clear wasn't drawn inside its pass (clearDepthStencilInPass),
+  // the first that holds.
+  enum class InpassReject : uint32_t {
+    Disabled = 0,    // the app profile's inpassClear is off
+    SealedResolve,   // the pass is sealed by its depth-stencil resolve
+    Query,           // an occlusion query is active
+    NoPass,          // no pass open or pending
+    Feedback,        // the pass has a feedback loop
+    OtherTarget,     // the image isn't the pass's depth-stencil
+    Format,          // another format than the pass's view
+    View,            // a sampled image bound through another view (read-only)
+    Sampled,         // a draw of the pass has sampled the image
+    Pipeline,        // no pipeline
+    Count
+  };
+
   enum Counter : uint32_t {
     Frames = 0,      // endFrame calls on the render thread
     RenderPasses,    // render encoders created (draw passes, clears, blits, resolves, restores)
@@ -58,6 +114,17 @@ namespace dxvk::rstats {
     AbAvoidVs,
     AbAvoidPs,
     NewPairs,
+    // The CAUSE line: tables indexed by Cause, MixedBucket, ClearShape and InpassReject.
+    CauseSeen,       // how often it happened (submits: serials advanced)
+    CauseClosed      = CauseSeen + uint32_t(Cause::Count),     // passes with an encoder it ended
+    CauseSplits      = CauseClosed + uint32_t(Cause::Count),   // Splits
+    CauseSplitBytes  = CauseSplits + CauseBuckets,             // SplitBytes
+    CarryPrefixes    = CauseSplitBytes + CauseBuckets,         // command buffers a carried flush committed, no serial
+    ClearShapes,
+    ClearsInpass     = ClearShapes + ClearShapeCount,          // ClearsRectDsIn, by ShapeSampled and ShapeOpen
+    InpassRejects    = ClearsInpass + 4u,                      // the rest of ClearsRectDs
+    ClearsInSampled  = InpassRejects + uint32_t(InpassReject::Count),  // of ClearsRectDsIn, a later draw on the same targets samples the image
+    ClearsOutSampled,                                          //   ... of the rest
     Count
   };
 
@@ -85,6 +152,77 @@ namespace dxvk::rstats {
       rs[SplitBytesOther] += loadBytes;
     }
   }
+
+  // The same split by its causes (a set of causeBit): the class's counters above, and one bucket.
+  inline void countSplit(uint64_t (&rs)[Count], uint32_t causes, uint64_t loadBytes) {
+    const bool submitted = causes & kSubmitCauses, transferred = causes & kXferCauses, cleared = causes & kClearCauses;
+    countSplit(rs, submitted, transferred, cleared, loadBytes);
+    uint32_t bucket = uint32_t(Cause::None);
+    if (causes & (causes - 1u))
+      bucket = submitted ? MixedSubmit : transferred ? MixedXfer : cleared ? MixedClear : MixedOther;
+    else if (causes)
+      bucket = uint32_t(__builtin_ctz(causes));
+    rs[CauseSplits + bucket]++;
+    rs[CauseSplitBytes + bucket] += loadBytes;
+  }
+
+  inline void countClosed(uint64_t (&rs)[Count], Cause cause) {
+    rs[CauseClosed + uint32_t(cause)]++;
+  }
+
+  inline uint32_t clearShape(bool ds, bool rect, bool sampled, bool open) {
+    return (ds ? ShapeDs : 0u) | (rect ? ShapeRect : 0u) | (sampled ? ShapeSampled : 0u) | (open ? ShapeOpen : 0u);
+  }
+
+  // The attachments of a pass: image and subresource (baseMip << 16 | baseLayer) of colour 0-3 and
+  // the depth-stencil. Only compared.
+  struct PassId {
+    const void* img[5] = { };
+    uint32_t    sub[5] = { };
+    bool operator == (const PassId& o) const {
+      return !std::memcmp(img, o.img, sizeof(img)) && !std::memcmp(sub, o.sub, sizeof(sub));
+    }
+  };
+
+  // The last pass that ended with an encoder in this frame, and what has happened since. A pass on
+  // exactly its attachments that loads some of them is a split (countSplit).
+  class SplitWatch {
+
+  public:
+
+    void note(uint64_t (&rs)[Count], Cause cause) {
+      rs[CauseSeen + uint32_t(cause)]++;
+      add(causeBit(cause));
+    }
+    // Causes counted when they happened, which only now fall between two passes (a visit's clears).
+    void add(uint32_t causes) { m_causes |= causes; }
+
+    // For the pass that starts now: reopened() may come only when that pass ends.
+    uint32_t causes() const { return m_causes; }
+
+    void closed(uint64_t (&rs)[Count], Cause cause, const PassId& pass, bool frameEnd) {
+      countClosed(rs, cause);
+      m_valid  = !frameEnd;
+      m_pass   = pass;
+      m_causes = 0u;
+    }
+
+    void reopened(uint64_t (&rs)[Count], const PassId& pass, uint32_t causes, uint64_t loadBytes) {
+      if (m_valid && loadBytes && m_pass == pass)
+        countSplit(rs, causes, loadBytes);
+      m_valid = false;
+    }
+
+    // An open pass may still be the reopening one; its own end is then the frame's.
+    void endFrame(bool passOpen) { m_valid = m_valid && passOpen; }
+
+  private:
+
+    bool     m_valid  = false;
+    uint32_t m_causes = 0u;
+    PassId   m_pass;
+
+  };
 
   inline void countDrawArgs(bool enabled, uint64_t (&rs)[Count], uint32_t count) {
     if (enabled)

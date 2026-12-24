@@ -36,7 +36,7 @@ def main():
     start = src.index(found[0])
     end = src.index(END, start)
     body = src[start:end]
-    for needed in ('void MtlContextImpl::commitPrefix() {', 'void MtlContextImpl::submit(bool waitCompleted) {'):
+    for needed in ('void MtlContextImpl::commitPrefix() {', 'void MtlContextImpl::submit(bool waitCompleted, rstats::Cause origin) {'):
         if body.count(needed) != 1:
             fail(f'{needed!r} not in the extracted range')
     for anchor in (DTOR_START, DTOR_END):
@@ -63,7 +63,7 @@ def main():
 
     carry = ''.join(method(src, name) for name in (
         'flushCommandList', 'bindRenderTargets', 'resolveVisit', 'realizeVisit', 'closePass',
-        'carryOpenPass', 'completeCarry', 'prepareDirectEncode'))
+        'carryOpenPass', 'completeCarry', 'prepareDirectEncode', 'splitPassId', 'splitNoteClosed', 'splitCheck'))
     carry += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')
     carry += method(transfer, 'beginQuery', 'ensureVisBuffer();')
     carry += method(transfer, 'signalGpuEvent')
@@ -84,9 +84,10 @@ def main():
             'bindRenderTargets', 'realizeVisit', 'foldClear', 'clearRenderTarget', 'flushPendingClears',
             'closePass', 'markVertexHazards', 'createPassEncoder', 'attApplyAfter', 'attSampled',
             'shaderTextureSlots', 'passSampled',
-            'attBindSampled', 'discardImage', 'bindTexture', 'prepareDirectEncode'))
+            'attBindSampled', 'discardImage', 'bindTexture', 'prepareDirectEncode', 'noteClear', 'rejectInpassClear',
+            'splitPassId', 'splitNoteClosed', 'splitCheck'))
         fold += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')
-        fold += method(src, 'clearDepthStencilInPass', 'return false;', '\n    return true;')
+        fold += method(src, 'clearDepthStencilInPass', 'return rejectInpassClear(Reject::Query);', '\n    return true;')
         fold += ''.join(method(transfer, name) for name in (
             'copyTexture', 'passTargetsMatch', 'attachResolve',
             'attachDepthResolve', 'resolveTexture', 'resolveDepthStencil'))

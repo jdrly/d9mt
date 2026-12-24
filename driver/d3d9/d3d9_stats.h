@@ -117,6 +117,45 @@
 //               UpdateTexture sources, a buffer copied at draw), and the time
 //               The first line's lock fields also hold what came before the first Present.
 //
+// After STATS and ELIG, the CAUSE line, with the same t=: the window's exact totals, not per frame
+// (frames= is the render thread's frame count, the divisor of STATS' per-frame fields). Fields
+// that are zero are left out; a line that would get too long goes on in another CAUSE line of the
+// same t=, with other fields.
+//
+//   CAUSE t=63 frames=60 | subRt=120/60/0/0 subEndScene=60/60/60/3981312000 xferBuf=300/60/0/0
+//     mixXfer=0/0/60/1990656000 shapeDsRectTexOpen=60 rejectDisabled=60
+//
+//   <cause>=seen/closed/splits/bytes   how often it happened; the passes with an encoder it ended;
+//               the splits (split=) whose only cause it was between the two passes; the bytes those
+//               load (splitMiB=)
+//     sub...    command buffer submits, seen = serials advanced: Chunk ... Other as flush<Origin>=
+//               above; Init: the initializer's flush; Drawable: Present's own submit after the
+//               front end's, or that of a skipped present; Carried: a carried flush completing at
+//               its pass's end (the pass itself ended for another cause)
+//     xfer...   direct encodes: Buf and Tex uploads, Copy, Blit, Resolve, Readback, Mips, InitBuf,
+//               Restore (restore=), Scale (MetalFX)
+//     clr...    Color, Ds: full-surface clears; RectColor, RectDs: part-surface clears with a pass
+//               of their own
+//     initTex   a new attachment's first clear; clrView: clrViewFull=; foldResolve: a resolve
+//               folded into the store of the pass it ends
+//     none      a view or target change, a vertex fence, or the end of a clear's own pass
+//     mix...    splits with several causes, by the first of submit, transfer, clear and the rest
+//               that is among them. The splits and bytes of sub... and mixSubmit add up to
+//               splitSubmit= and splitMiBSubmit=, those of xfer... and mixXfer to splitXfer=, those
+//               of clr... (without clrView) and mixClear to splitClear=, and all of them to split=
+//   carryPrefix command buffers committed before a carried pass, which advance no serial
+//   shape<Color|Ds><Full|Rect>[Tex]<Open|Pend>   every clear: its aspect, the whole surface or a
+//               rect, Tex: the image can be sampled, Open: a pass was open, else only pending
+//               targets or none. shapeDsRect... add up to clrRectDs=
+//   inpass[Tex]<Open|Pend>   of shapeDsRect..., those drawn inside the pass (clrRectDsIn=)
+//   reject<Why> the others, by the first reason: Disabled (the app profile's inpassClear is off),
+//               Sealed (by its depth-stencil resolve), Query (an active occlusion query), NoPass,
+//               Feedback (a feedback loop), OtherTarget (not the pass's depth-stencil), Format,
+//               View (sampled image, read-only view), Sampled (a draw of the pass sampled it),
+//               Pipeline (none)
+//   inpassThenSampled, rejectThenSampled   of both, those whose image a later draw samples before
+//               the targets change or the frame ends
+//
 // When the second had restores, a RESTORE line follows with what they were
 // for (mtl/mtl_restore_stats.h); RESTORE-SUMMARY when the device is destroyed.
 //
@@ -210,6 +249,22 @@ namespace dxvk::stats {
     Other,          // device reset, creation and destruction, the debug query sync (forced)
     Count
   };
+
+  constexpr rstats::Cause submitCause(FlushOrigin origin) {
+    return rstats::Cause(uint8_t(origin));
+  }
+  static_assert(submitCause(FlushOrigin::ChunkFull) == rstats::Cause::SubmitChunk
+             && submitCause(FlushOrigin::RenderTarget) == rstats::Cause::SubmitRt
+             && submitCause(FlushOrigin::DepthStencil) == rstats::Cause::SubmitDs
+             && submitCause(FlushOrigin::EndScene) == rstats::Cause::SubmitEndScene
+             && submitCause(FlushOrigin::Texture) == rstats::Cause::SubmitTexture
+             && submitCause(FlushOrigin::Buffer) == rstats::Cause::SubmitBuffer
+             && submitCause(FlushOrigin::Throttle) == rstats::Cause::SubmitThrottle
+             && submitCause(FlushOrigin::Wait) == rstats::Cause::SubmitWait
+             && submitCause(FlushOrigin::Query) == rstats::Cause::SubmitQuery
+             && submitCause(FlushOrigin::Present) == rstats::Cause::SubmitPresent
+             && submitCause(FlushOrigin::Other) == rstats::Cause::SubmitOther
+             && uint32_t(FlushOrigin::Count) == uint32_t(rstats::Cause::SubmitInit));
 
   // The front end's flush requests by origin: those that flushed (forced, or accepted by
   // GpuFlushTracker) and those the tracker refused; of the refused, those whose type is above
@@ -320,6 +375,75 @@ namespace dxvk::stats {
     }
   };
 
+  // The CAUSE line of one window's render-thread counters: exact totals, only the fields that
+  // aren't zero, cut into further lines of the same t= at kCauseLineMax (the log's line limit).
+  constexpr size_t kCauseLineMax = 900u;
+
+  inline std::vector<std::string> causeLines(double t, const uint64_t (&d)[rstats::Count]) {
+    static constexpr const char* kCauses[] = {
+      "subChunk", "subRt", "subDs", "subEndScene", "subTex", "subBuf", "subThrottle", "subWait", "subQuery",
+      "subPresent", "subOther", "subInit", "subDrawable", "subCarried",
+      "xferBuf", "xferTex", "xferCopy", "xferBlit", "xferResolve", "xferReadback", "xferMips", "xferInitBuf",
+      "xferRestore", "xferScale",
+      "clrColor", "clrDs", "clrRectColor", "clrRectDs",
+      "initTex", "clrView", "foldResolve", "none",
+      "mixSubmit", "mixXfer", "mixClear", "mixOther"
+    };
+    static_assert(sizeof(kCauses) / sizeof(kCauses[0]) == rstats::CauseBuckets);
+    static constexpr const char* kRejects[] = {
+      "Disabled", "Sealed", "Query", "NoPass", "Feedback", "OtherTarget", "Format", "View", "Sampled", "Pipeline"
+    };
+    static_assert(sizeof(kRejects) / sizeof(kRejects[0]) == uint32_t(rstats::InpassReject::Count));
+
+    std::vector<std::string> lines;
+    char buf[128];
+    auto begin = [&] {
+      std::snprintf(buf, sizeof(buf), "CAUSE t=%.0f frames=%llu |", t, (unsigned long long)d[rstats::Frames]);
+      lines.push_back(buf);
+    };
+    auto append = [&] {
+      if (lines.back().size() + std::strlen(buf) > kCauseLineMax) {
+        const std::string field = buf;
+        begin();
+        lines.back() += field;
+      } else {
+        lines.back() += buf;
+      }
+    };
+    auto value = [&] (const char* name, const char* suffix, uint64_t n) {
+      if (!n)
+        return;
+      std::snprintf(buf, sizeof(buf), " %s%s=%llu", name, suffix, (unsigned long long)n);
+      append();
+    };
+
+    begin();
+    for (uint32_t i = 0u; i < rstats::CauseBuckets; i++) {
+      const bool mixed = i >= uint32_t(rstats::Cause::Count);
+      const uint64_t seen   = mixed ? 0u : d[rstats::CauseSeen + i];
+      const uint64_t closed = mixed ? 0u : d[rstats::CauseClosed + i];
+      const uint64_t splits = d[rstats::CauseSplits + i], bytes = d[rstats::CauseSplitBytes + i];
+      if (!(seen | closed | splits | bytes))
+        continue;
+      std::snprintf(buf, sizeof(buf), " %s=%llu/%llu/%llu/%llu", kCauses[i], (unsigned long long)seen,
+        (unsigned long long)closed, (unsigned long long)splits, (unsigned long long)bytes);
+      append();
+    }
+    value("carryPrefix", "", d[rstats::CarryPrefixes]);
+    for (uint32_t i = 0u; i < rstats::ClearShapeCount; i++) {
+      const std::string name = std::string(i & rstats::ShapeDs ? "shapeDs" : "shapeColor")
+        + (i & rstats::ShapeRect ? "Rect" : "Full") + (i & rstats::ShapeSampled ? "Tex" : "");
+      value(name.c_str(), i & rstats::ShapeOpen ? "Open" : "Pend", d[rstats::ClearShapes + i]);
+    }
+    for (uint32_t i = 0u; i < 4u; i++)
+      value(i & 1u ? "inpassTex" : "inpass", i & 2u ? "Open" : "Pend", d[rstats::ClearsInpass + i]);
+    for (uint32_t i = 0u; i < uint32_t(rstats::InpassReject::Count); i++)
+      value("reject", kRejects[i], d[rstats::InpassRejects + i]);
+    value("inpassThenSampled", "", d[rstats::ClearsInSampled]);
+    value("rejectThenSampled", "", d[rstats::ClearsOutSampled]);
+    return lines;
+  }
+
   class Window {
 
   public:
@@ -347,6 +471,7 @@ namespace dxvk::stats {
     struct Lines {
       std::string stats;
       std::string elig;
+      std::vector<std::string> causes;
     };
 
     Lines take(uint64_t nowNs, const rstats::Snapshot& rs, const CompileTotals& ct, const Extra& extra,
@@ -407,7 +532,7 @@ namespace dxvk::stats {
         "Chunk", "Rt", "Ds", "EndScene", "Tex", "Buf", "Throttle", "Wait", "Query", "Present", "Other"
       };
       const double pn = n ? double(n) : 1.0;
-      Lines lines { buf, {} };
+      Lines lines { buf, {}, causeLines(t, d) };
       for (uint32_t i = 0u; i < uint32_t(FlushOrigin::Count); i++) {
         std::snprintf(buf, sizeof(buf), "%s flush%s=%.1f/%.1f", i ? "" : " |", kOrigins[i],
           double(fc.flushed[i] - m_fc.flushed[i]) / pn, double(fc.refused[i] - m_fc.refused[i]) / pn);
