@@ -39,6 +39,7 @@ portable   test-bench-counters.py
 portable   test-check-switches.py
 portable   test-layout-cmp.py
 portable   test-check-arm64ec.py
+portable   test-check-arm64-bridge.py
 portable   test-cache-paths.py
 portable   test-build-args.sh
 portable   test-build-deps.sh

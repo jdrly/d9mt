@@ -5,7 +5,8 @@
 
 ARM64EC images carry x86_64's machine number; the load config's CHPE metadata pointer is what tells
 them apart. A DLL that imports the bridge must import d9mtmetal.dll, never winemetal.dll (the x86
-builds' bridge). <bridge dll> must pass the same checks and export each name <dll> imports from it.
+builds' bridge). <bridge dll> must pass the same checks, export each name <dll> imports from it and
+carry Wine's builtin marker (make-builtin.py), without which Wine doesn't load d9mtmetal.so for it.
 """
 import os
 import struct
@@ -51,6 +52,9 @@ class Pe:
         rva = self.u32(self.opt + 112 + 8 * index)
         return self.off(rva) if rva else None
 
+    def is_builtin(self):
+        return self.d[0x40:0x51] == b'Wine builtin DLL\0'
+
     def has_chpe(self):
         cfg = self.directory(10)
         return cfg is not None and self.u32(cfg) >= CHPE_METADATA + 8 and self.u64(cfg + CHPE_METADATA) != 0
@@ -77,7 +81,7 @@ class Pe:
 
 
 def load(path):
-    """The exports of an ARM64EC image, and what it imports from d9mtmetal.dll."""
+    """The exports of an ARM64EC image, what it imports from d9mtmetal.dll, and if it's a Wine builtin."""
     try:
         pe = Pe(path)
         if not pe.has_chpe():
@@ -85,15 +89,17 @@ def load(path):
         imports = pe.imports()
         if 'winemetal.dll' in imports:
             raise ValueError("imports winemetal.dll, the x86 builds' bridge")
-        return pe.exports(), imports.get('d9mtmetal.dll', set())
+        return pe.exports(), imports.get('d9mtmetal.dll', set()), pe.is_builtin()
     except (ValueError, struct.error) as e:
         raise ValueError(f'{path}: {e}') from e
 
 
 def check(path, bridge):
-    exports, used = load(path)
+    exports, used, _ = load(path)
     if bridge:
-        bridge_exports, _ = load(bridge)
+        bridge_exports, _, builtin = load(bridge)
+        if not builtin:
+            raise ValueError(f"{bridge}: no Wine builtin marker")
         if not used:
             raise ValueError(f'{path}: imports nothing from d9mtmetal.dll')
         missing = sorted(used - bridge_exports)
