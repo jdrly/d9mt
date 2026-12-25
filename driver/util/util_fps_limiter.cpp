@@ -66,19 +66,21 @@ namespace dxvk {
 
     if (t1 < m_nextFrame) {
       if (stats) {
-        TimePoint pollStart;
-        TimePoint t2 = Sleep::sleepUntil(t1, m_nextFrame, &pollStart);
+        Sleep::WaitInfo info;
+        TimePoint t2 = Sleep::sleepUntil(t1, m_nextFrame, &info);
 
         auto ns = [] (TimePoint from, TimePoint to) {
           return to > from ? uint64_t(std::chrono::duration_cast<TimerDuration>(to - from).count()) : uint64_t(0u);
         };
 
         FpsLimiterTotals wait;
-        wait.waits   = 1u;
-        wait.leadNs  = ns(t1, m_nextFrame);
-        wait.sleepNs = ns(t1, pollStart);
-        wait.pollNs  = ns(pollStart, t2);
-        wait.overNs  = ns(m_nextFrame, t2);
+        wait.waits    = 1u;
+        wait.leadNs   = ns(t1, m_nextFrame);
+        wait.sleepNs  = ns(t1, info.pollStart);
+        wait.pollNs   = ns(info.pollStart, t2);
+        wait.overNs   = ns(m_nextFrame, t2);
+        wait.wakes    = info.wakes;
+        wait.pollOnly = info.wakes ? 0u : 1u;
         stats->add(wait);
       } else {
         Sleep::sleepUntil(t1, m_nextFrame);

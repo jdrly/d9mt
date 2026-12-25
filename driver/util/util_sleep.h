@@ -13,18 +13,28 @@ namespace dxvk {
 
     ~Sleep();
 
-    // `pollStart`, if given, gets the time the final busy-wait began: the last return from the
-    // system's sleep, or t0 without one.
+    struct WaitInfo {
+      TimePoint pollStart = TimePoint();  // the last return from the system's sleep, or t0 without one
+      uint32_t  wakes     = 0u;           // returns from the system's sleep, failed calls included
+    };
+
     template<typename Rep, typename Period>
-    static TimePoint sleepFor(TimePoint t0, std::chrono::duration<Rep, Period> duration, TimePoint* pollStart = nullptr) {
-      return s_instance.sleep(t0, std::chrono::duration_cast<TimerDuration>(duration), pollStart);
+    static TimePoint sleepFor(TimePoint t0, std::chrono::duration<Rep, Period> duration, WaitInfo* info = nullptr) {
+      return sleepUntil(t0, t0 + std::chrono::duration_cast<TimePoint::duration>(duration), info);
     }
 
-    static TimePoint sleepUntil(TimePoint t0, TimePoint t1, TimePoint* pollStart = nullptr) {
-      return sleepFor(t0, t1 - t0, pollStart);
+    // Returns the time it woke up, never before `deadline`. `t0`: now.
+    static TimePoint sleepUntil(TimePoint t0, TimePoint deadline, WaitInfo* info = nullptr) {
+      return s_instance.sleep(t0, deadline, info);
     }
 
   private:
+
+    // The least poll before a deadline, as the frame cap's default (d3d9_frame_cap.h).
+    static constexpr uint64_t MinTailNs = 200000u;
+
+    // System sleeps per wait: more than one only after an early return or a failed call.
+    static constexpr uint32_t MaxSleeps = 4u;
 
     static Sleep s_instance;
 
@@ -42,7 +52,6 @@ namespace dxvk {
 #endif
 
     TimerDuration m_sleepGranularity = TimerDuration::zero();
-    TimerDuration m_sleepThreshold   = TimerDuration::zero();
 
     Sleep();
 
@@ -50,9 +59,10 @@ namespace dxvk {
 
     void initializePlatformSpecifics();
 
-    TimePoint sleep(TimePoint t0, TimerDuration duration, TimePoint* pollStart);
+    TimePoint sleep(TimePoint t0, TimePoint deadline, WaitInfo* info);
 
-    void systemSleep(TimerDuration duration);
+    // False if the system refused to sleep.
+    bool systemSleep(TimerDuration duration);
 
   };
 

@@ -540,10 +540,15 @@ limiter waited. None of the six from `d9mt` to `gameCpu` is a per-thread figure:
   subtracts that per-device figure from `cpu`, so on Wine for macOS it is the process's CPU time
   less d9mt's busy time on the device, not the game thread's CPU time.
 - `limiter` is the number of Presents the DXVK limiter delayed in the window; without one, it and
-  the fields after it are missing. They are ms per second, summed over those Presents: `lead` (how
+  the fields after it are missing. In ms per second, summed over those Presents: `lead` (how
   early they came), `delay` (how long they were held, `sleep + poll`), `sleep` (until the last
   return from the system's sleep, its lateness included), `poll` (the busy-wait after it, which
-  stays in `d9mtBusy`) and `over` (how far past the deadline they left). Logs from before these
+  stays in `d9mtBusy`) and `over` (how far past the deadline they left), with
+  `lead + over = sleep + poll`. As counts: `wakes` (returns from the system's sleep: one per Present
+  that slept, more after an early return or a failed call) and `pollOnly` (Presents too close to
+  their deadline to sleep, which only polled). The poll follows how late the sleep recently woke on
+  that thread (200 µs to 4 ms, `driver/util/util_sleep.cpp`); it was 4 timer periods plus a sixth of
+  the wait in logs without `wakes`. Logs from before these
   fields have the limiter's sleep in `d9mtBusy`, not in `wait`: don't compare the two across them.
 
 **`HITCH`**, per frame of at least `D9MT_HITCH_MS` (default 50) (`driver/d3d9/d3d9_hitch.h`):
