@@ -17,6 +17,8 @@ namespace dxvk {
     uint64_t sleepNs = 0u;
     uint64_t pollNs  = 0u;
     uint64_t overNs  = 0u;  // return - deadline
+    uint64_t wakes   = 0u;  // returns from the system's sleep, failed calls included
+    uint64_t pollOnly = 0u;  // waits without a system sleep
 
     uint64_t delayNs() const { return sleepNs + pollNs; }
 
@@ -26,6 +28,8 @@ namespace dxvk {
       sleepNs += o.sleepNs;
       pollNs  += o.pollNs;
       overNs  += o.overNs;
+      wakes   += o.wakes;
+      pollOnly += o.pollOnly;
       return *this;
     }
   };
@@ -42,6 +46,8 @@ namespace dxvk {
       m_sleepNs.fetch_add(t.sleepNs, std::memory_order_relaxed);
       m_pollNs.fetch_add(t.pollNs, std::memory_order_relaxed);
       m_overNs.fetch_add(t.overNs, std::memory_order_relaxed);
+      m_wakes.fetch_add(t.wakes, std::memory_order_relaxed);
+      m_pollOnly.fetch_add(t.pollOnly, std::memory_order_relaxed);
     }
 
     FpsLimiterTotals take() {
@@ -51,6 +57,8 @@ namespace dxvk {
       t.sleepNs = m_sleepNs.exchange(0u, std::memory_order_relaxed);
       t.pollNs  = m_pollNs.exchange(0u, std::memory_order_relaxed);
       t.overNs  = m_overNs.exchange(0u, std::memory_order_relaxed);
+      t.wakes   = m_wakes.exchange(0u, std::memory_order_relaxed);
+      t.pollOnly = m_pollOnly.exchange(0u, std::memory_order_relaxed);
       return t;
     }
 
@@ -61,6 +69,8 @@ namespace dxvk {
     std::atomic<uint64_t> m_sleepNs = { 0u };
     std::atomic<uint64_t> m_pollNs  = { 0u };
     std::atomic<uint64_t> m_overNs  = { 0u };
+    std::atomic<uint64_t> m_wakes   = { 0u };
+    std::atomic<uint64_t> m_pollOnly = { 0u };
 
   };
 

@@ -1,3 +1,4 @@
+#include "util_oversleep.h"
 #include "util_sleep.h"
 #include "util_string.h"
 
@@ -27,7 +28,6 @@ namespace dxvk {
       return;
 
     initializePlatformSpecifics();
-    m_sleepThreshold = 4 * m_sleepGranularity;
 
     m_initialized.store(true);
   }
@@ -64,60 +64,73 @@ namespace dxvk {
   }
 
 
-  Sleep::TimePoint Sleep::sleep(TimePoint t0, TimerDuration duration, TimePoint* pollStart) {
-    if (duration <= TimerDuration::zero()) {
-      if (pollStart)
-        *pollStart = t0;
+  Sleep::TimePoint Sleep::sleep(TimePoint t0, TimePoint deadline, WaitInfo* info) {
+    if (info)
+      *info = WaitInfo { t0, 0u };
+
+    if (deadline <= t0)
       return t0;
-    }
 
-    if (!m_initialized.load())
+    auto ns = [] (auto duration) {
+      return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+    };
+
+    TimePoint now = t0;
+
+    if (!m_initialized.load()) {
       initialize();
-
-    TimerDuration sleepThreshold = m_sleepThreshold;
-
-    if (m_sleepGranularity != TimerDuration::zero())
-      sleepThreshold += duration / 6;
-
-    TimerDuration remaining = duration;
-    TimePoint t1 = t0;
-
-    while (remaining > sleepThreshold) {
-      TimerDuration sleepDuration = remaining - sleepThreshold;
-
-      systemSleep(sleepDuration);
-
-      t1 = dxvk::high_resolution_clock::now();
-      remaining -= std::chrono::duration_cast<TimerDuration>(t1 - t0);
-      t0 = t1;
+      now = dxvk::high_resolution_clock::now();
     }
 
-    if (pollStart)
-      *pollStart = t1;
+    static thread_local OversleepEstimator s_oversleep(MinTailNs, ns(m_sleepGranularity));
 
-    while (remaining > TimerDuration::zero()) {
-      t1 = dxvk::high_resolution_clock::now();
-      remaining -= std::chrono::duration_cast<TimerDuration>(t1 - t0);
-      t0 = t1;
+    const TimePoint pollAt = deadline - std::chrono::duration_cast<TimePoint::duration>(
+      std::chrono::nanoseconds(s_oversleep.tailNs()));
+
+    for (uint32_t i = 0; i < MaxSleeps; i++) {
+      // Only the sleep is rounded to the system's ticks (down), never the deadline.
+      const TimerDuration sleepDuration = std::chrono::duration_cast<TimerDuration>(pollAt - now);
+
+      if (sleepDuration <= TimerDuration::zero())
+        break;
+
+      const bool slept = systemSleep(sleepDuration);
+      const TimePoint wake = dxvk::high_resolution_clock::now();
+      const bool progress = wake > now;
+
+      if (slept && progress)
+        s_oversleep.wake(ns(sleepDuration), ns(wake - now));
+
+      now = wake;
+
+      if (info) {
+        info->pollStart = wake;
+        info->wakes += 1u;
+      }
+
+      if (!progress)
+        break;
     }
 
-    return t1;
+    while (now < deadline)
+      now = dxvk::high_resolution_clock::now();
+
+    return now;
   }
 
 
-  void Sleep::systemSleep(TimerDuration duration) {
+  bool Sleep::systemSleep(TimerDuration duration) {
 #ifdef _WIN32
     if (NtDelayExecution) {
       LARGE_INTEGER ticks;
       ticks.QuadPart = -duration.count();
 
-      NtDelayExecution(FALSE, &ticks);
-    } else {
-      std::this_thread::sleep_for(duration);
+      return NtDelayExecution(FALSE, &ticks) >= 0;
     }
-#else
-    std::this_thread::sleep_for(duration);
 #endif
+
+    std::this_thread::sleep_for(duration);
+    return true;
   }
 
 }

@@ -26,10 +26,9 @@
 // its length (seen on an M5 Max with the display asleep and the machine busy: about half, up
 // to 4-10 ms: 0.5 ms of 1 ms, 2.5 of 5, 4.2 of 25), so the long first sleeps get their
 // lateness made up by the later, shorter ones. The spin covers what the last piece recently
-// overslept, at least D9MT_FPS_CAP_SPIN_US (default 200 us), at most 4 ms. DXVK's Sleep always
-// spins 4 timer periods plus a sixth of the sleep, under Wine 4 ms + 1/6: at 30 fps a CPU core
-// busy 15-20% of the time, the heat this cap is meant to save. The background throttle
-// (D9MT_BG_FPS) sleeps the same way. A Sleeper is per thread (threadSleeper): Present may run
+// overslept, at least D9MT_FPS_CAP_SPIN_US (default 200 us), at most 4 ms. DXVK's limiter
+// (util_sleep.h) learns its spin the same way, from one sleep per wait. The background throttle
+// (D9MT_BG_FPS) sleeps as the cap does. A Sleeper is per thread (threadSleeper): Present may run
 // on several threads of a multithreaded device at once, and it sleeps outside the device lock.
 //
 // Header-only, no dependency but util_oversleep.h (the sleep aside), so the plan and the cadence

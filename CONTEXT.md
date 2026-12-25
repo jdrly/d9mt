@@ -259,9 +259,9 @@ window disappears, or while there is no drawable, it paces to the display rate i
 **Sleeper**
 The sleep of the frame cap and the background throttle: the system's sleep in halves down to a
 last piece of at most 1 ms, then a spin as long as the last piece recently overslept (200 µs to
-4 ms). Wine's sleep on macOS wakes late by about half its length, and DXVK's `Sleep` busy-waits
-4 ms and more of every sleep (`driver/d3d9/d3d9_frame_cap.h`; #44). How late the sleep recently woke
-is kept by `driver/util/util_oversleep.h`.
+4 ms). Wine's sleep on macOS wakes late by about half its length (`driver/d3d9/d3d9_frame_cap.h`; #44).
+How late the sleep recently woke is kept by `driver/util/util_oversleep.h`. The DXVK limiter's sleep
+(`driver/util/util_sleep.h`) keeps an estimate of its own and sleeps once per wait, not in halves.
 
 ## Diagnostics and measurement
 
