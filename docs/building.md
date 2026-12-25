@@ -114,7 +114,7 @@ ARCH=arm64 scripts/build-bridge.sh    # macOS: d9mtmetal.so, and d9mtmetal.dll a
 
 Every push to `main` publishes `d9mt-arm64-<commit>.tar.xz` and its `.sha256` on the pre-release
 [`arm64-builds`](https://github.com/jdrly/d9mt/releases/tag/arm64-builds)
-(`.github/workflows/arm64-builds.yml`). It is CI output to pin by commit and SHA-256, not a release:
+(`.depot/workflows/arm64-builds.yml`, on Depot CI). It is CI output to pin by commit and SHA-256, not a release:
 the 30 newest archives stay, and a published one is never replaced.
 
 - `aarch64-windows/d3d9.dll` (stripped) and `aarch64-windows/d9mtmetal.dll`, both ARM64EC, and
