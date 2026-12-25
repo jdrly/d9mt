@@ -112,7 +112,7 @@ namespace dxvk {
           D3DCOLOR                Color,
           LPCWSTR                 Name) {
     D3D9DeviceLock lock = m_container->LockDevice();
-    m_container->EmitCs([labelName = dxvk::str::fromws(Name)](MtlContext *ctx) {
+    m_container->EmitCs<CsFamily::Other>([labelName = dxvk::str::fromws(Name)](MtlContext *ctx) {
       ctx->beginDebugLabel(labelName.c_str());
     });
 
@@ -122,7 +122,7 @@ namespace dxvk {
 
   INT STDMETHODCALLTYPE D3D9UserDefinedAnnotation::EndEvent() {
     D3D9DeviceLock lock = m_container->LockDevice();
-    m_container->EmitCs([](MtlContext *ctx) {
+    m_container->EmitCs<CsFamily::Other>([](MtlContext *ctx) {
       ctx->endDebugLabel();
     });
 
@@ -134,7 +134,7 @@ namespace dxvk {
           D3DCOLOR                Color,
           LPCWSTR                 Name) {
     D3D9DeviceLock lock = m_container->LockDevice();
-    m_container->EmitCs([labelName = dxvk::str::fromws(Name)](MtlContext *ctx) {
+    m_container->EmitCs<CsFamily::Other>([labelName = dxvk::str::fromws(Name)](MtlContext *ctx) {
       ctx->insertDebugLabel(labelName.c_str());
     });
   }

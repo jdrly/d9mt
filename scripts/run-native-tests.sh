@@ -317,6 +317,13 @@ fi
 host screen_test -I driver/d3d9 test/native/screen_test.cpp
 host pso_buffer_layouts_test -I driver/backend test/native/pso_buffer_layouts_test.cpp
 host rt_sample_test -I driver/util test/native/rt_sample_test.cpp
+python3 -I test/native/cs_profile_extract.py driver "$OUT/cs_profile_test.src" || exit 1
+: > "$OUT/cs_profile_test.src/unknwn.h"
+CS_PROFILE=(-g -O1 -DWCHAR=wchar_t -I "$OUT/cs_profile_test.src" -I test/native/stubs test/native/cs_profile_test.cpp
+  driver/cs/dxvk_cs.cpp driver/mtl/mtl_context_stub.cpp)
+# no vptr check: it needs the typeinfo of MtlDevice, whose sources need Wine
+host cs_profile_test -fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=all "${CS_PROFILE[@]}"
+host cs_profile_test_tsan -fsanitize=thread "${CS_PROFILE[@]}"
 host stats_test -I driver/d3d9 test/native/stats_test.cpp
 host split_cause_test -I driver/d3d9 test/native/split_cause_test.cpp
 host split_cause_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/split_cause_test.cpp

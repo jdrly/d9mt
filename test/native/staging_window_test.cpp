@@ -50,6 +50,8 @@ static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { if (g_fail++ < 20) std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
 
 namespace dxvk {
+  using rstats::CsFamily;
+  using rstats::CsDispatch;
 
   using UINT = uint32_t;
   using DWORD = uint32_t;
@@ -91,8 +93,10 @@ namespace dxvk {
     enum class FlushOrigin : uint32_t { ChunkFull, RenderTarget, EndScene, Buffer, Texture, Throttle, Present, Count };
     struct FlushCounts {
       uint64_t flushed[uint32_t(FlushOrigin::Count)] = { };
-      void noteFlushed(FlushOrigin o) { flushed[uint32_t(o)]++; }
-      void noteRefused(FlushOrigin, bool) { }
+      uint64_t total = 0u, refused = 0u, accepted = 0u, declined = 0u;   // the hints' verdicts say what happened
+      void noteFlushed(FlushOrigin o) { flushed[uint32_t(o)]++; CHECK(accepted <= ++total); }
+      void noteRefused(FlushOrigin, bool) { CHECK(++refused == declined); }
+      void noteHint(FlushOrigin, const GpuFlushDecision& d) { (d.accepted() ? accepted : declined)++; }
     };
     int submitCause(FlushOrigin) { return 0; }
   }
@@ -262,6 +266,7 @@ namespace dxvk {
     size_t capacity;
     std::vector<std::function<void (MtlContext*)>> commands;
     bool empty() const { return commands.empty(); }
+    void notePush(CsFamily) { }
     template<typename Cmd> bool push(Cmd& command) {
       if (commands.size() >= capacity)
         return false;
@@ -720,7 +725,7 @@ namespace dxvk {
       CHECK(!t.GetLocked(i));
       t.CreateBuffer();
       if (readsBack(&t, i)) {
-        FlushCsChunk();
+        FlushCsChunk(CsDispatch::Sync);
         while (sim.runCs()) { }
         sim.submit();
         sim.drain();
@@ -753,7 +758,7 @@ namespace dxvk {
       auto& t = *s.texture;
       const MtlExtent3D e = t.GetExtentMip(s.subresource);
       std::fill_n(t.app.begin() + t.offset(s.subresource), e.width * e.height * 2u, value);
-      EmitCs([cImage = t.GetImage(), i = s.subresource, value] (MtlContext* ctx) {
+      EmitCs<CsFamily::Draw>([cImage = t.GetImage(), i = s.subresource, value] (MtlContext* ctx) {
         ctx->sim->open.work.push_back([=] { std::fill(cImage->mem[i].begin(), cImage->mem[i].end(), value); });
       });
     }
@@ -817,12 +822,12 @@ namespace dxvk {
           D3D9BumpFormat().Expand(doubled.data(), expected.data(), e, e.width * 2u, 0u);
           expected = doubled;
         }
-        EmitCs([cImage = t.GetImage(), i, expected] (MtlContext* ctx) { ctx->draw(cImage, i, expected); });
+        EmitCs<CsFamily::Draw>([cImage = t.GetImage(), i, expected] (MtlContext* ctx) { ctx->draw(cImage, i, expected); });
       }
     }
 
     // Runs what was recorded, so that the backend's counts are up to date.
-    uint64_t copies() { FlushCsChunk(); while (sim.runCs()) { } return sim.copies; }
+    uint64_t copies() { FlushCsChunk(CsDispatch::Sync); while (sim.runCs()) { } return sim.copies; }
     uint8_t  copyClass() { copies(); return sim.copyClass; }
     uint64_t mipGens() { copies(); return sim.mipGens; }
     uint64_t recorded() const { return m_stagingMemoryRecorded; }
@@ -839,13 +844,13 @@ namespace dxvk {
 
     void draw(D3D9CommonBuffer& b, size_t offset, size_t size) {
       std::vector<uint8_t> expected(b.app.begin() + offset, b.app.begin() + offset + size);
-      EmitCs([cBuffer = b.GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>(), offset, cExpected = std::move(expected)]
+      EmitCs<CsFamily::Draw>([cBuffer = b.GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>(), offset, cExpected = std::move(expected)]
         (MtlContext* ctx) { ctx->draw(cBuffer, offset, cExpected); });
       if (b.TracksUses())
         b.Tracker().onUse(GetCurrentSequenceNumber());
     }
 
-    void nop() { EmitCs([] (MtlContext*) { }); }
+    void nop() { EmitCs<CsFamily::Other>([] (MtlContext*) { }); }
     void present() { ExecuteFlush(stats::FlushOrigin::Present, false); }
 
     void finish() {
@@ -901,7 +906,7 @@ namespace dxvk {
     uint64_t GetCurrentSequenceNumber() { return m_csSeqNum + (m_csChunk->empty() ? 0u : 1u); }
 
     DxvkCsChunkRef AllocCsChunk() { return std::make_shared<DxvkCsChunk>(DxvkCsChunk { m_chunkCommands, { } }); }
-    void EmitCsChunk(DxvkCsChunkRef&& chunk) { sim.chunks.emplace_back(++m_csSeqNum, std::move(chunk)); }
+    void EmitCsChunk(DxvkCsChunkRef&& chunk, CsDispatch) { sim.chunks.emplace_back(++m_csSeqNum, std::move(chunk)); }
 
     D3D9BufferSlice AllocStagingBuffer(MtlDeviceSize size);
     void ThrottleAllocation(stats::StagingUse Use);

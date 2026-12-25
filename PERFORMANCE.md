@@ -364,8 +364,8 @@ argument.
 
 ## 4. Diagnostics
 
-`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `CAUSE`, `COPY`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER`, `STAGING` and
-`PROF` lines. Off (`unset`, empty, or `0`), they cost one predictable branch per scope; the lock-wait counts add a few
+`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `CAUSE`, `COPY`, `CSPACK`, `CARRY`, `HINT`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER`, `STAGING` and
+`PROF` lines. Off (`unset`, empty, or `0`), they cost one predictable branch per scope and per recorded CS command; the lock-wait counts add a few
 predictable branches on the paths that wait (WaitForResource, the CS sync), none per draw. Set `DXVK_LOG_PATH=<dir>` to get
 them in `<game>_d3d9.log`.
 
@@ -467,6 +467,46 @@ copy could have run before them. It only counts: every copy still ends its pass.
 
 A pass that only independent copies split counts as one pass here: what its first part read still holds a
 copy after its second part. So `independent` is what running all of those copies early would save together.
+
+**`CSPACK`**, **`CARRY`** and **`HINT`** follow with the same `t=` and in the same form (exact totals, zero
+fields left out; fields in `driver/d3d9/d3d9_stats.h`). Together they say what fills the CS chunks, why a full
+chunk's hint flushes, and what that flush does to the open pass.
+
+`CSPACK`, from the chunks the CS thread ran:
+- `<family>=commands/bytes`: `draw`, `geometry` (vertex and index buffers, vertex layout, topology),
+  `constants` (constant buffer ranges, push data), `shader`, `texture` (and samplers), `state` (viewport,
+  scissor, blend, depth-stencil, rasterizer), `target` (render targets, clears, discards), `resource` (uploads,
+  copies, resolves, initialization), `control` (flushes, queries, frame markers, Present), `other` (debug
+  labels, and the API tags only `D9MT_PROFILE` records). A command's bytes include the alignment before it and
+  the data appended to it; a draw appended to an open draw command adds bytes, not a command.
+- `<reason>=chunks/unused bytes`, by why the chunk left: `full`, `flush`, `sync` (a wait for the CS thread),
+  `present`, `inject` (the high-priority queue).
+- All bytes, used and unused, are 16384 per chunk. Commands and used bytes are `PROF`'s `csCmds` and `csKiB`;
+  chunks are its `csChunks` plus `csInject` (`inject`). `PROF`'s window is 256 frames, not a second.
+
+`CARRY`, from the back end: `<origin><outcome>=flushes/with a prefix`, a prefix being work recorded before the
+open pass. The origins are those of `CAUSE`'s `sub…`.
+- `Carried` kept the pass open. The others submitted, by the first reason that holds: `NotDeferrable`,
+  `NoCmdBuf` (nothing to submit), `Off` (early commit or the attachment optimization), `Visit` (a pending visit),
+  `NoPass`, `Encoder` (the pass already has its encoder), `Small` (attachments under 8 MiB), `Cap` (the carries
+  of one serial), `FrameDone` (the GPU had finished the earlier frame). So `Carried` also means that the earlier
+  frame was still running, except with `D9MT_EARLY_COMMIT=always`, which doesn't look.
+- `Carried`, `Cap` and `FrameDone` are `STATS`'s `carried`, `carryCap` and `carryRefused` (there per frame), and
+  the prefixes of `Carried` are `carryPrefix`. An origin's other outcomes, without `NoCmdBuf`, are the `seen` of
+  its `sub…`, except for submits the back end makes itself: `subCarried`, and Present's in `subDrawable`.
+
+`HINT`, from the front end, with `presents=` instead of `frames=`: `<origin><verdict>=requests/promoted/chunks/pending`,
+the origins of `flush<Origin>`. `promoted` counts weak hints evaluated as the strong one refused before them;
+`chunks` (CS chunks since the last flush) and `pending` (submissions not completed) are sums, so divide them by
+the requests.
+- Flushed: `AcceptStrong` (enough chunks for a strong hint), `AcceptLowPending` (fewer than two submissions
+  pending), `AcceptChunkDelta` (more pending, enough chunks for them), `Forced` (not a hint). `AcceptExplicit`
+  and `AcceptCost` don't occur: d9mt sends no such hint and no cost.
+- Refused: `RefuseNoChunk`, `RefuseCap` (the type is above the flush cap), `RefuseHeld` (`frameFlushPacing`),
+  `RefuseStrongDelta` and `RefuseWeakDelta` (too few chunks for the hint), `RefuseBacklog` (too few for the
+  submissions pending).
+- Per origin, the first group is `flush<Origin>`'s `flushed` and the second its `refused`; `RefuseCap` is
+  `flushCapped`.
 
 **`STAGING`**, after `STATS` with the same `t=`, in seconds that charged the staging window
 (`driver/d3d9/d3d9_staging_stats.h`): what the staging throttle (`flushThrottle`, HITCH's `throttle`)

@@ -88,7 +88,7 @@ def main():
     (out / "device_inline.inc").write_text("".join((
         header.block("void EmitCs(Cmd&& command) {", before=1),
         header.block("void EmitStagingCs(", before=1),
-        header.block("void FlushCsChunk() {"),
+        header.block("void FlushCsChunk(CsDispatch Reason) {"),
         header.block("void FlushIfCarried("))))
 
     device = Source(drv / "d3d9/d3d9_device.cpp")
