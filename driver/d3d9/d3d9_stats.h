@@ -180,6 +180,39 @@
 //   A pass that independent copies split counts as one: what it read or wrote before them still holds
 //   later copies.
 //
+// Then, in the same form (exact totals, zero fields left out, long lines cut), CSPACK, CARRY and HINT:
+// what fills the CS chunks, what became of each flush in the back end, and why each hint flushed.
+//
+//   CSPACK t=63 frames=60 | draw=90000/5760000 constants=180000/11520000 state=60000/3840000
+//     full=1260/40320 flush=60/480000 present=120/960000
+//
+//   <family>=commands/bytes   (rstats::CsFamily) the commands the CS thread was about to run, and their
+//               bytes in the chunks, with the alignment before them and the data appended to them (a draw
+//               appended to an open draw command adds bytes only). other: debug labels and
+//               D9MT_PROFILE's own API tags
+//   <dispatch>=chunks/unused bytes   (rstats::CsDispatch) full: the next command didn't fit; flush, sync
+//               (a wait for the CS thread), present; inject: the high-priority queue
+//   All families' bytes and all dispatches' unused bytes add up to 16384 per chunk. The families add up
+//   to PROF's csCmds and csKiB, the dispatches to csChunks and csInject (over PROF's own window).
+//
+//   CARRY t=63 frames=60 | endSceneCarried=60/58 chunkFrameDone=40/40 presentNotDeferrable=60/60
+//
+//   <origin><outcome>=flushes/with a prefix   the origins of CAUSE's sub..., the outcomes of
+//               rstats::CarryOutcome; a prefix is work recorded before the open pass. Carried add up to
+//               carried=, their prefixes to CAUSE's carryPrefix, FrameDone to carryRefused= and Cap to
+//               carryCap=. An origin's others, without NoCmdBuf, are its sub...='s seen; the back end's own
+//               submits (Present's drawable, teardown) are in sub... only
+//
+//   HINT t=63 presents=60 | chunkAcceptLowPending=60/0/360/60 chunkRefuseWeakDelta=300/0/900/300
+//     rtAcceptStrong=60/0/240/60 presentForced=60/0/0/0
+//
+//   <origin><verdict>=requests/promoted/chunks/pending   the origins of flush<Origin>=, the verdicts of
+//               GpuFlushVerdict. promoted: weak hints evaluated as the strong one refused before them;
+//               chunks: CS chunks since the last flush, and pending: submissions not completed, both
+//               summed over the requests (divide by them)
+//   Accept... and Forced (no hint: the flush had to happen) add up to flush<Origin>='s flushed, Refuse...
+//   to its refused, RefuseCap to flushCapped=
+//
 // When the second had restores, a RESTORE line follows with what they were
 // for (mtl/mtl_restore_stats.h); RESTORE-SUMMARY when the device is destroyed.
 //
@@ -198,6 +231,7 @@
 #include <vector>
 
 #include "d3d9_hitch.h"
+#include "../util/util_flush.h"
 #include "../util/util_likely.h"
 #include "../mtl/mtl_render_stats.h"
 #include "../mtl/mtl_restore_stats.h"
@@ -299,6 +333,20 @@ namespace dxvk::stats {
     uint64_t flushed[uint32_t(FlushOrigin::Count)] = { };
     uint64_t refused[uint32_t(FlushOrigin::Count)] = { };
     uint64_t capped = 0u;
+
+    // The hints among them by verdict (the HINT line); the rest of flushed was forced.
+    struct Hint {
+      uint64_t n = 0u, promoted = 0u, chunks = 0u, pending = 0u;
+    };
+    Hint hints[uint32_t(FlushOrigin::Count)][uint32_t(GpuFlushVerdict::Count)];
+
+    void noteHint(FlushOrigin o, const GpuFlushDecision& d) {
+      Hint& h = hints[uint32_t(o)][uint32_t(d.verdict)];
+      h.n++;
+      h.promoted += d.promoted ? 1u : 0u;
+      h.chunks   += d.chunks;
+      h.pending  += d.pending;
+    }
 
     uint64_t chunkRetries() const {
       return flushed[uint32_t(FlushOrigin::ChunkFull)] + refused[uint32_t(FlushOrigin::ChunkFull)];
@@ -406,9 +454,9 @@ namespace dxvk::stats {
   // Fields after "<name> t=<t> frames=<frames> |", in as many lines as they need.
   class FieldLines {
   public:
-    FieldLines(const char* name, double t, uint64_t frames) {
+    FieldLines(const char* name, double t, uint64_t frames, const char* unit = "frames") {
       char buf[128];
-      std::snprintf(buf, sizeof(buf), "%s t=%.0f frames=%llu |", name, t, (unsigned long long)frames);
+      std::snprintf(buf, sizeof(buf), "%s t=%.0f %s=%llu |", name, t, unit, (unsigned long long)frames);
       m_head = buf;
       lines.push_back(m_head);
     }
@@ -425,6 +473,18 @@ namespace dxvk::stats {
       std::snprintf(buf, sizeof(buf), " %s%s=%llu/%llu/%llu/%llu", name, suffix, (unsigned long long)a,
         (unsigned long long)b, (unsigned long long)c, (unsigned long long)d);
       append(buf);
+    }
+    // " <name>=a/b", unless both are zero.
+    void two(const char* name, const char* suffix, uint64_t a, uint64_t b) {
+      if (!(a | b))
+        return;
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), " %s%s=%llu/%llu", name, suffix, (unsigned long long)a, (unsigned long long)b);
+      append(buf);
+    }
+    // The lines, or none without a field.
+    std::vector<std::string> taken() const {
+      return lines.back() == m_head ? std::vector<std::string>() : lines;
     }
     std::vector<std::string> lines;
   private:
@@ -511,6 +571,69 @@ namespace dxvk::stats {
     return out.lines;
   }
 
+  // The CSPACK line of the same counters.
+  inline std::vector<std::string> csPackLines(double t, const uint64_t (&d)[rstats::Count]) {
+    static constexpr const char* kFamilies[] = {
+      "draw", "geometry", "constants", "shader", "texture", "state", "target", "resource", "control", "other"
+    };
+    static_assert(sizeof(kFamilies) / sizeof(kFamilies[0]) == uint32_t(rstats::CsFamily::Count));
+    static constexpr const char* kDispatches[] = { "full", "flush", "sync", "present", "inject" };
+    static_assert(sizeof(kDispatches) / sizeof(kDispatches[0]) == uint32_t(rstats::CsDispatch::Count));
+
+    FieldLines out("CSPACK", t, d[rstats::Frames]);
+    for (uint32_t i = 0u; i < uint32_t(rstats::CsFamily::Count); i++)
+      out.two(kFamilies[i], "", d[rstats::CsPacked + i * 2u], d[rstats::CsPacked + i * 2u + 1u]);
+    for (uint32_t i = 0u; i < uint32_t(rstats::CsDispatch::Count); i++)
+      out.two(kDispatches[i], "", d[rstats::CsDispatched + i * 2u], d[rstats::CsDispatched + i * 2u + 1u]);
+    return out.taken();
+  }
+
+  // The CARRY line of the same counters.
+  inline std::vector<std::string> carryLines(double t, const uint64_t (&d)[rstats::Count]) {
+    static constexpr const char* kOrigins[] = {
+      "chunk", "rt", "ds", "endScene", "tex", "buf", "throttle", "wait", "query", "present", "other",
+      "init", "drawable", "carried"
+    };
+    static_assert(sizeof(kOrigins) / sizeof(kOrigins[0]) == rstats::kSubmitCauseCount);
+    static constexpr const char* kOutcomes[] = {
+      "Carried", "NotDeferrable", "NoCmdBuf", "Off", "Visit", "NoPass", "Encoder", "Small", "Cap", "FrameDone"
+    };
+    constexpr uint32_t outcomes = uint32_t(rstats::CarryOutcome::Count);
+    static_assert(sizeof(kOutcomes) / sizeof(kOutcomes[0]) == outcomes);
+
+    FieldLines out("CARRY", t, d[rstats::Frames]);
+    for (uint32_t i = 0u; i < rstats::kSubmitCauseCount * outcomes; i++)
+      out.two(kOrigins[i / outcomes], kOutcomes[i % outcomes], d[rstats::CarryOutcomes + i * 2u], d[rstats::CarryOutcomes + i * 2u + 1u]);
+    return out.taken();
+  }
+
+  // The HINT line: the front end's flush requests between two copies of its counts.
+  inline std::vector<std::string> hintLines(double t, uint64_t presents, const FlushCounts& now, const FlushCounts& last) {
+    static constexpr const char* kOrigins[] = {
+      "chunk", "rt", "ds", "endScene", "tex", "buf", "throttle", "wait", "query", "present", "other"
+    };
+    static_assert(sizeof(kOrigins) / sizeof(kOrigins[0]) == uint32_t(FlushOrigin::Count));
+    static constexpr const char* kVerdicts[] = {
+      "AcceptExplicit", "AcceptStrong", "AcceptLowPending", "AcceptChunkDelta", "AcceptCost",
+      "RefuseNoChunk", "RefuseCap", "RefuseHeld", "RefuseStrongDelta", "RefuseWeakDelta", "RefuseBacklog"
+    };
+    static_assert(sizeof(kVerdicts) / sizeof(kVerdicts[0]) == uint32_t(GpuFlushVerdict::Count));
+
+    FieldLines out("HINT", t, presents, "presents");
+    for (uint32_t o = 0u; o < uint32_t(FlushOrigin::Count); o++) {
+      uint64_t forced = now.flushed[o] - last.flushed[o];
+      for (uint32_t v = 0u; v < uint32_t(GpuFlushVerdict::Count); v++) {
+        const FlushCounts::Hint& a = now.hints[o][v];
+        const FlushCounts::Hint& b = last.hints[o][v];
+        out.four(kOrigins[o], kVerdicts[v], a.n - b.n, a.promoted - b.promoted, a.chunks - b.chunks, a.pending - b.pending);
+        if (GpuFlushVerdict(v) <= GpuFlushVerdict::Cost)
+          forced -= a.n - b.n;
+      }
+      out.four(kOrigins[o], "Forced", forced, 0u, 0u, 0u);
+    }
+    return out.taken();
+  }
+
   class Window {
 
   public:
@@ -538,7 +661,7 @@ namespace dxvk::stats {
     struct Lines {
       std::string stats;
       std::string elig;
-      std::vector<std::string> causes;   // CAUSE, then COPY
+      std::vector<std::string> causes;   // CAUSE, COPY, CSPACK, CARRY, HINT
     };
 
     Lines take(uint64_t nowNs, const rstats::Snapshot& rs, const CompileTotals& ct, const Extra& extra,
@@ -600,8 +723,8 @@ namespace dxvk::stats {
       };
       const double pn = n ? double(n) : 1.0;
       Lines lines { buf, {}, causeLines(t, d) };
-      for (std::string& line : copyLines(t, d))
-        lines.causes.push_back(std::move(line));
+      for (auto& more : { copyLines(t, d), csPackLines(t, d), carryLines(t, d), hintLines(t, n, fc, m_fc) })
+        lines.causes.insert(lines.causes.end(), more.begin(), more.end());
       for (uint32_t i = 0u; i < uint32_t(FlushOrigin::Count); i++) {
         std::snprintf(buf, sizeof(buf), "%s flush%s=%.1f/%.1f", i ? "" : " |", kOrigins[i],
           double(fc.flushed[i] - m_fc.flushed[i]) / pn, double(fc.refused[i] - m_fc.refused[i]) / pn);

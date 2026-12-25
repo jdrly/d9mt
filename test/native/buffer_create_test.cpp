@@ -26,6 +26,7 @@
 
 #include "../../driver/backend/wmt_handle.h"
 #include "../../driver/d3d9/d3d9_buffer_tracking.h"
+#include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/mtl/mtl_resource.h"
 #include "../../driver/util/util_error.h"
 #include "../../driver/util/util_likely.h"
@@ -96,6 +97,7 @@ namespace dxvk::backend::lifetime {
 // ---- the backend -------------------------------------------------------------------------
 
 namespace dxvk {
+  using rstats::CsFamily;
   struct Logger {
     static void warn(const std::string&) { }
     static void err(const std::string&) { }
@@ -306,7 +308,7 @@ namespace dxvk {
     void InitDeviceLocalBuffer(MtlBufferSlice Slice);
     void InitHostVisibleBuffer(MtlBufferSlice Slice);
     void ThrottleAllocationLocked() { }
-    template<typename Cmd> void EmitCs(Cmd&& command) {
+    template<CsFamily, typename Cmd> void EmitCs(Cmd&& command) {
       if (refuses)
         throw DxvkError("refused");
       calls++;

@@ -148,6 +148,7 @@ namespace dxvk::backend {
     void endDebugLabel() override;
     void insertDebugLabel(const char* label) override;
     void setApiTag(uint32_t api) override;
+    void noteCsChunk(const rstats::CsTally& tally, size_t slack) override;
 
     void setPresenter(Rc<MtlPresenter> presenter) { m_presenter = std::move(presenter); }
 
@@ -654,7 +655,8 @@ namespace dxvk::backend {
     bool commitRecorded();
     void abandonRecording();
     void commitPrefix();
-    bool carryOpenPass();
+    void carryOpenPass();
+    rstats::CarryOutcome judgeCarry();
     void completeCarry();
     static constexpr uint32_t kMaxCarriesPerSerial = 2u;
     bool     m_earlyCommit         = false;       // D9MT_EARLY_COMMIT (default on with attOpt)

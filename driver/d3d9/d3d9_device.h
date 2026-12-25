@@ -1039,7 +1039,7 @@ namespace dxvk {
       if (likely(!hitch::g_enabled) || api == m_profApi)
         return;
       m_profApi = api;
-      EmitCs([cApi = uint32_t(api)] (MtlContext* ctx) {
+      EmitCs<CsFamily::Other>([cApi = uint32_t(api)] (MtlContext* ctx) {
         ctx->setApiTag(cApi);
       });
     }
@@ -1193,11 +1193,13 @@ namespace dxvk {
             DxvkCsChunkRef&&            Chunk,
             bool                        Synchronize);
 
-    template<typename Fn>
+    template<CsFamily Family, typename Fn>
     void InjectCs(
             Fn&&                        Command) {
       auto chunk = AllocCsChunk();
       chunk->push(std::move(Command));
+      if (unlikely(hitch::g_enabled))
+        chunk->notePush(Family);
 
       InjectCsChunk(std::move(chunk), false);
     }
@@ -1223,7 +1225,7 @@ namespace dxvk {
 
   private:
 
-    template<bool AllowFlush = true, typename Cmd>
+    template<CsFamily Family, bool AllowFlush = true, typename Cmd>
     void EmitCs(Cmd&& command) {
       if (unlikely(m_csDataType != D3D9CmdType::None)) {
         m_csData = nullptr;
@@ -1231,7 +1233,7 @@ namespace dxvk {
       }
 
       if (unlikely(!m_csChunk->push(command))) {
-        EmitCsChunk(std::move(m_csChunk));
+        EmitCsChunk(std::move(m_csChunk), CsDispatch::Full);
         m_csChunk = AllocCsChunk();
 
         if constexpr (AllowFlush)
@@ -1239,6 +1241,9 @@ namespace dxvk {
 
         m_csChunk->push(command);
       }
+
+      if (unlikely(hitch::g_enabled))
+        m_csChunk->notePush(Family);
     }
 
     /* The command that uses what was just charged to the staging window (a staging slice's copy,
@@ -1246,7 +1251,7 @@ namespace dxvk {
      * flushes before it pushes the command when the chunk is full. */
     template<typename Cmd>
     void EmitStagingCs(stats::StagingUse Use, MtlDeviceSize Requested, Cmd&& command) {
-      EmitCs(std::forward<Cmd>(command));
+      EmitCs<CsFamily::Resource>(std::forward<Cmd>(command));
 
       const MtlDeviceSize recorded = GetStagingMemoryStatistics().allocated;
       if (unlikely(hitch::g_enabled))
@@ -1254,13 +1259,13 @@ namespace dxvk {
       m_stagingMemoryRecorded = recorded;
     }
 
-    template<typename M, bool AllowFlush = true, typename Cmd>
+    template<CsFamily Family, typename M, bool AllowFlush = true, typename Cmd>
     DxvkCsDataBlock* EmitCsCmd(D3D9CmdType type, size_t count, Cmd&& command) {
       m_csDataType = type;
       m_csData = m_csChunk->pushCmd<M, Cmd>(command, count);
 
       if (unlikely(!m_csData)) {
-        EmitCsChunk(std::move(m_csChunk));
+        EmitCsChunk(std::move(m_csChunk), CsDispatch::Full);
         m_csChunk = AllocCsChunk();
 
         if constexpr (AllowFlush)
@@ -1269,14 +1274,17 @@ namespace dxvk {
         m_csData = m_csChunk->pushCmd<M, Cmd>(command, count);
       }
 
+      if (unlikely(hitch::g_enabled))
+        m_csChunk->notePush(Family);
+
       return m_csData;
     }
 
-    void EmitCsChunk(DxvkCsChunkRef&& chunk);
+    void EmitCsChunk(DxvkCsChunkRef&& chunk, CsDispatch Reason);
 
-    void FlushCsChunk() {
+    void FlushCsChunk(CsDispatch Reason) {
       if (likely(!m_csChunk->empty())) {
-        EmitCsChunk(std::move(m_csChunk));
+        EmitCsChunk(std::move(m_csChunk), Reason);
         m_csChunk = AllocCsChunk();
       }
     }

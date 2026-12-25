@@ -7,9 +7,11 @@
 #include "../backend/mtl_profiler_scope.h"
 #include <unistd.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -96,13 +98,20 @@ struct FlushFrames {
   FlushFrames(bool flushCap, bool paced)
   : tracker(flushCap ? GpuFlushType::ImplicitStrongHint : GpuFlushType::ImplicitWeakHint), pacer(paced) { }
 
-  void flush(Origin origin) {
+  void flush(Origin origin) {   // the device's ExecuteFlush
     counts.noteFlushed(origin);
     pacer.noteFlush(origin);
     tracker.notifyFlush(++chunk, ++submission);
   }
   void consider(GpuFlushType type, Origin origin) {
-    if (!pacer.hold(type, origin) && tracker.considerFlush(type, chunk, uint32_t(submission), 0u))
+    GpuFlushDecision decision;
+    const bool held  = pacer.hold(type, origin);
+    const bool flushes = !held && tracker.considerFlush(type, chunk, uint32_t(submission), 0u, &decision);
+    if (held)
+      decision = tracker.describe(GpuFlushVerdict::Held, chunk, uint32_t(submission));
+    CHECK(decision.accepted() == flushes);
+    counts.noteHint(origin, decision);
+    if (flushes)
       flush(origin);
     else
       counts.noteRefused(origin, false);
@@ -201,6 +210,173 @@ static void testFlushPacing() {
   }
 }
 
+// GpuFlushTracker::considerFlush as it was before it had verdicts.
+struct PlainTracker {
+  GpuFlushType maxType, missed = GpuFlushType::None;
+  uint64_t chunk = 0u, submission = 0u;
+  bool consider(GpuFlushType type, uint64_t chunkId, uint32_t complete, uint64_t cost) {
+    const uint32_t chunks = uint32_t(chunkId - chunk);
+    if (!chunks)
+      return false;
+    if (type > maxType)
+      return cost >= 1500u;
+    type = std::min(type, missed);
+    if (type != GpuFlushType::ImplicitSynchronization)
+      missed = type;
+    if (type == GpuFlushType::ExplicitFlush)
+      return true;
+    if (type == GpuFlushType::ImplicitStrongHint)
+      return chunks >= 3u;
+    if (type == GpuFlushType::ImplicitWeakHint && chunks < 6u)
+      return false;
+    const uint32_t pending = uint32_t(submission - complete);
+    return pending < 2u || chunks >= std::min(20u, pending * 3u);
+  }
+};
+
+static void testFlushVerdicts() {
+  using Verdict = GpuFlushVerdict;
+  constexpr auto Weak = GpuFlushType::ImplicitWeakHint, Strong = GpuFlushType::ImplicitStrongHint,
+    Sync = GpuFlushType::ImplicitSynchronization, Explicit = GpuFlushType::ExplicitFlush;
+  // One hint, chunks after the last flush, with pending submissions.
+  const auto one = [] (GpuFlushType type, uint32_t chunks, uint32_t pending, Verdict verdict,
+                       GpuFlushType cap = GpuFlushType::ImplicitWeakHint, uint64_t cost = 0u) {
+    GpuFlushTracker tracker(cap);
+    tracker.notifyFlush(100u, 50u);
+    GpuFlushDecision d;
+    const bool flushed = tracker.considerFlush(type, 100u + chunks, 50u - pending, cost, &d);
+    CHECK(d.verdict == verdict && d.accepted() == flushed && !d.promoted);
+    CHECK(d.chunks == chunks && d.pending == pending);
+  };
+  one(Explicit, 1u, 9u, Verdict::Explicit);
+  one(Strong, 3u, 9u, Verdict::Strong);
+  one(Strong, 2u, 0u, Verdict::StrongDelta);
+  one(Weak, 5u, 0u, Verdict::WeakDelta);
+  one(Weak, 6u, 1u, Verdict::LowPending);
+  one(Weak, 8u, 3u, Verdict::Backlog);
+  one(Weak, 9u, 3u, Verdict::ChunkDelta);
+  one(Weak, 19u, 30u, Verdict::Backlog);
+  one(Weak, 20u, 30u, Verdict::ChunkDelta);
+  one(Sync, 1u, 1u, Verdict::LowPending);
+  one(Sync, 5u, 2u, Verdict::Backlog);
+  one(Sync, 6u, 2u, Verdict::ChunkDelta);
+  one(Weak, 0u, 0u, Verdict::NoChunk);
+  one(Weak, 0u, 0u, Verdict::Cap, Strong);
+  one(Weak, 30u, 0u, Verdict::Cap, Strong);
+  one(Weak, 30u, 0u, Verdict::Cost, Strong, GpuCostEstimate::MaxCostPerSubmission);
+
+  // A refused strong hint promotes the weak ones after it, until a flush.
+  GpuFlushTracker t(Weak);
+  GpuFlushDecision d;
+  CHECK(!t.considerFlush(Strong, 1u, 0u, 0u, &d) && d.verdict == Verdict::StrongDelta && !d.promoted);
+  CHECK(!t.considerFlush(Strong, 2u, 0u, 0u, &d) && d.verdict == Verdict::StrongDelta && !d.promoted);
+  CHECK(!t.considerFlush(Weak, 2u, 0u, 0u, &d) && d.verdict == Verdict::StrongDelta && d.promoted);
+  CHECK(t.considerFlush(Sync, 2u, 0u, 0u, &d) && d.verdict == Verdict::LowPending && !d.promoted);
+  CHECK(t.considerFlush(Weak, 3u, 0u, 0u, &d) && d.verdict == Verdict::Strong && d.promoted);
+  t.notifyFlush(3u, 1u);
+  CHECK(!t.considerFlush(Weak, 6u, 0u, 0u, &d) && d.verdict == Verdict::WeakDelta && !d.promoted);
+
+  // Asking for the verdict changes no answer.
+  std::mt19937 rng(1u);
+  for (GpuFlushType cap : { Weak, Strong, Explicit }) {
+    GpuFlushTracker with(cap), without(cap);
+    PlainTracker plain { cap };
+    uint64_t chunk = 0u, submission = 0u, complete = 0u;
+    for (int i = 0; i < 200000; i++) {
+      chunk += rng() % 3u;
+      complete += rng() % 8u == 0u && complete < submission ? 1u : 0u;
+      const GpuFlushType type = GpuFlushType(rng() % 16u ? 1u + rng() % 3u : 0u);
+      const uint64_t cost = rng() % 32u ? 0u : 1500u;
+      const bool flushed = plain.consider(type, chunk, uint32_t(complete), cost);
+      CHECK(with.considerFlush(type, chunk, uint32_t(complete), cost, &d) == flushed && d.accepted() == flushed);
+      CHECK(without.considerFlush(type, chunk, uint32_t(complete), cost) == flushed);
+      CHECK(with.getPendingType() == plain.missed && without.getPendingType() == plain.missed);
+      if (flushed) {
+        with.notifyFlush(chunk, ++submission);
+        without.notifyFlush(chunk, submission);
+        plain.chunk = chunk;
+        plain.submission = submission;
+        plain.missed = GpuFlushType::None;
+      }
+    }
+  }
+}
+
+// The HINT line, and the verdicts against the counts STATS prints.
+static void testHintLine() {
+  using Origin = stats::FlushOrigin;
+  for (bool cap : { true, false }) {
+    for (bool paced : { true, false }) {
+      FlushFrames f(cap, paced);
+      for (int i = 0; i < 4; i++)
+        f.frame();
+      f.flush(Origin::Wait);
+      uint64_t capped = 0u, held = 0u;
+      for (uint32_t o = 0u; o < uint32_t(Origin::Count); o++) {
+        uint64_t accepted = 0u, refused = 0u;
+        for (uint32_t v = 0u; v < uint32_t(GpuFlushVerdict::Count); v++) {
+          const auto& h = f.counts.hints[o][v];
+          (GpuFlushDecision { GpuFlushVerdict(v) }.accepted() ? accepted : refused) += h.n;
+          capped += GpuFlushVerdict(v) == GpuFlushVerdict::Cap  ? h.n : 0u;
+          held   += GpuFlushVerdict(v) == GpuFlushVerdict::Held ? h.n : 0u;
+        }
+        const bool forced = Origin(o) == Origin::Present || Origin(o) == Origin::Wait;
+        CHECK(refused == f.counts.refused[o]);
+        CHECK(forced ? accepted == 0u && f.counts.flushed[o] != 0u : accepted == f.counts.flushed[o]);
+      }
+      CHECK((capped != 0u) == cap && (held != 0u) == paced);
+    }
+  }
+
+  stats::FlushCounts last, now;
+  last.noteFlushed(Origin::Present);
+  last.noteHint(Origin::ChunkFull, { GpuFlushVerdict::Backlog, false, 7u, 3u });
+  now = last;
+  CHECK(stats::hintLines(1.0, 60u, now, last).empty());
+  now.noteHint(Origin::ChunkFull, { GpuFlushVerdict::Strong, true, 4u, 2u });
+  now.noteHint(Origin::ChunkFull, { GpuFlushVerdict::Strong, false, 3u, 1u });
+  now.noteFlushed(Origin::ChunkFull);
+  now.noteFlushed(Origin::ChunkFull);
+  now.noteHint(Origin::EndScene, { GpuFlushVerdict::StrongDelta, false, 2u, 0u });
+  now.noteRefused(Origin::EndScene, false);
+  now.noteFlushed(Origin::Present);
+  const auto lines = stats::hintLines(2.0, 60u, now, last);
+  CHECK(lines.size() == 1u && lines[0] == "HINT t=2 presents=60 | chunkAcceptStrong=2/1/7/3"
+    " endSceneRefuseStrongDelta=1/0/2/0 presentForced=1/0/0/0");
+}
+
+static void testPackAndCarryLines() {
+  uint64_t d[rstats::Count] = { };
+  CHECK(stats::csPackLines(1.0, d).empty() && stats::carryLines(1.0, d).empty());
+  d[rstats::Frames] = 2u;
+  rstats::CsTally tally;
+  tally.note(rstats::CsFamily::Draw, 1u, 48u);
+  tally.note(rstats::CsFamily::State, 1u, 80u);
+  tally.note(rstats::CsFamily::Draw, 0u, 100u);
+  tally.reason = rstats::CsDispatch::Full;
+  rstats::countCsChunk(d, tally, 16384u - 100u);
+  auto lines = stats::csPackLines(1.0, d);
+  CHECK(lines.size() == 1u && lines[0] == "CSPACK t=1 frames=2 | draw=1/68 state=1/32 full=1/16284");
+  rstats::countCarry(d, rstats::Cause::SubmitEndScene, rstats::CarryOutcome::Carried, true);
+  rstats::countCarry(d, rstats::Cause::SubmitEndScene, rstats::CarryOutcome::Carried, false);
+  rstats::countCarry(d, rstats::Cause::SubmitCarried, rstats::CarryOutcome::FrameDone, true);
+  lines = stats::carryLines(1.0, d);
+  CHECK(lines.size() == 1u && lines[0] == "CARRY t=1 frames=2 | endSceneCarried=2/1 carriedFrameDone=1/1");
+  // every field at its longest: each once, in lines the log keeps whole
+  for (uint64_t& v : d)
+    v = ~0ull;
+  stats::FlushCounts all;
+  for (auto& o : all.hints) for (auto& h : o) h = { ~0ull, ~0ull, ~0ull, ~0ull };
+  size_t fields = 0u;
+  for (const auto& more : { stats::csPackLines(1e6, d), stats::carryLines(1e6, d), stats::hintLines(1e6, 1u, all, { }) }) {
+    for (const std::string& line : more) {
+      CHECK(line.size() <= stats::kCauseLineMax);
+      fields += std::count(line.begin(), line.end(), '=') - 2u;
+    }
+  }
+  CHECK(fields == 15u + 14u * 10u + 11u * 12u);
+}
+
 static void checkLines(const stats::Window::Lines& lines) {
   std::printf("%s\n%s\n", lines.stats.c_str(), lines.elig.c_str());
   CHECK(lines.stats.size() + hitch::stampSuffix("23:59:59.999").size() < 960);
@@ -217,6 +393,9 @@ int main(int, char** argv) {
     return 1;
   }
   testFlushPacing();
+  testFlushVerdicts();
+  testHintLine();
+  testPackAndCarryLines();
   constexpr uint64_t ms = 1000000u;
   stats::Window w;
   uint64_t t = 5000u * ms;

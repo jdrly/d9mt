@@ -7,6 +7,7 @@
 //
 // Header-only and dependency-free (test/native/stats_test.cpp).
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -40,6 +41,7 @@ namespace dxvk::rstats {
     return c < Cause::None ? 1u << uint32_t(c) : 0u;
   }
   static_assert(uint32_t(Cause::None) < 32u);
+  constexpr uint32_t kSubmitCauseCount = uint32_t(Cause::XferBuffer);
 
   constexpr uint32_t kSubmitCauses = causeBit(Cause::XferBuffer) - 1u;
   constexpr uint32_t kXferCauses   = (causeBit(Cause::ClearColor) - 1u) & ~kSubmitCauses;
@@ -123,6 +125,63 @@ namespace dxvk::rstats {
     Count
   };
 
+  // What a CS command is for (the CSPACK line): every call that records one names it.
+  enum class CsFamily : uint8_t {
+    Draw = 0,      // draws, and the arguments appended to an open draw command
+    Geometry,      // vertex and index buffers, the vertex layout, the topology
+    Constants,     // constant buffer ranges and their uploads, push data
+    Shader,
+    Texture,       // textures and samplers
+    State,         // viewport, scissor, blend, depth-stencil, rasterizer, multisample
+    Target,        // render targets, clears, discards, the barriers of a feedback loop
+    Resource,      // uploads, copies, blits, resolves, mips, renames, initialization
+    Control,       // flushes, queries, frame begin and end, Present
+    Other,         // debug labels, and D9MT_PROFILE's own API tags
+    Count
+  };
+
+  // Why a CS chunk went to the CS thread.
+  enum class CsDispatch : uint8_t {
+    Full = 0,      // the next command didn't fit
+    Flush,         // a flush
+    Sync,          // a wait for the CS thread
+    Present,       // Present's flush, or its present command
+    Inject,        // the high-priority queue: initialization, latency tracking
+    Count
+  };
+
+  // One CS chunk's bytes and commands by family, kept in the chunk: its producer counts, then the CS
+  // thread adds it to its totals. Alignment before a command and data appended to it count with it, so
+  // the families add up to the chunk's used bytes.
+  struct CsTally {
+    uint16_t   bytes[uint32_t(CsFamily::Count)]    = { };
+    uint16_t   commands[uint32_t(CsFamily::Count)] = { };
+    uint16_t   used   = 0u;
+    CsDispatch reason = CsDispatch::Inject;
+
+    void note(CsFamily family, uint32_t count, size_t chunkBytes) {
+      bytes[uint32_t(family)]    += uint16_t(chunkBytes - used);
+      commands[uint32_t(family)] += uint16_t(count);
+      used = uint16_t(chunkBytes);
+    }
+  };
+
+  // What became of a flush that reached the back end (the CARRY line): the first that holds. All but
+  // Carried submit.
+  enum class CarryOutcome : uint32_t {
+    Carried = 0,
+    NotDeferrable,   // the flush has to submit
+    NoCmdBuf,        // nothing to submit: advances no serial
+    Off,             // early commit or the attachment optimization is off
+    Visit,           // a visit to other targets is pending over the open pass
+    NoPass,          // no pass open
+    Encoder,         // the pass has its encoder
+    Small,           // the pass's attachments are below kEarlyCommitMinBytes
+    Cap,             // kMaxCarriesPerSerial reached
+    FrameDone,       // the GPU has finished the earlier frame
+    Count
+  };
+
   enum CopyField : uint32_t { CopyCount = 0, CopyBytes, CopySplits, CopySplitBytes, CopyFields };
 
   enum Counter : uint32_t {
@@ -186,7 +245,10 @@ namespace dxvk::rstats {
     CopyMixed        = CopyVerdicts + uint32_t(CopyVerdict::Count) * CopyFields,  // [MixedSubmit, MixedXfer][independent, held back][splits, bytes]
     CopySides        = CopyMixed + 8u,                         // CopyVerdicts again, by [CopySide][all, independent]
     CopyEnd          = CopySides + CopySideCount * 2u * CopyFields,
-    Count            = CopyEnd
+    CsPacked         = CopyEnd,                                // [CsFamily][commands, bytes]
+    CsDispatched     = CsPacked + uint32_t(CsFamily::Count) * 2u,         // [CsDispatch][chunks, unused bytes]
+    CarryOutcomes    = CsDispatched + uint32_t(CsDispatch::Count) * 2u,   // [submit Cause][CarryOutcome][flushes, those with a prefix]
+    Count            = CarryOutcomes + kSubmitCauseCount * uint32_t(CarryOutcome::Count) * 2u
   };
 
   struct Snapshot {
@@ -378,6 +440,26 @@ namespace dxvk::rstats {
     bool     m_synced     = false;
 
   };
+
+  inline void countCsChunk(uint64_t (&rs)[Count], const CsTally& tally, size_t slack) {
+    for (uint32_t i = 0u; i < uint32_t(CsFamily::Count); i++) {
+      rs[CsPacked + i * 2u]      += tally.commands[i];
+      rs[CsPacked + i * 2u + 1u] += tally.bytes[i];
+    }
+    const uint32_t at = CsDispatched + uint32_t(tally.reason) * 2u;
+    rs[at]++;
+    rs[at + 1u] += slack;
+  }
+
+  // prefix: the command buffer holds work recorded before the open pass.
+  inline void countCarry(uint64_t (&rs)[Count], Cause origin, CarryOutcome outcome, bool prefix) {
+    const uint32_t at = CarryOutcomes + (uint32_t(origin) * uint32_t(CarryOutcome::Count) + uint32_t(outcome)) * 2u;
+    rs[at]++;
+    rs[at + 1u] += prefix ? 1u : 0u;
+    rs[FlushesCarried] += outcome == CarryOutcome::Carried   ? 1u : 0u;
+    rs[CarryRefused]   += outcome == CarryOutcome::FrameDone ? 1u : 0u;
+    rs[CarryCapped]    += outcome == CarryOutcome::Cap       ? 1u : 0u;
+  }
 
   inline void countDrawArgs(bool enabled, uint64_t (&rs)[Count], uint32_t count) {
     if (enabled)

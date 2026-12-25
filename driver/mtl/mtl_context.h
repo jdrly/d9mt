@@ -231,6 +231,9 @@ namespace dxvk {
     // (rstore::Api), for the RESTORE attribution. A no-op where unsupported.
     virtual void setApiTag(uint32_t api);
 
+    // D9MT_PROFILE: a CS chunk about to run, and the bytes it left unused.
+    virtual void noteCsChunk(const rstats::CsTally& tally, size_t slack);
+
   private:
 
     Rc<MtlDevice> m_device;

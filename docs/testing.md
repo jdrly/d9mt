@@ -138,6 +138,11 @@ the run, and so does any failing or unbuildable test (exit status 1).
 copies and pass ends against a fake encoder and checks the `COPY` line of `D9MT_PROFILE`. In random sequences
 every copy it calls independent is moved before its pass, and each draw must still read the same contents.
 
+Three tests there check the counters of `CSPACK`, `HINT` and `CARRY`: `cs_profile_test` (ASan/UBSan and TSan)
+fills the driver's own chunks through the front end's emitters with `D9MT_PROFILE` off and on, and compares where
+they are cut and the totals with `PROF`'s; `stats_test` checks `GpuFlushTracker`'s verdicts and that asking for
+them changes no answer; `commit_guard_test` runs every carry outcome for every origin through the driver's own flush.
+
 ## MetalFX present
 
 The commit guard in `scripts/test-residency.sh` tests switch parsing, slot reuse,
