@@ -8,10 +8,10 @@
 # main starts.
 name: arm64 builds
 
+# Pull requests and pushes to main run .depot/workflows/arm64-builds.yml on Depot CI, which also
+# publishes. This copy is a fallback started by hand, and its publish-arm64 never runs. Change both.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
