@@ -1071,7 +1071,7 @@ namespace dxvk {
           cPresenter->markScreenBreak();
         if (unlikely(cOverlay != nullptr))
           cOverlay->reset();
-        ctx->flushCommandList("present-skipped-not-visible", nullptr);
+        ctx->flushCommandList("present-skipped-not-visible", nullptr, false, rstats::Cause::SubmitDrawable);
         cPresenter->signalFrameLatency(cFrameId);
         if (cSignal != nullptr)
           cSignal->signal(cFrameId);
@@ -1086,7 +1086,7 @@ namespace dxvk {
           cPresenter->markScreenBreak();
         if (unlikely(cOverlay != nullptr))
           cOverlay->reset();
-        ctx->flushCommandList("present-skipped-no-drawable", nullptr);
+        ctx->flushCommandList("present-skipped-no-drawable", nullptr, false, rstats::Cause::SubmitDrawable);
         cPresenter->signalFrameLatency(cFrameId);
         if (cSignal != nullptr)
           cSignal->signal(cFrameId);

@@ -69,7 +69,8 @@ namespace dxvk::backend {
 
     void beginRecording() override;
     void endFrame() override;
-    void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false) override;
+    void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false,
+                          rstats::Cause origin = rstats::Cause::SubmitOther) override;
     void synchronizeWsi(MtlPresenterSync sync) override;
 
     void bindShader(MtlShaderStage stage, Rc<MtlShaderFunction>&& fn) override;
@@ -262,8 +263,9 @@ namespace dxvk::backend {
       uint8_t  writtenMask = 0u;   // aspects (AttSlot index bits) a draw may have written
       bool     discardDs = false;  // the depth-stencil is discarded right after the pass
       uint8_t  discardMask = 0u;   // aspects (AttSlot index bits) a full clear overwrites right after the pass
-      // D9MT_PROFILE: m_currentSerial / m_splitXfers / m_splitClears when the pass started (splitCheck)
-      uint64_t openSerial = 0u, openXfers = 0u, openClears = 0u;
+      // D9MT_PROFILE: m_split's causes when the pass started (splitCheck), and the part-surface
+      // depth/stencil clears of these targets, inside the pass or not, no later draw has sampled
+      uint32_t openCauses = 0u, clearsIn = 0u, clearsOut = 0u;
     };
 
     Rc<MtlDeviceImpl>  m_device;
@@ -484,6 +486,9 @@ namespace dxvk::backend {
     bool clearDepthStencilInPass(const Rc<MtlTextureView>& view, const WMTViewport& vp,
                                  const WMTScissorRect& sc, bool clearDepth, bool clearStencil,
                                  obj_handle_t dsso, uint32_t stencilRef, float depth);
+    bool rejectInpassClear(rstats::InpassReject why);
+    uint32_t noteClear(const MtlTextureView* view, bool ds, bool rect);   // D9MT_PROFILE: counts and returns its shape
+    void noteSampledClears();
     void resolveDepthStencil(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
                              const MtlResolveRegion& region, const MtlFormatInfo* fi,
                              MtlResolveMode depthMode);
@@ -492,7 +497,8 @@ namespace dxvk::backend {
     obj_handle_t newRenderEncoder(obj_handle_t cmdbuf, WMTRenderPassInfo* info);
     void materializePass();
     void flushPendingClears();
-    void closePass();
+    // `cause`: what ends it, for D9MT_PROFILE's counters only.
+    void closePass(rstats::Cause cause = rstats::Cause::None);
     void flushCmdChunk();
 
     // Attachment load/store optimization (mtl_attachment_opt.h). Off with
@@ -518,7 +524,7 @@ namespace dxvk::backend {
     __attribute__((noinline, cold)) void closeIfDrawingSamplesDs();
     static bool  foldClear(PendingPass& p, const Rc<MtlTextureView>& view, MtlAspectMask clear,
                            const MtlClearValue& value);
-    uint32_t     m_visitClears = 0u;   // D9MT_PROFILE: the clears folded into the visit (m_splitClears once it is realized)
+    uint32_t     m_visitCauses = 0u;   // D9MT_PROFILE: the clears folded into the visit (m_split's once it is realized)
     void         attApplyAfter();
     uint8_t      attComputeWriteMask() const;
     bool         attSampled(const MtlTexture* img) const;
@@ -538,26 +544,13 @@ namespace dxvk::backend {
     // D9MT_PROFILE: render-thread totals, published at endFrame (mtl_render_stats.h).
     uint64_t     m_rs[rstats::Count] = { };
 
-    // D9MT_PROFILE: pass splits (rstats::Splits). The attachments of the
-    // last pass that ended with an encoder (not at the frame-end submit),
-    // and what had happened by then; a pass on exactly those attachments
-    // that loads some of them is a split, attributed to what happened
-    // between that end and its start.
-    struct SplitWatch {
-      bool        valid  = false;
-      const void* img[5] = { };   // colour 0-3, depth-stencil
-      uint32_t    sub[5] = { };   // baseMip << 16 | baseLayer
-      uint64_t    serial = 0u;    // m_currentSerial
-      uint64_t    xfers  = 0u;    // m_splitXfers
-      uint64_t    clears = 0u;    // m_splitClears
-    };
-    SplitWatch   m_split;
-    uint64_t     m_splitXfers  = 0u;  // copies, blits, resolves, restores, partial clears so far
-    uint64_t     m_splitClears = 0u;  // full clears so far
-    void         splitNoteClosed();
+    // D9MT_PROFILE: pass splits (rstats::Splits) and their causes.
+    rstats::SplitWatch m_split;
+    rstats::PassId splitPassId() const;
+    void         splitNoteClosed(rstats::Cause cause);
     void         splitCheck(uint64_t loadBytes);
 
-    void prepareDirectEncode(uint32_t passCloseCounter);
+    void prepareDirectEncode(uint32_t passCloseCounter, rstats::Cause cause);
     void encodeDirect(std::function<void(obj_handle_t)>&& fn);
 
     void appendTableAddress(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuAddress, uint32_t index);
@@ -636,7 +629,7 @@ namespace dxvk::backend {
     void flushVertexBuffers();
     void flushResources();
     void flushDynamicState();
-    void submit(bool waitCompleted);
+    void submit(bool waitCompleted, rstats::Cause origin);
     // A2, commit != complete: commitRecorded() ends and commits the recorded command buffers
     // with no serial; submit() adds the serial and its bookkeeping; commitPrefix() begins the
     // next command buffer under the same serial (G1, carryOpenPass).

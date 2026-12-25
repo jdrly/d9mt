@@ -93,6 +93,7 @@ namespace dxvk {
       void noteFlushed(FlushOrigin o) { flushed[uint32_t(o)]++; }
       void noteRefused(FlushOrigin, bool) { }
     };
+    int submitCause(FlushOrigin) { return 0; }
   }
 
   enum class MtlMemCategory { Staging };
@@ -241,7 +242,7 @@ namespace dxvk {
   struct MtlContext {
     Sim* sim;
     void signal(const Rc<sync::Fence>& fence, uint64_t value);
-    void flushCommandList(const char*, MtlSubmitStatus*, bool deferrable);
+    void flushCommandList(const char*, MtlSubmitStatus*, bool deferrable, int origin);
     void copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOffset, const Rc<MtlBuffer>& src,
                     MtlDeviceSize srcOffset, MtlDeviceSize length);
     void invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& old);
@@ -353,7 +354,7 @@ namespace dxvk {
     sim->note(value);
   }
 
-  void MtlContext::flushCommandList(const char*, MtlSubmitStatus*, bool deferrable) {
+  void MtlContext::flushCommandList(const char*, MtlSubmitStatus*, bool deferrable, int) {
     if (deferrable && sim->carry)
       sim->device->open = true;
     else

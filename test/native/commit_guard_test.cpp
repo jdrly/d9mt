@@ -33,6 +33,7 @@
 
 #include "../../bridge/winemetal.h"
 #include "../../driver/mtl/mtl_metalfx.h"
+#include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/util/util_exit_trace.h"
 #include "commit_path_sig.h"
 
@@ -138,7 +139,6 @@ namespace dxvk::backend {
     static inline void bump(Counter) { }
     static bool g_profEnabled = false;
   }
-  namespace rstats { enum { CmdBufs, FlushesCarried, CarryCapped, CarryRefused, ClearPasses, ClearsPending, VisitsKept, Count }; }
   namespace rstore { enum class Reason { Resolve }; }
   namespace lifetime {
     static inline void checkSubmitSerial(uint64_t, uint64_t) { }
@@ -273,7 +273,7 @@ namespace dxvk::backend {
   using MtlTextureImpl = MtlTexture;
   struct MtlTextureView {
     Rc<MtlTexture> image;
-    struct { int format = 0; } key;
+    struct { int format = 0; uint32_t baseMip = 0, baseLayer = 0; } key;
   };
   struct MtlRenderTargets {
     static constexpr uint32_t MaxColorTargets = 4;
@@ -293,7 +293,7 @@ namespace dxvk::backend {
       MtlRenderTargets targets;
       bool active = false, pending = false, clearDepth = false, clearStencil = false, clearColor[4] = {};
       bool discardDs = false;
-      uint32_t discardMask = 0, epoch = 0;
+      uint32_t discardMask = 0, epoch = 0, openCauses = 0;
       obj_handle_t encoder = 0;
       Rc<MtlTexture> resolveTo[4];
       Rc<MtlTexture> resolveDs;
@@ -339,8 +339,9 @@ namespace dxvk::backend {
     bool m_keepPassOverVisit = true, m_earlyCommit = true, m_attOpt = true;
     bool m_earlyCommitAlways = false;
     bool m_visitPending = false, m_argTablesBound = false;
-    uint32_t m_visitFeedback = 0, m_passFeedbackLoop = 0, m_visitClears = 0, m_attEpoch = 0;
-    uint32_t m_splitClears = 0, m_splitXfers = 0;
+    uint32_t m_visitFeedback = 0, m_passFeedbackLoop = 0, m_visitCauses = 0, m_attEpoch = 0;
+    rstats::SplitWatch m_split;
+    uint64_t loads = 0;   // what the next pass encoder loads
     static constexpr uint64_t kEarlyCommitMinBytes = 8ull << 20;
     uint64_t firstWork = 0;
     const char* m_submitReason = nullptr;
@@ -356,10 +357,18 @@ namespace dxvk::backend {
     }
     void ensureCommandBuffer() { firstWork = m_currentSerial; }
     void materializePass() { firstWork = m_currentSerial; }
-    bool createPassEncoder(bool, bool dry = false) { return !dry; }
+    void open() { m_pass.active = true; m_pass.pending = false; m_pass.openCauses = m_split.causes(); }
+    bool createPassEncoder(bool, bool dry = false) {
+      if (!dry && prof::g_profEnabled)
+        splitCheck(loads);
+      return !dry;
+    }
+    void closePass() { closePass(rstats::Cause::None); }
+    void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable) {
+      flushCommandList(reason, status, deferrable, rstats::Cause::SubmitOther);
+    }
     void flushCmdChunk() {}
     void flushPendingClears() {}
-    void splitNoteClosed() {}
     void markVertexHazards() {}
     void attApplyAfter() {}
     void ensureVisBuffer() { firstWork = m_currentSerial; }
@@ -387,7 +396,8 @@ namespace dxvk::backend {
 #endif
     void commitSceneScale();
     void commitPrefix();
-    void submit(bool waitCompleted);
+    void submit(bool waitCompleted, rstats::Cause origin);
+    void submit(bool waitCompleted) { submit(waitCompleted, rstats::Cause::SubmitOther); }
   };
 
 #include "commit_path.inc"
@@ -396,6 +406,7 @@ namespace dxvk::backend {
 }
 
 using namespace dxvk::backend;
+namespace rstats = dxvk::rstats;
 
 #define EXPECT(what, field, want) do { if (g.field != (want)) { g_fail++; \
   std::printf("FAIL %s: %s %u (want %u)\n", what, #field, g.field, uint32_t(want)); } } while (0)
@@ -458,7 +469,7 @@ static void testCarry() {
     }
     // The pass's end completes the flush: no visit is held over it.
     if (test == Switch) c.bindRenderTargets(targets(), 0);
-    if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer);
+    if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer, rstats::Cause::XferTexture);
     if (test == Cap) {
       c.flushCommandList(nullptr, nullptr, true);
       assert(c.m_pass.active && c.m_completePending && c.m_rs[rstats::FlushesCarried] == 2);
@@ -492,10 +503,128 @@ static void testVisit() {
       continue;
     }
     if (test == Draw) c.prepareDraw();
-    if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer);
+    if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer, rstats::Cause::XferTexture);
     if (test == Query) c.beginQuery(new MtlQuery());
     if (test == Flush) c.flushCommandList(nullptr, nullptr, true);   // not carried: it ends the pass
     assert(!c.m_pass.active && !c.m_visitPending && !c.m_completePending && g.onSubmit == (test == Flush));
+  }
+  prof::g_profEnabled = false;
+}
+
+// The causes of a pass's end and of a split, through the driver's own flush, carry, transfer and
+// pass-end functions.
+static void testCauses() {
+  using rstats::Cause;
+  prof::g_profEnabled = true;
+  constexpr uint64_t bytes = 1000;
+  const auto at = [] (uint32_t table, uint32_t i) { return table + i; };
+  const auto seen   = [&] (Cause i) { return at(rstats::CauseSeen, uint32_t(i)); };
+  const auto closed = [&] (Cause i) { return at(rstats::CauseClosed, uint32_t(i)); };
+  const auto splits = [&] (uint32_t i) { return at(rstats::CauseSplits, i); };
+  const auto sums = [&] (const uint64_t* rs) {
+    uint64_t n = 0, b = 0;
+    for (uint32_t i = 0; i < rstats::CauseBuckets; i++) {
+      n += rs[rstats::CauseSplits + i];
+      b += rs[rstats::CauseSplitBytes + i];
+    }
+    return n == rs[rstats::Splits] && b == rs[rstats::SplitBytes];
+  };
+  enum Case { Submit, TwoSubmits, SubmitXfer, Xfer, View, Carried, CarriedXfer, CarriedPresent, OtherTargets, Frame, FrameOpen, Off };
+  for (Case test : { Submit, TwoSubmits, SubmitXfer, Xfer, View, Carried, CarriedXfer, CarriedPresent, OtherTargets, Frame, FrameOpen, Off }) {
+    prof::g_profEnabled = test != Off;
+    Setup s(true);
+    auto& c = s.ctx;
+    auto& rs = c.m_rs;
+    openPass(s);
+    c.m_keepPassOverVisit = false;
+    c.loads = bytes;
+    const MtlRenderTargets same = c.m_pass.targets;
+    uint32_t bucket = uint32_t(Cause::None), aggregate = rstats::SplitsSubmit;
+    if (test == Submit || test == TwoSubmits || test == SubmitXfer || test == Off)
+      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitRt);
+    if (test == TwoSubmits)
+      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitWait);
+    if (test == Submit) {
+      bucket = uint32_t(Cause::SubmitRt);
+      assert(rs[closed(Cause::SubmitRt)] == 1 && rs[seen(Cause::SubmitRt)] == 1);
+    }
+    if (test == TwoSubmits) {   // the second one advanced a serial with no pass open
+      bucket = rstats::MixedSubmit;
+      assert(rs[closed(Cause::SubmitWait)] == 0 && rs[seen(Cause::SubmitWait)] == 1);
+    }
+    if (test == Xfer || test == SubmitXfer) {
+      c.prepareDirectEncode(prof::CntPassCloseXfer, Cause::XferTexture);
+      bucket = test == Xfer ? uint32_t(Cause::XferTexture) : rstats::MixedSubmit;
+      aggregate = test == Xfer ? rstats::SplitsXfer : rstats::SplitsSubmit;
+      assert(rs[closed(Cause::XferTexture)] == (test == Xfer) && rs[seen(Cause::XferTexture)] == 1);
+    }
+    if (test == View || test == OtherTargets) {
+      c.bindRenderTargets(targets(), 0);
+      aggregate = rstats::Count;
+      assert(rs[closed(Cause::None)] == 1);
+    }
+    if (test == Carried || test == CarriedXfer || test == CarriedPresent) {
+      c.flushCommandList(nullptr, nullptr, true, Cause::SubmitEndScene);
+      assert(c.m_pass.active && rs[rstats::CarryPrefixes] == 1 && rs[rstats::FlushesCarried] == 1);
+      assert(!rs[seen(Cause::SubmitEndScene)] && !rs[closed(Cause::SubmitEndScene)]);
+      const Cause end = test == Carried ? Cause::None : test == CarriedXfer ? Cause::XferTexture : Cause::SubmitPresent;
+      if (test == Carried)
+        c.closePass();
+      if (test == CarriedXfer)
+        c.prepareDirectEncode(prof::CntPassCloseXfer, end);
+      if (test == CarriedPresent)
+        c.flushCommandList(nullptr, nullptr, false, end);
+      // the carried flush completes at the pass's end, unless a later flush submits first
+      assert(rs[closed(end)] == 1 && rs[seen(Cause::SubmitCarried)] == (test != CarriedPresent));
+      assert(!rs[closed(Cause::SubmitCarried)] && g.onSubmit == 1);
+      bucket = test == Carried ? uint32_t(Cause::SubmitCarried)
+             : test == CarriedXfer ? uint32_t(rstats::MixedSubmit) : uint32_t(Cause::SubmitPresent);
+    }
+    if (test == Frame || test == FrameOpen) {
+      c.prepareDirectEncode(prof::CntPassCloseXfer, Cause::XferTexture);
+      bucket = uint32_t(Cause::XferTexture);
+      aggregate = rstats::SplitsXfer;
+    }
+    if (test == Frame)
+      c.m_split.endFrame(c.m_pass.active);
+
+    c.m_pass.targets = same;
+    if (test == OtherTargets) {   // another subresource than the pass that closed
+      auto view = std::make_unique<MtlTextureView>();
+      view->image = same.depthStencil->image;
+      view->key.baseLayer = 7;
+      c.m_pass.targets.depthStencil = view.release();
+    }
+    c.open();
+    if (test == FrameOpen) {   // endFrame, then the frame's last flush: the split was in the frame
+      c.m_split.endFrame(c.m_pass.active);
+      c.m_frameBoundaryFlush = true;
+    }
+    if (test == View)
+      c.m_split.note(rs, Cause::XferCopy);   // during the pass, not before it: not its cause
+    if (test == Xfer) {   // not split by what only its own end does
+      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitQuery);
+    } else {
+      c.closePass();
+    }
+    assert(sums(rs));
+    if (test == Off) {
+      for (uint64_t v : c.m_rs) assert(!v);
+      assert(!c.m_split.causes());
+      continue;
+    }
+    const bool split = test != OtherTargets && test != Frame;
+    if (test == View)   // new targets were closed in between, but never opened: the same pass again
+      assert(rs[rstats::SplitBytesOther] == bytes);
+    assert(rs[rstats::Splits] == split && rs[splits(bucket)] == split);
+    assert(rs[rstats::CauseSplitBytes + bucket] == split * bytes && rs[rstats::SplitBytes] == split * bytes);
+    if (split && aggregate != rstats::Count)
+      assert(rs[aggregate] == 1);
+    if (test == FrameOpen) {   // nothing of the next frame is a split of this one's last pass
+      c.open();
+      c.closePass();
+      assert(rs[rstats::Splits] == 1);
+    }
   }
   prof::g_profEnabled = false;
 }
@@ -675,8 +804,12 @@ static void testMetalFX() {
 
 int main(int argc, char** argv) {
   testMetalFX();
+  testCauses();
+#if HAS_DEPTH_FOLD
+  foldtest::testCauses();
+#endif
   if (argc == 2 && std::string(argv[1]) == "--metalfx")
-    return 0;
+    return g_fail ? 1 : 0;
   testCarry();
   testVisit();
   testResolveStore();

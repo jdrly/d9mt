@@ -313,6 +313,8 @@ host screen_test -I driver/d3d9 test/native/screen_test.cpp
 host pso_buffer_layouts_test -I driver/backend test/native/pso_buffer_layouts_test.cpp
 host rt_sample_test -I driver/util test/native/rt_sample_test.cpp
 host stats_test -I driver/d3d9 test/native/stats_test.cpp
+host split_cause_test -I driver/d3d9 test/native/split_cause_test.cpp
+host split_cause_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/split_cause_test.cpp
 host upload_ring_test -I test/native/stubs -I driver/backend test/native/upload_ring_test.cpp driver/backend/mtl_ring.cpp
 host texture_kind_test -I driver/backend test/native/texture_kind_test.cpp
 host xfer_stats_test -g -O1 -fsanitize=thread -I driver/d3d9 test/native/xfer_stats_test.cpp

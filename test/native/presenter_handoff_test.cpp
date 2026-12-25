@@ -6,6 +6,7 @@
 //   scripts/run-native-tests.sh (ThreadSanitizer)
 #include "../../driver/mtl/mtl_presenter.h"
 #include "../../driver/mtl/mtl_metalfx.h"
+#include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/util/util_exit_trace.h"
 #include "../../driver/util/util_log_limit.h"
 
@@ -196,7 +197,10 @@ namespace dxvk {
     std::vector<Record> records;       // of presents the stream hasn't handed out yet
     uint32_t skipFlushes = 0u;
 
-    void flushCommandList(const char*, std::nullptr_t) { skipFlushes++; }
+    void flushCommandList(const char*, std::nullptr_t, bool deferrable, rstats::Cause origin) {
+      CHECK(!deferrable && origin == rstats::Cause::SubmitDrawable);
+      skipFlushes++;
+    }
 
     void synchronizeWsi(MtlPresenterSync sync) {
       serial++;

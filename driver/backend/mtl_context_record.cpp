@@ -167,7 +167,7 @@ namespace dxvk::backend {
     // A prefix committed under the open serial may still run: complete the serial, so the
     // tracker's drain (which waits for submitted serials only) waits for it too.
     if (m_serialPrefixCommitted || m_completePending)
-      submit(true);
+      submit(true, rstats::Cause::SubmitOther);
     // A dropped submit (process detach, #63): nothing waited for the GPU above, and a committed
     // G1 prefix may still run, covered by no signal. Its command memory, and that of any other
     // slot's submitted work, belongs to these allocators: leaked, not released with the context.
@@ -393,14 +393,14 @@ namespace dxvk::backend {
     m_serialPrefixCommitted = true;
   }
 
-  void MtlContextImpl::submit(bool waitCompleted) {
+  void MtlContextImpl::submit(bool waitCompleted, rstats::Cause origin) {
     prof::Scope profScope(prof::Submit);
     // This submit completes a carried flush, if any (closePass below mustn't do it again).
     m_completePending = false;
     realizeVisit();   // the open pass ended at the visit's targets, as before
     if (m_pass.active) {
       prof::bump(prof::CntPassCloseSubmit);
-      closePass();
+      closePass(origin);
     }
 
     m_frameBoundaryFlush = false;
@@ -418,6 +418,8 @@ namespace dxvk::backend {
 
     uint64_t serial = m_device->submissions().onSubmit(m_device->wmtQueue());
     m_allocatorSerial[m_allocatorSlot] = serial;
+    if (unlikely(prof::g_profEnabled))
+      m_split.note(m_rs, origin);
     // (a prefix commit, G1, ran under this same open serial: its stamps are this serial's)
     lifetime::checkSubmitSerial(m_currentSerial, serial);
     m_carries = 0u;
@@ -623,7 +625,8 @@ namespace dxvk::backend {
     m_canaryChecked = completed;
   }
 
-  void MtlContextImpl::flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable) {
+  void MtlContextImpl::flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable,
+                                        rstats::Cause origin) {
     if (deferrable && carryOpenPass()) {
       if (status) {
         status->submissionId = m_currentSerial;
@@ -632,7 +635,7 @@ namespace dxvk::backend {
       return;
     }
     m_submitReason = reason;
-    submit(false);
+    submit(false, origin);
     beginRecording();
     if (status) {
       status->submissionId = m_currentSerial;
@@ -657,6 +660,8 @@ namespace dxvk::backend {
     prof::onFrameEnd();
     if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::Frames]++;
+      m_split.endFrame(m_pass.active);
+      m_pass.clearsIn = m_pass.clearsOut = 0u;
       m_rs[rstats::NewPairs] = m_argTables.size();
       m_device->renderStats().publish(m_rs);
     }
@@ -697,14 +702,14 @@ namespace dxvk::backend {
     realizeVisit();
     if (m_pass.active) {
       prof::bump(prof::CntPassCloseSubmit);
-      closePass();
+      closePass(rstats::Cause::SubmitDrawable);
     }
     ensureCommandBuffer();
     m_cmdbufPresents = true;
 
     MTL4CommandQueue_waitForDrawable(m_device->wmtQueue(), sync.drawable);
     m_submitReason = "present";
-    submit(false);
+    submit(false, rstats::Cause::SubmitDrawable);
 
     if (unlikely(m_overlayTiming.frame)) {
       ++m_overlayTiming.frame;
@@ -819,7 +824,7 @@ namespace dxvk::backend {
           m_visit.pending = true;
           m_visitFeedback = uint32_t(feedbackLoop);
           m_visitPending  = true;
-          m_visitClears   = 0u;
+          m_visitCauses   = 0u;
           m_passFeedbackLoop = openFeedbackLoop;
           return;
         }
@@ -884,7 +889,7 @@ namespace dxvk::backend {
       m_rs[rstats::VisitsKept]++;
     m_visit = PendingPass();
     m_visitPending = false;
-    m_visitClears  = 0u;
+    m_visitCauses  = 0u;
     return true;
   }
 
@@ -969,18 +974,23 @@ namespace dxvk::backend {
       Logger::info(str::format("CLR color img=",
         (void*)(view ? view->image.ptr() : nullptr),
         " rgba=", value.color.r, ",", value.color.g, ",", value.color.b));
+    const rstats::Cause cause = clear & MtlAspectColor ? rstats::Cause::ClearColor : rstats::Cause::ClearDs;
     // A clear of a visit's targets folds into the visit, as into any pending pass; a clear of
     // anything else realizes it first.
     if (unlikely(m_visitPending)) {
       if (view != nullptr && foldClear(m_visit, view, clear, value)) {
         if (unlikely(prof::g_profEnabled)) {
-          m_visitClears++;
+          noteClear(view.ptr(), !(clear & MtlAspectColor), false);
+          m_rs[rstats::CauseSeen + uint32_t(cause)]++;
+          m_visitCauses |= rstats::causeBit(cause);
           m_rs[rstats::ClearsFolded]++;
         }
         return;
       }
       realizeVisit();
     }
+    if (unlikely(prof::g_profEnabled))
+      noteClear(view.ptr(), !(clear & MtlAspectColor), false);
     /* A same-view rebind (e.g. the one D3D9 Clear() emits) no longer ends
      * the pass, so an active pass must end here: the clear has to land after
      * the draws already recorded, either folded into the next load action or
@@ -1005,10 +1015,10 @@ namespace dxvk::backend {
       prof::bump(prof::CntPassCloseClear);
       if (unlikely(prof::g_profEnabled))
         m_rs[rstats::ClearsOpen]++;
-      closePass();
+      closePass(cause);
     }
     if (unlikely(prof::g_profEnabled))
-      m_splitClears++;
+      m_split.note(m_rs, cause);
     if (m_pass.pending && foldClear(m_pass, view, clear, value)) {
       if (unlikely(prof::g_profEnabled))
         m_rs[rstats::ClearsFolded]++;
@@ -1035,6 +1045,28 @@ namespace dxvk::backend {
     m_pass = std::move(saved);
   }
 
+  bool MtlContextImpl::rejectInpassClear(rstats::InpassReject why) {
+    if (unlikely(prof::g_profEnabled))
+      m_rs[rstats::InpassRejects + uint32_t(why)]++;
+    return false;
+  }
+
+  uint32_t MtlContextImpl::noteClear(const MtlTextureView* view, bool ds, bool rect) {
+    const bool sampled = view != nullptr && view->image != nullptr
+      && (view->image->info().usage & MtlTextureUsageShaderRead) != 0u;
+    const uint32_t shape = rstats::clearShape(ds, rect, sampled, m_pass.active && !m_visitPending);
+    m_rs[rstats::ClearShapes + shape]++;
+    return shape;
+  }
+
+  void MtlContextImpl::noteSampledClears() {
+    const Rc<MtlTextureView>& ds = m_pass.targets.depthStencil;
+    if (ds == nullptr || !drawSamplesImage(ds->image.ptr()))
+      return;
+    m_rs[rstats::ClearsInSampled]  += std::exchange(m_pass.clearsIn, 0u);
+    m_rs[rstats::ClearsOutSampled] += std::exchange(m_pass.clearsOut, 0u);
+  }
+
   bool MtlContextImpl::clearDepthStencilInPass(const Rc<MtlTextureView>& view, const WMTViewport& vp,
                                                const WMTScissorRect& sc, bool clearDepth, bool clearStencil,
                                                obj_handle_t dsso, uint32_t stencilRef, float depth) {
@@ -1052,25 +1084,31 @@ namespace dxvk::backend {
      * the same pass tries to sample a ShaderRead depth-stencil cleared in-pass, prepareDraw ends
      * the pass first so memory holds the clear. Not in a pass sealed by its depth-stencil
      * resolve (resolveDs) either. Anything else takes a pass of its own. */
-    if (m_pass.resolveDs != nullptr || !m_activeOcclusion.empty())
-      return false;
+    using Reject = rstats::InpassReject;
+    if (m_pass.resolveDs != nullptr)
+      return rejectInpassClear(Reject::SealedResolve);
+    if (!m_activeOcclusion.empty())
+      return rejectInpassClear(Reject::Query);
 
     const bool realize = m_visitPending;
     const PendingPass& target = realize ? m_visit : m_pass;
     const uint32_t feedbackLoop = realize ? m_visitFeedback : m_passFeedbackLoop;
 
-    if ((!target.active && !target.pending) || feedbackLoop != 0u
-     || target.targets.depthStencil == nullptr
-     || !sameAttachment(target.targets.depthStencil, view)
-     || target.targets.depthStencil->key.format != view->key.format)
-      return false;
+    if (!target.active && !target.pending)
+      return rejectInpassClear(Reject::NoPass);
+    if (feedbackLoop != 0u)
+      return rejectInpassClear(Reject::Feedback);
+    if (target.targets.depthStencil == nullptr || !sameAttachment(target.targets.depthStencil, view))
+      return rejectInpassClear(Reject::OtherTarget);
+    if (target.targets.depthStencil->key.format != view->key.format)
+      return rejectInpassClear(Reject::Format);
 
     const bool shaderRead = (view->image->info().usage & MtlTextureUsageShaderRead) != 0u;
     if (shaderRead) {
       if (target.targets.depthStencil != view)
-        return false;
+        return rejectInpassClear(Reject::View);
       if (target.active && target.dsSampled)
-        return false;
+        return rejectInpassClear(Reject::Sampled);
     }
 
     RenderPsoKey key = {};
@@ -1090,7 +1128,7 @@ namespace dxvk::backend {
     obj_handle_t pso = m_psoCache.getSync(
       key, m_depthClearVs->library, 0u, m_depthClearVs->entryName, nullptr);
     if (!pso)
-      return false;
+      return rejectInpassClear(Reject::Pipeline);
 
     if (realize)
       realizeVisit();
@@ -1104,8 +1142,10 @@ namespace dxvk::backend {
     m_pass.dsUsed = true;   // the clear's draw writes the depth-stencil
     if (shaderRead)
       m_pass.dsClearedInPass = true;
-    if (unlikely(prof::g_profEnabled))
+    if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::ClearsRectDsIn]++;
+      m_pass.clearsIn++;
+    }
     static std::atomic<bool> s_logged = { false };   // devices record on threads of their own
     if (unlikely(!s_logged.load(std::memory_order_relaxed)) && !s_logged.exchange(true))
       Logger::info("D9MT: inpassClear: a depth/stencil clear drawn inside its pass");
@@ -1206,11 +1246,8 @@ namespace dxvk::backend {
       m_pass.discardMask  = 0u;
       m_pass.epoch        = ++m_attEpoch;
       m_pass.sampledSlots = { };
-      if (unlikely(prof::g_profEnabled)) {
-        m_pass.openSerial = m_currentSerial;
-        m_pass.openXfers  = m_splitXfers;
-        m_pass.openClears = m_splitClears;
-      }
+      if (unlikely(prof::g_profEnabled))
+        m_pass.openCauses = m_split.causes();
       m_dirty = DirtyEverything;
       m_argTablesBound = false;
       m_lastEncodedPso = nullptr;
@@ -1384,7 +1421,7 @@ namespace dxvk::backend {
     m_cmdChunk.reset();
   }
 
-  void MtlContextImpl::closePass() {
+  void MtlContextImpl::closePass(rstats::Cause cause) {
     if (!m_pass.active)
       return;
 
@@ -1394,7 +1431,7 @@ namespace dxvk::backend {
         m_prefixWork = true;
         flushCmdChunk();
         if (unlikely(prof::g_profEnabled))
-          splitNoteClosed();
+          splitNoteClosed(cause);
         emitProducerBarrier(m_pass.encoder, uint64_t(WMTStageFragment),
           uint64_t(WMTStageFragment | WMTStageBlit | WMTStageDispatch));
         markVertexHazards();
@@ -1424,8 +1461,8 @@ namespace dxvk::backend {
         m_passFeedbackLoop = m_visitFeedback;
         m_dirty |= DirtyPso | DirtyViewport;
         if (unlikely(prof::g_profEnabled))
-          m_splitClears += m_visitClears;
-        m_visitClears = 0u;
+          m_split.add(m_visitCauses);
+        m_visitCauses = 0u;
       }
       // Before the carried flush completes: the copy belongs to the same submission.
       if (unlikely(heldCopy.dst != nullptr))
@@ -1437,6 +1474,8 @@ namespace dxvk::backend {
     }
 
     flushCmdChunk();
+    if (unlikely(prof::g_profEnabled))
+      rstats::countClosed(m_rs, cause);
 
     /* Metal 4 does no implicit render-pass transition: a later encoder that
      * samples or copies this attachment must be ordered after these writes. */
@@ -1452,34 +1491,27 @@ namespace dxvk::backend {
   }
 
 
-  void MtlContextImpl::splitNoteClosed() {
-    // Present ends the frame's last pass: not a split a flush rule could avoid.
-    m_split.valid = !m_frameBoundaryFlush;
+  rstats::PassId MtlContextImpl::splitPassId() const {
+    rstats::PassId id;
     for (uint32_t i = 0u; i < 5u; i++) {
       const Rc<MtlTextureView>& v = i < kAttDepth ? m_pass.targets.color[i] : m_pass.targets.depthStencil;
-      m_split.img[i] = v != nullptr ? v->image.ptr() : nullptr;
-      m_split.sub[i] = v != nullptr ? (v->key.baseMip << 16u) | v->key.baseLayer : 0u;
+      if (v == nullptr)
+        continue;
+      id.img[i] = v->image.ptr();
+      id.sub[i] = (v->key.baseMip << 16u) | v->key.baseLayer;
     }
-    m_split.serial = m_currentSerial;
-    m_split.xfers  = m_splitXfers;
-    m_split.clears = m_splitClears;
+    return id;
+  }
+
+
+  void MtlContextImpl::splitNoteClosed(rstats::Cause cause) {
+    // Present ends the frame's last pass: not a split a flush rule could avoid.
+    m_split.closed(m_rs, cause, splitPassId(), m_frameBoundaryFlush);
   }
 
 
   void MtlContextImpl::splitCheck(uint64_t loadBytes) {
-    if (!m_split.valid)
-      return;
-    m_split.valid = false;
-    if (!loadBytes)
-      return;
-    for (uint32_t i = 0u; i < 5u; i++) {
-      const Rc<MtlTextureView>& v = i < kAttDepth ? m_pass.targets.color[i] : m_pass.targets.depthStencil;
-      if (m_split.img[i] != (v != nullptr ? v->image.ptr() : nullptr)
-       || m_split.sub[i] != (v != nullptr ? (v->key.baseMip << 16u) | v->key.baseLayer : 0u))
-        return;
-    }
-    rstats::countSplit(m_rs, m_split.serial != m_pass.openSerial, m_split.xfers != m_pass.openXfers,
-      m_split.clears != m_pass.openClears, loadBytes);
+    m_split.reopened(m_rs, splitPassId(), m_pass.openCauses, loadBytes);
   }
 
 
@@ -1670,8 +1702,11 @@ namespace dxvk::backend {
       return false;
     }
 
-    if (m_prefixWork)
+    if (m_prefixWork) {
       commitPrefix();
+      if (unlikely(prof::g_profEnabled))
+        m_rs[rstats::CarryPrefixes]++;
+    }
     m_carries++;
     m_completePending = true;
     m_device->setCarryOpen(true);
@@ -1686,7 +1721,7 @@ namespace dxvk::backend {
      * command that ended the pass records, stamps or allocates anything of its own (every
      * such command closes the open pass first), so all of that belongs to the next serial. */
     m_completePending = false;
-    submit(false);
+    submit(false, rstats::Cause::SubmitCarried);
     beginRecording();
   }
 
@@ -2106,10 +2141,10 @@ namespace dxvk::backend {
     // draws so far, which read what memory held before that clear.
     if (m_pass.encoder || (m_pass.active && m_pass.epoch != 0u && t->attVisitEpoch == m_pass.epoch)) {
       prof::bump(prof::CntPassCloseBlit);
-      closePass();
+      closePass(rstats::Cause::XferRestore);
     }
     if (unlikely(prof::g_profEnabled))
-      m_splitXfers++;
+      m_split.note(m_rs, rstats::Cause::XferRestore);
     ensureCommandBuffer();
     m_prefixWork = true;
     t->setTrackingSerial(m_currentSerial);
@@ -2581,7 +2616,9 @@ namespace dxvk::backend {
       return false;
     if (unlikely(m_pass.resolveDs != nullptr)) {
       prof::bump(prof::CntPassCloseBlit);
-      closePass();
+      closePass(rstats::Cause::FoldedResolve);
+      if (unlikely(prof::g_profEnabled))
+        m_split.note(m_rs, rstats::Cause::FoldedResolve);
     }
     prof::Scope profScope(prof::PrepareDraw);
     if (unlikely(!m_pass.active))
@@ -2644,22 +2681,25 @@ namespace dxvk::backend {
 
     m_dirty = 0u;
     prof::bump(prof::CntDraws);
-    if (unlikely(prof::g_profEnabled))
+    if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::Draws]++;
+      if (m_pass.clearsIn | m_pass.clearsOut)
+        noteSampledClears();
+    }
     return true;
   }
 
 
-  void MtlContextImpl::prepareDirectEncode(uint32_t passCloseCounter) {
+  void MtlContextImpl::prepareDirectEncode(uint32_t passCloseCounter, rstats::Cause cause) {
     realizeVisit();   // then a visit's clears are flushed below, as a pending pass's are
     if (m_pass.active) {
       prof::bump(prof::Counter(passCloseCounter));
-      closePass();
+      closePass(cause);
     }
     else
       flushPendingClears();
     if (unlikely(prof::g_profEnabled))
-      (passCloseCounter == uint32_t(prof::CntPassCloseClear) ? m_splitClears : m_splitXfers)++;
+      m_split.note(m_rs, cause);
     ensureCommandBuffer();
     m_prefixWork = true;
   }
