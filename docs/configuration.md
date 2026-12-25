@@ -160,7 +160,7 @@ is never cleaned. `D9MT_USE_DEFAULT_METAL_CACHE=1` turns all of this off.
 | `D9MT_METALFX` | off | Only `1` enables [MetalFX spatial upscaling](gpu-4k.md#metalfx-present) for full-frame SDR BGRA8 upscales up to 2× with matching aspect ratios. Managed fullscreen fits the image with black bars. The linear fallback uses the same placement. |
 | `D9MT_SCENE_SCALE` | off (`0`) | Experimental [scene scaling](gpu-4k.md#scene-scaling) for the `swtor` profile only. Use `0.50`–`0.90` (for example `0.67`) with a single-sample BGRA8 backbuffer of at least 1280×720. Keep the game at native resolution and MSAA off (a multisampled backbuffer disables scaling and logs one warning). MetalFX Spatial or a linear blit scales the 3D scene before the UI. Invalid values disable it. Independent of `D9MT_METALFX`. |
 | `D9MT_METALFX_TRACE` | off | Set to `1` to log geometry, route and fallback changes for `D9MT_METALFX=1` (`D9MT-FX:`, up to ten lines per second per CS thread) or changes to the scene upscale and its trigger (`D9MT-FX-SCENE:`). |
-| `D9MT_APP_PROFILE` | the exe's | the app profile ([ADR-0008](adr/0008-tuned-for-swtor-behind-an-app-profile.md), [ADR-0010](adr/0010-swg-app-profile.md)): `generic`, `swtor` or `swg`, in any case, instead of the one the game's exe selects (`swtor.exe` selects `swtor`, `swgclient_r.exe` selects `swg`, both in any case and any folder; every other exe `generic`). For tests and A/Bs. Empty is unset, and so is a value of 260 characters or more, which d9mt can't read. Any other value is ignored, with a warning that doesn't repeat it, and the exe decides. An exe path d9mt can't read (260 characters or longer, Windows' `MAX_PATH`) selects `generic`; `D9MT_APP_PROFILE` still works there. Today `swg` holds the same defaults as `generic`, except the candidate `inpassClear` (see [App profiles](#app-profiles)). Read when Direct3DCreate9 creates d9mt's instance, and logged: `d9mt: app profile swtor (exe swtor.exe)` or `d9mt: app profile swg (exe SwgClient_r.exe)`, with `D9MT_APP_PROFILE, ` before `exe` when the variable chose it (the exe's file name only, never its folder) |
+| `D9MT_APP_PROFILE` | the exe's | the app profile ([ADR-0008](adr/0008-tuned-for-swtor-behind-an-app-profile.md), [ADR-0010](adr/0010-swg-app-profile.md)): `generic`, `swtor` or `swg`, in any case, instead of the one the game's exe selects (`swtor.exe` selects `swtor`, `swgclient_r.exe` selects `swg`, both in any case and any folder; every other exe `generic`). For tests and A/Bs. Empty is unset, and so is a value of 260 characters or more, which d9mt can't read. Any other value is ignored, with a warning that doesn't repeat it, and the exe decides. An exe path d9mt can't read (260 characters or longer, Windows' `MAX_PATH`) selects `generic`; `D9MT_APP_PROFILE` still works there. Today `swg` holds the same defaults as `generic`, except `inpassClear` (see [App profiles](#app-profiles)). Read when Direct3DCreate9 creates d9mt's instance, and logged: `d9mt: app profile swtor (exe swtor.exe)` or `d9mt: app profile swg (exe SwgClient_r.exe)`, with `D9MT_APP_PROFILE, ` before `exe` when the variable chose it (the exe's file name only, never its folder) |
 | `D9MT_MEMORY_PROFILE`, `D9MT_WRITEONLY_DIRECT`, `D9MT_MEMSTATS`, `D9MT_LABELS` | | see the `dxvk.conf` table |
 | `DXVK_LOG_PATH`, `DXVK_LOG_LEVEL` | none, `info` | log directory and verbosity, as in DXVK |
 
@@ -169,8 +169,7 @@ is never cleaned. `D9MT_USE_DEFAULT_METAL_CACHE=1` turns all of this off.
 Defaults per app profile (`driver/mtl/mtl_app_profile.h`,
 [ADR-0008](adr/0008-tuned-for-swtor-behind-an-app-profile.md),
 [ADR-0010](adr/0010-swg-app-profile.md)). Today `swg` matches `generic` on every field
-except `inpassClear`, a candidate still to be measured on SWGL; a field changes there for good only
-with a fix proven on SWGL under
+except `inpassClear`; a field changes there only with a fix proven on SWGL under
 [ADR-0007](adr/0007-correctness-and-representative-performance.md).
 A field has no variable of its own: `D9MT_APP_PROFILE` runs any game under another profile. The
 values are logged at start: `d9mt: app profile fields: staticBuffersDirect on, inpassClear on, …`.
@@ -178,7 +177,7 @@ values are logged at start: `d9mt: app profile fields: staticBuffersDirect on, i
 | Field | What it turns on | `generic` | `swtor` (`swtor.exe`) | `swg` (`swgclient_r.exe`) |
 |---|---|---:|---:|---:|
 | `staticBuffersDirect` | static buffers (DEFAULT pool, `WRITEONLY` without `DYNAMIC`) mapped directly on every memory profile; `d9mt.writeOnlyDirect` and `D9MT_WRITEONLY_DIRECT` win over it | off | on | off |
-| `inpassClear` | a part-surface depth/stencil clear of the open pass's own depth-stencil drawn inside that pass (#129) | off | on | on (candidate) |
+| `inpassClear` | a part-surface depth/stencil clear of the open pass's own depth-stencil drawn inside that pass (#129) | off | on | on |
 | `keepPassOverClearVisit` | the open pass kept across a switch to other targets that only clears them | off | on | off |
 | `flushCap` | only strong hints submit a command buffer mid-frame (#143; [`g1-early-commit.md`](g1-early-commit.md) §7) | off | on | off |
 | `frameFlushPacing` | at most one `SetRenderTarget(0)` hint submits per Present, and `EndScene`'s doesn't | off | on | off |

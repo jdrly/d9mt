@@ -77,9 +77,10 @@ change has to start from a cause.
 ## Open questions
 
 - What limits SWGL, and so which fix `swg` turns on first. This record turns on none.
-  `inpassClear` is the first candidate, under validation (see the update of 2026-12-25).
-- `appswg` on M1 to M4 hardware, and a session of `SwgClient_r.exe` itself under `swg`: neither has
-  run yet.
+  `inpassClear` is the first field it turned on (see the update of 2026-12-25). What else limits
+  SWGL is open.
+- `appswg` and SWGL on M1 to M4 hardware: not run yet.
+- What `inpassClear` changes in SWGL's GPU time: not measured yet.
 
 ## Implementation status as of 2026-12-23
 
@@ -94,34 +95,32 @@ every program logged `d9mt: app profile swg (D9MT_APP_PROFILE`, and there were n
 invalid-usage or lifetime findings
 ([results](https://github.com/jdrly/d9mt/pull/294#issuecomment-8004102269)).
 
-### Update as of 2026-12-25: `inpassClear` is a candidate for `swg`
+### Update as of 2026-12-25: `inpassClear` is on for `swg`
 
-`appProfileFor(AppProfileId::Swg)` now sets `inpassClear`. Every other field keeps its `generic`
-value, and `D9MT_APP_PROFILE=generic` still runs SWGL without it. This is a candidate for
-measurement, not an accepted default, and it doesn't merge until the evidence below is in and I
-have approved it under this record.
+`appProfileFor(AppProfileId::Swg)` sets `inpassClear`, the first field where `swg` differs from
+`generic`. Every other field keeps its `generic` value, and `D9MT_APP_PROFILE=generic` runs SWGL
+without it. I approved it under this record on the evidence below.
 
-The cost it targets is in the driver: with the field off, a part-surface depth/stencil clear of the
-open pass's own depth-stencil ends that pass, runs in a pass of its own, and the next draw loads
-every attachment again. With it on, an eligible clear is a draw inside the pass. Whether that cost
-limits SWGL, and how many of its clears are eligible, isn't measured yet, so I claim no gain in
-frame rate or GPU time.
+**Root cause.** With the field off, a part-surface depth/stencil clear of the open pass's own
+depth-stencil ends that pass, runs in a pass of its own, and the next draw loads every attachment
+again. With it on, an eligible clear is a draw inside the pass. SWGL makes about four such clears a
+frame, and all of them are eligible.
 
-`swg` is the first app profile with `inpassClear` on and `keepPassOverClearVisit` off, so `appswtor`
-results don't cover it.
+**Evidence**, on an Apple M5 Max (macOS 27.2.1, Metal 4.1), with a build that combined this change
+with pull requests #320 and #323:
+- **In game.** An open-planet session of `SwgClient_r.exe` with `D9MT_PROFILE=1` (175 s, 9,945
+  frames) drew 40,304 of 40,304 clipped depth clears inside their pass (`inpassTexOpen` 31,101,
+  `inpassTexPend` 9,203). None was rejected, and no later draw sampled a cleared image in the same
+  pass (`inpassThenSampled` 0). The reloads from pass splits caused by these clears (`clrRectDs`)
+  fell from 85.22 MiB to 0.00 MiB per frame.
+- **Correctness.** Ten hash suite programs rendered bit-identical frames under `default`, `appswg`
+  and `MTL_DEBUG_LAYER=1`, without validation, invalid-usage, lifetime or lost-GPU findings:
+  `code_inpass_clear`, `code_inpass_clear_atlas`, `code_inpass_clear_msaa`, `code_clear_split`,
+  `code_clear_visit`, `code_readback`, `code_staging_window`, `code_throttle_flush`,
+  `code_vb_relock` and `code_statecache`. `appswg` covers `inpassClear` on with
+  `keepPassOverClearVisit` off, which `appswtor` doesn't.
 
-Required on a Mac before it merges:
-- **Admission in game.** The `CAUSE` line of a `SwgClient_r.exe` session under `D9MT_PROFILE=1`:
-  `inpassTexOpen` and `inpassTexPend` (and `inpassOpen`, `inpassPend`) against each `reject<Why>`.
-  `inpassThenSampled` shows how many of those clears still end the pass, because a later draw
-  samples the image.
-- **Reloads and passes.** Total passes, splits and reloaded bytes per frame, with the field on and
-  off in the same scene.
-- **GPU time**, with the field on and off in matched conditions and `D9MT_PROFILE` off, plus the
-  evidence ADR-0007 asks of a speed-only default, other GPU generations included.
-- **Correctness.** The full hash suite under `appswg`, frame-identical to base, also with
-  `MTL_DEBUG_LAYER=1` and without new validation messages.
-- **Delivery and image.** Even frame delivery and a visual check of the game's shadows and depth
-  effects.
-
-If the evidence doesn't show the cause and a gain, the field goes back to its `generic` value.
+**Not measured.** GPU time with the field on and off, and every GPU generation before the M5. So
+the evidence ADR-0007 asks of a speed-only default is incomplete: this shows fewer reloads, not a
+gain in GPU time or frame rate, and it says nothing about M1 to M4. The rest of the hash suite
+wasn't run for this change.

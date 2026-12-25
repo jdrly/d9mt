@@ -28,8 +28,7 @@ namespace dxvk {
     // (applyStaticBuffersDirect, mtl_memory_profile.h). swtor: on; swg/generic: off.
     bool staticBuffersDirect = false;
     // A part-surface depth/stencil clear of the open pass's own depth-stencil attachment is drawn
-    // inside that pass instead of ending it (#129). swtor: on; swg: on, a candidate until
-    // measured on SWGL (ADR-0010); generic: off.
+    // inside that pass instead of ending it (#129). swtor/swg: on; generic: off.
     bool inpassClear = false;
     // A pass whose targets are switched for other targets that only get cleared, then switched
     // back, stays open across that visit instead of being stored and loaded again (C2).

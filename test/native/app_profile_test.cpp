@@ -168,8 +168,8 @@ int main() {
   p = resolveAppProfile("", "", how);
   CHECK(appProfileLogLine(p, "", how) == "d9mt: app profile generic (exe unknown)");
 
-  // Fields: swtor's values, generic's defaults (swg keeps them except inpassClear, its
-  // candidate), and the resolved app profile carries them.
+  // Fields: swtor's values, generic's defaults (swg keeps them except inpassClear),
+  // and the resolved app profile carries them.
   CHECK(appProfileFor(S).staticBuffersDirect && !appProfileFor(W).staticBuffersDirect
         && !appProfileFor(G).staticBuffersDirect);
   CHECK(!AppProfile().staticBuffersDirect);
