@@ -142,6 +142,7 @@ namespace foldtest {
       uint8_t  writtenMask = 0u, discardMask = 0u;
       bool     discardDs = false;
       uint32_t openCauses = 0u;
+      rstats::CopySpan openCopies;
     };
 
     PendingPass m_pass, m_visit;

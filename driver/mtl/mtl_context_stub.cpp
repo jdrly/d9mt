@@ -67,7 +67,7 @@ namespace dxvk {
 
   void MtlContext::copyTexture(const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin,
                                const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin, MtlSize) { MTL_STUB("copyTexture"); }
-  void MtlContext::copyBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize) { MTL_STUB("copyBuffer"); }
+  void MtlContext::copyBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize, uint8_t) { MTL_STUB("copyBuffer"); }
   void MtlContext::copyTextureToBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize, MtlDeviceSize, MtlFormat,
                                        const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin, MtlSize) { MTL_STUB("copyTextureToBuffer"); }
   void MtlContext::copyBufferToTexture(const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin, MtlSize,

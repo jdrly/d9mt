@@ -176,8 +176,10 @@ namespace dxvk {
 
     virtual void copyTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff,
                      const Rc<MtlTexture>& src, MtlSubresourceLayers srcSub, MtlOrigin srcOff, MtlSize extent);
+    // copyClass: rstats::CopyClass bits, for D9MT_PROFILE's counters only.
     virtual void copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
-                    const Rc<MtlBuffer>& src, MtlDeviceSize srcOff, MtlDeviceSize bytes);
+                    const Rc<MtlBuffer>& src, MtlDeviceSize srcOff, MtlDeviceSize bytes,
+                    uint8_t copyClass = 0u);
     virtual void copyTextureToBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize off, MtlDeviceSize rowAlign,
                              MtlDeviceSize sliceAlign, MtlFormat format, const Rc<MtlTexture>& src,
                              MtlSubresourceLayers srcSub, MtlOrigin srcOff, MtlSize extent);

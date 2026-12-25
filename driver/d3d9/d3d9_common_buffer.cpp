@@ -69,6 +69,7 @@ namespace dxvk {
     m_mapMode        = D3D9_COMMON_BUFFER_MAP_MODE_BUFFER;
     m_demotable      = false;
     m_seq            = 0u;
+    m_uploaded       = true;
     m_dirtyRange.Clear();
   }
 

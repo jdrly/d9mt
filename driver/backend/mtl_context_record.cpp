@@ -836,8 +836,11 @@ namespace dxvk::backend {
       prof::bump(prof::CntPassCloseRt);
       closePass();
     }
-    else
+    else {
       flushPendingClears();
+      if (unlikely(prof::g_profEnabled))
+        m_split.retargeted();
+    }
 
     m_pass = PendingPass();
     m_pass.targets = std::move(targets);
@@ -1237,6 +1240,8 @@ namespace dxvk::backend {
 
     ensureCommandBuffer();
     ensureVisBuffer();
+    if (unlikely(prof::g_profEnabled))
+      m_pass.openCopies = m_split.opened(splitPassId());
 
     if (m_attOpt) {
       // Load and store actions are chosen when the pass ends (createPassEncoder).
@@ -1515,7 +1520,65 @@ namespace dxvk::backend {
 
 
   void MtlContextImpl::splitCheck(uint64_t loadBytes) {
-    m_split.reopened(m_rs, splitPassId(), m_pass.openCauses, loadBytes);
+    m_split.reopened(m_rs, splitPassId(), m_pass.openCauses, loadBytes, m_pass.openCopies);
+  }
+
+
+  rstats::CopyVerdict MtlContextImpl::judgeCopy(const MtlAllocation* dst, const MtlAllocation* src, uint32_t& cls) const {
+    using rstats::CopyVerdict;
+    const uint64_t pass = m_split.epoch();
+    // flushCmdChunk gives a pass its encoder once its commands fill the chunk: for a pass that copies
+    // split, those of all its parts.
+    const bool materialized = (m_pass.active || m_split.copiesOnly())
+      && (m_pass.encoder || m_split.chunkBytes() + m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes);
+    if (materialized)
+      cls |= rstats::CopyMaterialized;
+    if (dst != nullptr && dst->readPass)
+      cls &= ~uint32_t(rstats::CopyFirst);
+
+    if (m_visitPending)
+      return CopyVerdict::Visit;
+    if (!m_pass.active) {
+      bool clears = m_pass.clearDepth || m_pass.clearStencil;
+      for (bool c : m_pass.clearColor)
+        clears = clears || c;
+      if (m_pass.pending && clears)
+        return CopyVerdict::Clear;
+      if (!m_split.copiesOnly())
+        return CopyVerdict::Closed;
+    } else {
+      bool sealed = m_pass.resolveDs != nullptr || m_pass.dsClearedInPass;
+      for (const auto& r : m_pass.resolveTo)
+        sealed = sealed || r != nullptr;
+      if (sealed)
+        return CopyVerdict::Sealed;
+    }
+    if (materialized)
+      return CopyVerdict::Materialized;
+    if (!(cls & rstats::CopyImmutable) || dst == nullptr || src == nullptr || src->writePass == pass)
+      return CopyVerdict::Source;
+    if (dst->readPass == pass)
+      return CopyVerdict::Read;
+    if (dst->writePass == pass)
+      return CopyVerdict::Written;
+    if (!m_activeOcclusion.empty() || m_split.wasQueried())
+      return CopyVerdict::Query;
+    if (m_split.wasSynced())
+      return CopyVerdict::Sync;
+    return m_completePending ? CopyVerdict::Carry : CopyVerdict::Independent;
+  }
+
+
+  void MtlContextImpl::noteDrawReads() const {
+    // The streams the vertex layout fetches from, not every one bound; index buffers are the draws' own.
+    for (const MtlVertexLayout& l : m_vertexLayouts) {
+      if (l.binding < m_vertexStreams.size())
+        noteBufferRead(m_vertexStreams[l.binding].slice.storage());
+    }
+    for (const StageBindings& b : m_bindings) {
+      for (const auto& cbv : b.cbvs)
+        noteBufferRead(cbv.slice.storage());
+    }
   }
 
 
@@ -2535,6 +2598,8 @@ namespace dxvk::backend {
         return;
       if (m_fanIndices->trackingSerial() != m_currentSerial)
         m_fanIndices->setTrackingSerial(m_currentSerial);
+      if (unlikely(prof::g_profEnabled))
+        noteBufferRead(m_fanIndices->storage());
       for (uint32_t i = 0; i < count; i++) {
         const uint32_t vertexCount = drawbounds::clamp(args[i].firstVertex, args[i].vertexCount, limits.vertices);
         const uint32_t instances   = drawbounds::clamp(args[i].firstInstance,
@@ -2583,6 +2648,8 @@ namespace dxvk::backend {
     if (m_indexBuffer.buffer() != nullptr
      && m_indexBuffer.buffer()->trackingSerial() != m_currentSerial)
       m_indexBuffer.buffer()->setTrackingSerial(m_currentSerial);
+    if (unlikely(prof::g_profEnabled))
+      noteBufferRead(m_indexBuffer.storage());
     const uint64_t idxSize = (m_indexType == MtlIndexType::Uint16) ? 2u : 4u;
     const WMTIndexType idxType = (m_indexType == MtlIndexType::Uint16)
       ? WMTIndexTypeUInt16 : WMTIndexTypeUInt32;
@@ -2687,6 +2754,9 @@ namespace dxvk::backend {
     prof::bump(prof::CntDraws);
     if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::Draws]++;
+      // Unchanged bindings are marked already: a pass starts with everything dirty.
+      if (dirtyIn & (DirtyPso | DirtyVertexBuffers | DirtyResources))
+        noteDrawReads();
       if (m_pass.clearsIn | m_pass.clearsOut)
         noteSampledClears();
     }
