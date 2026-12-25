@@ -439,15 +439,16 @@ its own that a later push doesn't cancel. Its jobs:
   alone. A docs-only pull request skips `linux-tests`, `driver-linux`, `build` and
   `metallib-load`, and `gate` accepts that skip when `lint` says the pull request is one.
 
-The `arm64 builds` workflow (`.github/workflows/arm64-builds.yml`) runs beside it, on every pull
-request that changes more than documents and on every push to `main`:
+The `arm64 builds` workflow (`.depot/workflows/arm64-builds.yml`) runs beside it on Depot CI, on every
+pull request that changes more than documents and on every push to `main`. Its copy in
+`.github/workflows/` only starts by hand and never publishes:
 
 - `arm64-pe` builds the ARM64EC `d3d9.dll` and `d9mtmetal.dll` as `driver-linux` does, strips the
   driver and checks both.
-- `arm64-bridge` builds the arm64 LLVM (cached) and `d9mtmetal.so` on `xcode-27`, and checks it with
-  `scripts/check-arm64-bridge.py` against Mach9's `ntdll.so` and `winemac.so`. It then compiles the
-  AIR corpus through that file for AIR target 27, and Metal must load every metallib
-  (`.github/metallib-load.sh`).
+- `arm64-bridge` builds the arm64 LLVM (cached) and `d9mtmetal.so` on `depot-macos-27` with Xcode
+  27.2, and checks it with `scripts/check-arm64-bridge.py` against Mach9's `ntdll.so` and
+  `winemac.so`. It then compiles the AIR corpus through that file for AIR target 27, and Metal must
+  load every metallib (`.github/metallib-load.sh`).
 - `publish-arm64` runs on a push to `main` alone and is the only job with write access. It
   publishes the archive ([building.md](building.md#published-arm64-builds)).
 

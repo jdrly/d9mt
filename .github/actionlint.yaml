@@ -1,6 +1,9 @@
 # Labels actionlint 1.7.12 does not know: xcode-27 is GitHub's macOS 27 image with Xcode 27
-# (public preview, actions/runner-images#14404); nomac is a NoMac ephemeral macOS 26 VM.
+# (public preview, actions/runner-images#14404); nomac is a NoMac ephemeral macOS 26 VM;
+# depot-* are Depot CI's runners (.depot/workflows).
 self-hosted-runner:
   labels:
     - xcode-27
     - nomac
+    - depot-macos-27
+    - depot-ubuntu-24.04
