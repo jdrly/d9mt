@@ -5861,7 +5861,7 @@ namespace dxvk {
     void* srcData = reinterpret_cast<uint8_t*>(srcSlice->mapPtr) + range.min;
     memcpy(slice.mapPtr, srcData, range.max - range.min);
 
-    // The COPY line's (D9MT_PROFILE). Nothing writes the staging slice after the memcpy above.
+    // Nothing writes the staging slice after the memcpy above: the copy may run before the open pass.
     const D3D9_BUFFER_DESC* desc = pResource->Desc();
     const uint8_t copyClass = uint8_t(rstats::CopyImmutable
       | (IsPoolManaged(desc->Pool) ? rstats::CopyManaged : 0u)

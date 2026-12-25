@@ -176,7 +176,7 @@ namespace dxvk {
 
     virtual void copyTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff,
                      const Rc<MtlTexture>& src, MtlSubresourceLayers srcSub, MtlOrigin srcOff, MtlSize extent);
-    // copyClass: rstats::CopyClass bits, for D9MT_PROFILE's counters only.
+    // copyClass: rstats::CopyClass bits. They decide whether the copy may run before the open pass.
     virtual void copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
                     const Rc<MtlBuffer>& src, MtlDeviceSize srcOff, MtlDeviceSize bytes,
                     uint8_t copyClass = 0u);

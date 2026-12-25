@@ -126,8 +126,9 @@ namespace dxvk {
     uint64_t        gpuAddress = 0u;
     MtlDeviceSize   size       = 0;
     bool            recycled   = false;  // D9MT_PROFILE only: a rename got it back after its retirement
-    // D9MT_PROFILE only, render thread: the pass (rstats::SplitWatch::epoch) whose draws last read it, and
-    // the one that was open, or last, when a buffer copy last wrote it: other writes end the pass. 0: never.
+    // Render thread: the pass (MtlContextImpl's PendingPass::epoch) whose draws last read it, and the one
+    // that was open, or last, when a buffer copy last wrote it. 0: never. Every allocation is a Metal buffer
+    // of its own, and one context records all uses of a buffer: no other object or pass count aliases them.
     uint64_t        readPass   = 0u;
     uint64_t        writePass  = 0u;
   };

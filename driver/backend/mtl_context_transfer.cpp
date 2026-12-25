@@ -564,8 +564,10 @@ namespace dxvk::backend {
                 if (e.reg < b.cbvs.size()) {
                   StageBindings::CbvBinding& cbv = b.cbvs[e.reg];
                   if (cbv.slice.defined() && cbv.slice.storage() != nullptr
-                   && uintptr_t(cbv.slice.storage().ptr()) >= 0x10000u)
+                   && uintptr_t(cbv.slice.storage().ptr()) >= 0x10000u) {
+                    noteBufferRead(cbv.slice.storage());
                     v = cbv.slice.gpuAddress(cbv.rangeOffset);
+                  }
                 }
               } break;
               case MtlShaderFunction::AbWordKind::Texture: {
@@ -651,6 +653,7 @@ namespace dxvk::backend {
         }
         if (unlikely(cbv.slice.storage() != cbv.slice.buffer()->storage()))
           s_diagCbvStale++;
+        noteBufferRead(cbv.slice.storage());
         appendTableAddress(shadow, table, cbv.slice.gpuAddress(cbv.rangeOffset),
           uint32_t(airSlot));
       }
@@ -901,8 +904,7 @@ namespace dxvk::backend {
 
   void MtlContextImpl::emitGraphicsBarrier(MtlStageMask, MtlBarrierScope,
                                            MtlStageMask, MtlBarrierScope) {
-    if (unlikely(prof::g_profEnabled))
-      m_split.synced();
+    m_pass.synced = true;
     realizeVisit();
     if (m_pass.active) {
       flushCmdChunk();
@@ -922,30 +924,39 @@ namespace dxvk::backend {
     auto* s = static_cast<MtlBufferImpl*>(src.ptr());
     if (!d || !s)
       return;
-    if (unlikely(prof::g_profEnabled)) {
-      uint32_t cls = copyClass;
-      const rstats::CopyVerdict verdict = judgeCopy(d->storage().ptr(), s->storage().ptr(), cls);
-      const uint64_t chunkBytes = m_cmdChunk.approxBytes();
-      prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferBuffer);
-      m_split.copied(m_rs, verdict, cls, bytes, chunkBytes);
-      noteBufferRead(s->storage());
-      noteBufferWrite(d->storage());
+    uint32_t cls = copyClass;
+    const rstats::CopyVerdict verdict = judgeCopy(d->storage().ptr(), s->storage().ptr(), cls);
+    const auto inside = [bytes] (const MtlBufferImpl& b, MtlDeviceSize off) {
+      return off <= b.size && bytes <= b.size - off;
+    };
+    /* A staged vertex or index upload nothing in the open pass depends on goes before the pass,
+     * which has no encoder yet: the copy is encoded now, after the producers so far and their
+     * barriers, and the pass's encoder follows it. */
+    obj_handle_t enc = 0u;
+    if (verdict == rstats::CopyVerdict::Independent && (cls & (rstats::CopyVertex | rstats::CopyIndex))
+     && bytes && inside(*d, dstOff) && inside(*s, srcOff))
+      enc = MTL4CommandBuffer_computeCommandEncoder(m_cmdbuf.handle());
+    const bool hoisted = enc != 0u;
+    if (hoisted) {
+      m_prefixWork = true;
     } else {
       prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferBuffer);
+      enc = MTL4CommandBuffer_computeCommandEncoder(m_cmdbuf.handle());
     }
+    if (unlikely(prof::g_profEnabled))
+      m_split.copied(m_rs, verdict, cls, bytes, hoisted);
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    const obj_handle_t sbuf = s->handle.buf;
-    const obj_handle_t dbuf = d->handle.buf;
-    encodeDirect([this, keepD = dst, keepS = src, sbuf, srcOff, dbuf, dstOff, bytes]
-                 (obj_handle_t cmdbuf) {
-      obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(cmdbuf);
-      MTL4ComputeCommandEncoder_copyFromBufferToBuffer(
-        enc, sbuf, srcOff, dbuf, dstOff, bytes);
-      emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    if (unlikely(!enc)) {
+      Logger::err("MtlContextImpl::copyBuffer: no encoder, the copy is lost");
+      return;
+    }
+    noteBufferWrite(d->storage());
+    MTL4ComputeCommandEncoder_copyFromBufferToBuffer(
+      enc, s->handle.buf, srcOff, d->handle.buf, dstOff, bytes);
+    emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
+    MTLCommandEncoder_endEncoding(enc);
+    NSObject_release(enc);
   }
 
   void MtlContextImpl::uploadBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
@@ -2244,6 +2255,7 @@ namespace dxvk::backend {
       auto& stream = m_vertexStreams[i];
       if (stream.slice.buffer() == buffer) {
         stream.slice.refreshStorage();
+        m_drawLimitsDirty = true;   // another backing to read (noteBufferRead)
         m_dirtyVertexStreams |= 1u << i;
         m_dirty |= DirtyVertexBuffers;
       }
@@ -2289,8 +2301,7 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q || q->type != MtlQueryType::Occlusion)
       return;
-    if (unlikely(prof::g_profEnabled))
-      m_split.queried();
+    m_pass.queried = true;
     realizeVisit();
     ensureVisBuffer();
     q->visCpu  = m_visCpu;
@@ -2355,8 +2366,7 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q)
       return;
-    if (unlikely(prof::g_profEnabled))
-      m_split.queried();
+    m_pass.queried = true;
     ensureCommandBuffer();
     q->serial  = m_currentSerial;
     q->tracker = &m_device->submissions();
@@ -2373,16 +2383,14 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q)
       return;
-    if (unlikely(prof::g_profEnabled))
-      m_split.queried();
+    m_pass.queried = true;
     ensureCommandBuffer();
     q->serial  = m_currentSerial;
     q->tracker = &m_device->submissions();
   }
 
   void MtlContextImpl::signal(const Rc<MtlSignal>& signal, uint64_t value) {
-    if (unlikely(prof::g_profEnabled))
-      m_split.synced();
+    m_pass.synced = true;
     ensureCommandBuffer();
     retireBatch().signals.emplace_back(signal, value);
   }
@@ -2391,8 +2399,7 @@ namespace dxvk::backend {
     auto* e = static_cast<MtlBackendEvent*>(event.ptr());
     if (!e)
       return;
-    if (unlikely(prof::g_profEnabled))
-      m_split.synced();
+    m_pass.synced = true;
     ensureCommandBuffer();
     e->serial  = m_currentSerial;
     e->tracker = &m_device->submissions();
