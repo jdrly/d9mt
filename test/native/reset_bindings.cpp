@@ -5,12 +5,14 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/util/util_bit.h"
 
 using DWORD = uint32_t;
 using MtlStageMask = uint32_t;
 constexpr MtlStageMask MtlStageVertex = 1, MtlStageFragment = 2;
 constexpr DWORD D3DDMAPSAMPLER = 256;
+using dxvk::rstats::CsFamily;
 #include "slots.inc"
 
 enum {
@@ -58,7 +60,7 @@ struct Device {
   struct { uint32_t textureDirty, depth; } m_textureSlotTracking;
 
   void SetStateTexture(uint32_t i, const int* texture) { (*m_state.textures)[i] = texture; }
-  template<typename F> void EmitCs(F bind) { bind(&ctx); }
+  template<CsFamily, typename F> void EmitCs(F bind) { bind(&ctx); }
   void BindSampler(uint32_t i) {
     auto [stage, slot] = D3D9ShaderResourceMapping::getTextureSlotInfo(i);
     ctx.bindSampler(stage, slot, m_state.samplerStates.get()[i][D3DSAMP_ADDRESSU]);

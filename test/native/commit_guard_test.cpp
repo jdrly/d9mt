@@ -294,6 +294,7 @@ namespace dxvk::backend {
       bool active = false, pending = false, clearDepth = false, clearStencil = false, clearColor[4] = {};
       bool discardDs = false;
       uint32_t discardMask = 0, epoch = 0, openCauses = 0;
+      rstats::CopySpan openCopies;
       obj_handle_t encoder = 0;
       Rc<MtlTexture> resolveTo[4];
       Rc<MtlTexture> resolveDs;
@@ -481,6 +482,83 @@ static void testCarry() {
     }
     assert(!c.m_pass.active && !c.m_visitPending && !c.m_completePending && c.m_currentSerial == 3 && g.onSubmit == 1);
   }
+  prof::g_profEnabled = false;
+}
+
+// What became of each flush, by origin, from the driver's own decision (the CARRY line).
+static void testCarryOutcomes() {
+  using rstats::Cause;
+  using rstats::CarryOutcome;
+  constexpr uint32_t outcomes = uint32_t(CarryOutcome::Count);
+  const auto run = [] (bool profile, uint32_t test, bool prefix, bool always, Cause origin, auto&& check) {
+    prof::g_profEnabled = profile;
+    Setup s(true);
+    auto& c = s.ctx;
+    const CarryOutcome outcome = CarryOutcome(test);
+    openPass(s, c.kEarlyCommitMinBytes - (outcome == CarryOutcome::Small));
+    c.m_prefixWork = prefix;
+    c.m_earlyCommitAlways = always;
+    s.dev.subs.hold = outcome != CarryOutcome::FrameDone && !always;
+    if (outcome == CarryOutcome::NoCmdBuf) c.m_cmdbuf.reset();
+    if (outcome == CarryOutcome::Off)      c.m_earlyCommit = false;
+    if (outcome == CarryOutcome::NoPass)   c.m_pass.active = false;
+    if (outcome == CarryOutcome::Encoder)  c.m_pass.encoder = 7u;
+    if (outcome == CarryOutcome::Cap)      c.m_carries = c.kMaxCarriesPerSerial;
+    if (outcome == CarryOutcome::Visit)    c.bindRenderTargets(targets(), 0);
+    c.flushCommandList(nullptr, nullptr, outcome != CarryOutcome::NotDeferrable, origin);
+    check(c);
+  };
+  const auto at = [] (const uint64_t* rs, uint32_t origin, uint32_t outcome) {
+    return rs + rstats::CarryOutcomes + (origin * outcomes + outcome) * 2u;
+  };
+  for (uint32_t origin = 0; origin < rstats::kSubmitCauseCount; origin++) {
+    for (uint32_t test = 0; test < outcomes; test++) {
+      for (bool prefix : { false, true }) {
+        const bool carried = CarryOutcome(test) == CarryOutcome::Carried;
+        const bool counted = prefix && CarryOutcome(test) != CarryOutcome::NoCmdBuf;   // submit() leaves m_prefixWork set
+        for (bool always : { false, true }) {
+          if (always && !carried)
+            continue;
+          uint32_t submits = 0, commits = 0;
+          run(true, test, prefix, always, Cause(origin), [&] (MtlContextImpl& c) {
+            const uint64_t* rs = c.m_rs;
+            for (uint32_t i = 0; i < rstats::kSubmitCauseCount * outcomes; i++) {
+              const bool here = i == origin * outcomes + test;
+              assert(rs[rstats::CarryOutcomes + i * 2u] == here && rs[rstats::CarryOutcomes + i * 2u + 1u] == (here && counted));
+            }
+            assert(c.m_completePending == carried && g.onSubmit == (!carried && CarryOutcome(test) != CarryOutcome::NoCmdBuf));
+            assert(rs[rstats::CauseSeen + origin] == g.onSubmit);
+            assert(rs[rstats::FlushesCarried] == carried && rs[rstats::CarryPrefixes] == (carried && prefix));
+            assert(rs[rstats::CarryCapped] == (CarryOutcome(test) == CarryOutcome::Cap));
+            assert(rs[rstats::CarryRefused] == (CarryOutcome(test) == CarryOutcome::FrameDone));
+            submits = g.onSubmit;
+            commits = g.queueCommits;
+          });
+          run(false, test, prefix, always, Cause(origin), [&] (MtlContextImpl& c) {   // the same without counting
+            assert(c.m_completePending == carried && g.onSubmit == submits && g.queueCommits == commits);
+            for (uint64_t v : c.m_rs) assert(!v);
+          });
+        }
+      }
+    }
+  }
+
+  // A serial's life: two carried flushes, the cap, then forced ones. Every flush has one outcome, and
+  // those that submitted are the origin's serials.
+  prof::g_profEnabled = true;
+  Setup s(true);
+  auto& c = s.ctx;
+  openPass(s);
+  for (int i = 0; i < 3; i++)
+    c.flushCommandList(nullptr, nullptr, true, Cause::SubmitChunk);
+  c.flushCommandList(nullptr, nullptr, true, Cause::SubmitChunk);
+  c.flushCommandList(nullptr, nullptr, false, Cause::SubmitPresent);
+  const uint32_t chunk = uint32_t(Cause::SubmitChunk), present = uint32_t(Cause::SubmitPresent);
+  const auto flushes = [&] (uint32_t origin, CarryOutcome o) { return *at(c.m_rs, origin, uint32_t(o)); };
+  assert(flushes(chunk, CarryOutcome::Carried) == 2 && at(c.m_rs, chunk, 0)[1] == 1);   // the second had no prefix
+  assert(flushes(chunk, CarryOutcome::Cap) == 1 && flushes(chunk, CarryOutcome::NoPass) == 1);
+  assert(flushes(present, CarryOutcome::NotDeferrable) == 1);
+  assert(c.m_rs[rstats::CauseSeen + chunk] == 2 && c.m_rs[rstats::CauseSeen + present] == 1);
   prof::g_profEnabled = false;
 }
 
@@ -816,6 +894,7 @@ static void testMetalFX() {
 int main(int argc, char** argv) {
   testMetalFX();
   testCauses();
+  testCarryOutcomes();
 #if HAS_DEPTH_FOLD
   foldtest::testCauses();
 #endif

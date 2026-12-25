@@ -7,6 +7,7 @@
 //
 // Header-only and dependency-free (test/native/stats_test.cpp).
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -40,6 +41,7 @@ namespace dxvk::rstats {
     return c < Cause::None ? 1u << uint32_t(c) : 0u;
   }
   static_assert(uint32_t(Cause::None) < 32u);
+  constexpr uint32_t kSubmitCauseCount = uint32_t(Cause::XferBuffer);
 
   constexpr uint32_t kSubmitCauses = causeBit(Cause::XferBuffer) - 1u;
   constexpr uint32_t kXferCauses   = (causeBit(Cause::ClearColor) - 1u) & ~kSubmitCauses;
@@ -68,6 +70,119 @@ namespace dxvk::rstats {
     Pipeline,        // no pipeline
     Count
   };
+
+  // What a buffer copy is (the COPY line). The front end knows all but the last and passes it with the
+  // copy; a copy without it is none of them.
+  enum CopyClass : uint8_t {
+    CopyManaged      = 1u,    // a managed buffer's upload
+    CopyVertex       = 2u,    // into a vertex buffer
+    CopyIndex        = 4u,    // into an index buffer
+    CopyFirst        = 8u,    // the buffer's first upload, and no draw has read it
+    CopyFull         = 16u,   // the whole buffer
+    CopyImmutable    = 32u,   // from a staging slice nothing writes again before the GPU is done with it
+    CopyMaterialized = 64u,   // the open pass has its encoder (the back end's)
+  };
+  // One value per class bit and side; each pair, and the three kinds, cover every copy.
+  enum CopySide : uint32_t {
+    SideManaged = 0, SidePoolOther, SideVb, SideIb, SideKindOther, SideFirst, SideUpdate, SideFull, SidePartial,
+    SideImmutable, SideSrcOther, SideMaterialized, SideDeferred, CopySideCount
+  };
+
+  constexpr bool copyOnSide(uint32_t cls, uint32_t side) {
+    switch (side) {
+      case SideManaged:      return cls & CopyManaged;
+      case SidePoolOther:    return !(cls & CopyManaged);
+      case SideVb:           return cls & CopyVertex;
+      case SideIb:           return cls & CopyIndex;
+      case SideKindOther:    return !(cls & (CopyVertex | CopyIndex));
+      case SideFirst:        return cls & CopyFirst;
+      case SideUpdate:       return !(cls & CopyFirst);
+      case SideFull:         return cls & CopyFull;
+      case SidePartial:      return !(cls & CopyFull);
+      case SideImmutable:    return cls & CopyImmutable;
+      case SideSrcOther:     return !(cls & CopyImmutable);
+      case SideMaterialized: return cls & CopyMaterialized;
+      default:               return !(cls & CopyMaterialized);
+    }
+  }
+
+  // Whether a buffer copy could have run before the open pass instead of ending it: the first that
+  // holds. Query, Sync and Carry come last, so a copy they hold back had no other reason.
+  enum class CopyVerdict : uint8_t {
+    Independent = 0,
+    Visit,         // a visit to other targets is pending over the open pass
+    Clear,         // no pass open, but pending clears the copy gives a pass of their own
+    Closed,        // no pass open: something else ended it, or none has begun
+    Sealed,        // the pass has a folded resolve or an in-pass depth/stencil clear
+    Materialized,  // the pass has its encoder
+    Source,        // the source isn't a sealed staging slice, or a copy since the pass began wrote it
+    Read,          // a draw of the pass reads the destination
+    Written,       // no draw does, but an earlier copy of the pass wrote it
+    Query,         // an occlusion query is active, or a query began or ended in the pass
+    Sync,          // a fence, an event or a barrier was recorded in the pass
+    Carry,         // a carried flush completes when the pass ends (G1)
+    Targets,       // of splits only: the copies were independent, but the targets changed after them
+    Count
+  };
+
+  // What a CS command is for (the CSPACK line): every call that records one names it.
+  enum class CsFamily : uint8_t {
+    Draw = 0,      // draws, and the arguments appended to an open draw command
+    Geometry,      // vertex and index buffers, the vertex layout, the topology
+    Constants,     // constant buffer ranges and their uploads, push data
+    Shader,
+    Texture,       // textures and samplers
+    State,         // viewport, scissor, blend, depth-stencil, rasterizer, multisample
+    Target,        // render targets, clears, discards, the barriers of a feedback loop
+    Resource,      // uploads, copies, blits, resolves, mips, renames, initialization
+    Control,       // flushes, queries, frame begin and end, Present
+    Other,         // debug labels, and D9MT_PROFILE's own API tags
+    Count
+  };
+
+  // Why a CS chunk went to the CS thread.
+  enum class CsDispatch : uint8_t {
+    Full = 0,      // the next command didn't fit
+    Flush,         // a flush
+    Sync,          // a wait for the CS thread
+    Present,       // Present's flush, or its present command
+    Inject,        // the high-priority queue: initialization, latency tracking
+    Count
+  };
+
+  // One CS chunk's bytes and commands by family, kept in the chunk: its producer counts, then the CS
+  // thread adds it to its totals. Alignment before a command and data appended to it count with it, so
+  // the families add up to the chunk's used bytes.
+  struct CsTally {
+    uint16_t   bytes[uint32_t(CsFamily::Count)]    = { };
+    uint16_t   commands[uint32_t(CsFamily::Count)] = { };
+    uint16_t   used   = 0u;
+    CsDispatch reason = CsDispatch::Inject;
+
+    void note(CsFamily family, uint32_t count, size_t chunkBytes) {
+      bytes[uint32_t(family)]    += uint16_t(chunkBytes - used);
+      commands[uint32_t(family)] += uint16_t(count);
+      used = uint16_t(chunkBytes);
+    }
+  };
+
+  // What became of a flush that reached the back end (the CARRY line): the first that holds. All but
+  // Carried submit.
+  enum class CarryOutcome : uint32_t {
+    Carried = 0,
+    NotDeferrable,   // the flush has to submit
+    NoCmdBuf,        // nothing to submit: advances no serial
+    Off,             // early commit or the attachment optimization is off
+    Visit,           // a visit to other targets is pending over the open pass
+    NoPass,          // no pass open
+    Encoder,         // the pass has its encoder
+    Small,           // the pass's attachments are below kEarlyCommitMinBytes
+    Cap,             // kMaxCarriesPerSerial reached
+    FrameDone,       // the GPU has finished the earlier frame
+    Count
+  };
+
+  enum CopyField : uint32_t { CopyCount = 0, CopyBytes, CopySplits, CopySplitBytes, CopyFields };
 
   enum Counter : uint32_t {
     Frames = 0,      // endFrame calls on the render thread
@@ -125,7 +240,15 @@ namespace dxvk::rstats {
     InpassRejects    = ClearsInpass + 4u,                      // the rest of ClearsRectDs
     ClearsInSampled  = InpassRejects + uint32_t(InpassReject::Count),  // of ClearsRectDsIn, a later draw on the same targets samples the image
     ClearsOutSampled,                                          //   ... of the rest
-    Count
+    // The COPY line: CopyField tables. By verdict: every copy, and the splits XferBuffer alone explains.
+    CopyVerdicts,
+    CopyMixed        = CopyVerdicts + uint32_t(CopyVerdict::Count) * CopyFields,  // [MixedSubmit, MixedXfer][independent, held back][splits, bytes]
+    CopySides        = CopyMixed + 8u,                         // CopyVerdicts again, by [CopySide][all, independent]
+    CopyEnd          = CopySides + CopySideCount * 2u * CopyFields,
+    CsPacked         = CopyEnd,                                // [CsFamily][commands, bytes]
+    CsDispatched     = CsPacked + uint32_t(CsFamily::Count) * 2u,         // [CsDispatch][chunks, unused bytes]
+    CarryOutcomes    = CsDispatched + uint32_t(CsDispatch::Count) * 2u,   // [submit Cause][CarryOutcome][flushes, those with a prefix]
+    Count            = CarryOutcomes + kSubmitCauseCount * uint32_t(CarryOutcome::Count) * 2u
   };
 
   struct Snapshot {
@@ -184,8 +307,50 @@ namespace dxvk::rstats {
     }
   };
 
+  // The buffer copies between two passes: the first verdict that isn't Independent, and the class of
+  // the first copy (the one that ended the pass, if a copy did).
+  struct CopySpan {
+    bool        any     = false;
+    CopyVerdict verdict = CopyVerdict::Independent;
+    uint8_t     cls     = 0u;
+  };
+
+  inline void addCopyFields(uint64_t (&rs)[Count], CopyVerdict verdict, uint32_t cls, CopyField field, uint64_t n, uint64_t bytes) {
+    const auto add = [&] (uint32_t table) {
+      rs[table + field]      += n;
+      rs[table + field + 1u] += bytes;
+    };
+    add(CopyVerdicts + uint32_t(verdict) * CopyFields);
+    for (uint32_t side = 0u; side < CopySideCount; side++) {
+      if (!copyOnSide(cls, side))
+        continue;
+      add(CopySides + side * 2u * CopyFields);
+      if (verdict == CopyVerdict::Independent)
+        add(CopySides + (side * 2u + 1u) * CopyFields);
+    }
+  }
+
+  // A split countSplit counts, by its copies: with XferBuffer as its only cause in the tables by
+  // verdict, with other causes too in CopyMixed.
+  inline void countCopySplit(uint64_t (&rs)[Count], uint32_t causes, const CopySpan& span, uint64_t loadBytes) {
+    if (!span.any || !(causes & causeBit(Cause::XferBuffer)))
+      return;
+    if (causes == causeBit(Cause::XferBuffer)) {
+      addCopyFields(rs, span.verdict, span.cls, CopySplits, 1u, loadBytes);
+      return;
+    }
+    const uint32_t at = CopyMixed + (causes & kSubmitCauses ? 0u : 4u)
+      + (span.verdict == CopyVerdict::Independent ? 0u : 2u);
+    rs[at]++;
+    rs[at + 1u] += loadBytes;
+  }
+
   // The last pass that ended with an encoder in this frame, and what has happened since. A pass on
   // exactly its attachments that loads some of them is a split (countSplit).
+  // It also numbers the passes as they would be if independent buffer copies ran before them: such a
+  // copy leaves its pass open, and the pass that reopens its attachments is the same one. What an
+  // earlier part of it read is then still in the way of a later copy, which the passes as they are
+  // don't show.
   class SplitWatch {
 
   public:
@@ -205,12 +370,59 @@ namespace dxvk::rstats {
       m_valid  = !frameEnd;
       m_pass   = pass;
       m_causes = 0u;
+      m_copies = CopySpan();
     }
 
-    void reopened(uint64_t (&rs)[Count], const PassId& pass, uint32_t causes, uint64_t loadBytes) {
-      if (m_valid && loadBytes && m_pass == pass)
+    void reopened(uint64_t (&rs)[Count], const PassId& pass, uint32_t causes, uint64_t loadBytes,
+                  const CopySpan& copies = CopySpan()) {
+      if (m_valid && loadBytes && m_pass == pass) {
         countSplit(rs, causes, loadBytes);
+        countCopySplit(rs, causes, copies, loadBytes);
+      }
       m_valid = false;
+    }
+
+    // Whether the pass that closed last would still be open without the copies since.
+    bool copiesOnly() const {
+      return m_valid && m_causes == causeBit(Cause::XferBuffer) && m_copies.any
+        && m_copies.verdict == CopyVerdict::Independent;
+    }
+
+    // A pass starts. Returns the copies before it, for reopened().
+    CopySpan opened(const PassId& pass) {
+      if (!(copiesOnly() && m_pass == pass)) {
+        m_epoch++;
+        m_queried = m_synced = false;
+        m_chunkBytes = 0u;
+      }
+      return m_copies;
+    }
+
+    // The number of the pass, open or last: buffers keep it as the pass that last read or wrote them.
+    uint64_t epoch() const { return m_epoch; }
+
+    void queried() { m_queried = true; }
+    void synced()  { m_synced = true; }
+    bool wasQueried() const { return m_queried; }
+    bool wasSynced()  const { return m_synced; }
+
+    // Command bytes the pass recorded before the copies that split it.
+    uint64_t chunkBytes() const { return m_chunkBytes; }
+
+    // After note(XferBuffer): the copy ended the open pass, which had recorded chunkBytes.
+    void copied(uint64_t (&rs)[Count], CopyVerdict verdict, uint32_t cls, uint64_t bytes, uint64_t chunkBytes) {
+      addCopyFields(rs, verdict, cls, CopyCount, 1u, bytes);
+      if (!m_copies.any)
+        m_copies = { true, verdict, uint8_t(cls) };
+      else if (m_copies.verdict == CopyVerdict::Independent)
+        m_copies.verdict = verdict;
+      m_chunkBytes += chunkBytes;
+    }
+
+    // Other targets are bound with no pass open: they would have ended the pass the copies kept.
+    void retargeted() {
+      if (m_copies.any && m_copies.verdict == CopyVerdict::Independent)
+        m_copies.verdict = CopyVerdict::Targets;
     }
 
     // An open pass may still be the reopening one; its own end is then the frame's.
@@ -221,8 +433,33 @@ namespace dxvk::rstats {
     bool     m_valid  = false;
     uint32_t m_causes = 0u;
     PassId   m_pass;
+    CopySpan m_copies;
+    uint64_t m_epoch      = 1u;
+    uint64_t m_chunkBytes = 0u;
+    bool     m_queried    = false;
+    bool     m_synced     = false;
 
   };
+
+  inline void countCsChunk(uint64_t (&rs)[Count], const CsTally& tally, size_t slack) {
+    for (uint32_t i = 0u; i < uint32_t(CsFamily::Count); i++) {
+      rs[CsPacked + i * 2u]      += tally.commands[i];
+      rs[CsPacked + i * 2u + 1u] += tally.bytes[i];
+    }
+    const uint32_t at = CsDispatched + uint32_t(tally.reason) * 2u;
+    rs[at]++;
+    rs[at + 1u] += slack;
+  }
+
+  // prefix: the command buffer holds work recorded before the open pass.
+  inline void countCarry(uint64_t (&rs)[Count], Cause origin, CarryOutcome outcome, bool prefix) {
+    const uint32_t at = CarryOutcomes + (uint32_t(origin) * uint32_t(CarryOutcome::Count) + uint32_t(outcome)) * 2u;
+    rs[at]++;
+    rs[at + 1u] += prefix ? 1u : 0u;
+    rs[FlushesCarried] += outcome == CarryOutcome::Carried   ? 1u : 0u;
+    rs[CarryRefused]   += outcome == CarryOutcome::FrameDone ? 1u : 0u;
+    rs[CarryCapped]    += outcome == CarryOutcome::Cap       ? 1u : 0u;
+  }
 
   inline void countDrawArgs(bool enabled, uint64_t (&rs)[Count], uint32_t count) {
     if (enabled)

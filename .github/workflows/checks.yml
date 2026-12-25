@@ -1,6 +1,6 @@
-# Checks every pull request and every push to main on GitHub's hosted runners: the workflow
-# lints clean, the bridge and the driver (x64, x86, ARM64EC) build from scratch, and every test that
-# needs no GPU passes, the two Wine console tests included. What needs no Apple tool runs on
+# Checks every pull request and every push to main on GitHub's hosted runners
+# and, for macOS 26, ephemeral NoMac VMs: the workflow lints clean, the bridge and the driver
+# (x64, x86, ARM64EC) build from scratch, and every test that needs no GPU passes, the two Wine console tests included. What needs no Apple tool runs on
 # Linux. docs/testing.md § CI lists which scripts run where and which can't run here. No secrets and read-only access (the run's own token is
 # used once, to download a public release asset).
 #
@@ -635,8 +635,10 @@ jobs:
   # compiler back end or Metal 4, and no pixel is read, so not that anything was drawn.
   metallib-load:
     needs: build
-    runs-on: macos-26
+    runs-on: nomac
     timeout-minutes: 15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "26.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -650,15 +652,24 @@ jobs:
       - name: Load the AIR corpus with macOS 26's Metal
         run: .github/metallib-load.sh "$RUNNER_TEMP/air-metallibs" 26=loads 27=rejects
 
-  # What a hosted runner's Metal device can do, in the job summary. No check depends on it: it
+  # What a CI runner's Metal device can do, in the job summary. No check depends on it: it
   # says whether the tests that need a GPU (and later the hash suite under Wine) could run here.
   # A part of the probe that crashes is reported with its exit status and doesn't fail the job.
   metal-probe:
+    # The ruleset on main requires these check names, so they don't follow the runner label.
+    name: metal-probe (${{ matrix.image }})
     strategy:
       fail-fast: false
       matrix:
         image: [macos-26, xcode-27]
-    runs-on: ${{ matrix.image }}
+        include:
+          - image: macos-26
+            runner: nomac
+            macos_min: "26.0"
+          - image: xcode-27
+            runner: xcode-27
+            macos_min: "27.0"
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -668,8 +679,10 @@ jobs:
       - name: Probe
         env:
           IMAGE: ${{ matrix.image }}
+          MACOS_MIN: ${{ matrix.macos_min }}
         run: |
-          clang -Wall -O1 -framework Foundation -framework Metal .github/metal-probe.m -o "$RUNNER_TEMP/metal-probe"
+          clang -Wall -O1 -mmacosx-version-min="$MACOS_MIN" -framework Foundation -framework Metal .github/metal-probe.m \
+            -o "$RUNNER_TEMP/metal-probe"
           {
             echo "### Metal probe on $IMAGE"
             echo

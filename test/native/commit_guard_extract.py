@@ -63,7 +63,7 @@ def main():
 
     carry = ''.join(method(src, name) for name in (
         'flushCommandList', 'bindRenderTargets', 'resolveVisit', 'realizeVisit', 'closePass',
-        'carryOpenPass', 'completeCarry', 'prepareDirectEncode', 'splitPassId', 'splitNoteClosed', 'splitCheck'))
+        'judgeCarry', 'carryOpenPass', 'completeCarry', 'prepareDirectEncode', 'splitPassId', 'splitNoteClosed', 'splitCheck'))
     carry += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')
     carry += method(transfer, 'beginQuery', 'ensureVisBuffer();')
     carry += method(transfer, 'signalGpuEvent')
@@ -78,7 +78,7 @@ def main():
     # test/native/resolve_fold_cases.h
     if 'MtlContextImpl::attachDepthResolve(' in transfer:
         helpers = src[src.index('    // Images the attachment optimization tracks'):
-                      src.index('  bool MtlContextImpl::carryOpenPass(')]
+                      src.index('  void MtlContextImpl::carryOpenPass(')]
         (out / 'fold_helpers.inc').write_text('  namespace {\n' + helpers)
         fold = ''.join(method(src, name) for name in (
             'bindRenderTargets', 'realizeVisit', 'foldClear', 'clearRenderTarget', 'flushPendingClears',

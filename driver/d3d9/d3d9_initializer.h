@@ -2,6 +2,7 @@
 
 #include "d3d9_common_buffer.h"
 #include "d3d9_common_texture.h"
+#include "d3d9_hitch.h"
 
 namespace dxvk {
 
@@ -72,7 +73,7 @@ namespace dxvk {
 
     void NotifyContextFlushLocked();
 
-    template<typename Cmd>
+    template<CsFamily Family, typename Cmd>
     void EmitCs(Cmd&& command) {
       std::lock_guard<dxvk::mutex> lock(m_csMutex);
 
@@ -81,6 +82,9 @@ namespace dxvk {
 
         m_csChunk->push(command);
       }
+
+      if (unlikely(hitch::g_enabled))
+        m_csChunk->notePush(Family);
     }
 
   };

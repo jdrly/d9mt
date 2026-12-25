@@ -134,6 +134,15 @@ names the runner of each test it skips, among them `state_cache_test`
 by hand under Wine (the build line is in each source). A test in neither list fails
 the run, and so does any failing or unbuildable test (exit status 1).
 
+`copy_split_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the driver's own draws, buffer
+copies and pass ends against a fake encoder and checks the `COPY` line of `D9MT_PROFILE`. In random sequences
+every copy it calls independent is moved before its pass, and each draw must still read the same contents.
+
+Three tests there check the counters of `CSPACK`, `HINT` and `CARRY`: `cs_profile_test` (ASan/UBSan and TSan)
+fills the driver's own chunks through the front end's emitters with `D9MT_PROFILE` off and on, and compares where
+they are cut and the totals with `PROF`'s; `stats_test` checks `GpuFlushTracker`'s verdicts and that asking for
+them changes no answer; `commit_guard_test` runs every carry outcome for every origin through the driver's own flush.
+
 ## MetalFX present
 
 The commit guard in `scripts/test-residency.sh` tests switch parsing, slot reuse,
@@ -357,7 +366,7 @@ ENGINE=<Wine engine root> scripts/run-hang-test.sh --arch x64   # or --arch x86
 ## CI
 
 The `Checks` workflow (`.github/workflows/checks.yml`) runs on every pull request and every push
-to `main`, on GitHub's hosted runners, with a read-only token and no secrets. It also runs every
+to `main`, on GitHub's hosted runners and, for macOS 26, NoMac VMs, with a read-only token and no secrets. It also runs every
 night on `main` (a changed runner image then shows as a red run of an unchanged commit), and by
 hand on any branch: `gh workflow run checks.yml --ref <branch>`, with `-f full=true` for the
 nightly-only step. A pull request keeps one run per branch; every commit on `main` gets a run of
@@ -417,15 +426,15 @@ its own that a later push doesn't cancel. Its jobs:
     `nice -n 3`: the runner's shell runs at nice -10, and the test expects a caller at nice 0.
   - `test-build-deps.sh` with `BUILD=1` (five x64 driver builds) runs only at night and in a run
     by hand with `full=true`.
-- `metallib-load` runs on `macos-26`, a real macOS 26. It takes the AIR corpus metallibs the
-  build job compiled for AIR targets 26 and 27 through Metal's classic API
+- `metallib-load` runs on `nomac`, an ephemeral NoMac VM with macOS 26 and Xcode 27. It takes the
+  AIR corpus metallibs the build job compiled for AIR targets 26 and 27 through Metal's classic API
   (`.github/metallib-load.sh`, `.github/metallib-load.m`). Target 26 must load, build its render
   pipelines, and get a command buffer that uses each through to completion. Target 27 must be
   refused at `newLibraryWithData`, which is what a metallib with too new a language version
   does to a macOS 26 player. On the build runner (macOS 27) both targets must load. No pixel
   is read, so a pass doesn't say that anything was drawn.
-- `metal-probe` prints what the runner's Metal device can do into the job summary, on `macos-26`
-  and `xcode-27`.
+- `metal-probe` prints what the runner's Metal device can do into the job summary, on `nomac`
+  (its check keeps the name `metal-probe (macos-26)`) and `xcode-27`.
 - `gate` always runs and passes only when every other job succeeded, so a ruleset can require it
   alone. A docs-only pull request skips `linux-tests`, `driver-linux`, `build` and
   `metallib-load`, and `gate` accepts that skip when `lint` says the pull request is one.
