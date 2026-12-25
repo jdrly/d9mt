@@ -90,13 +90,14 @@ static void testFrontend() {
 // the driver's own tracker and pacer.
 struct FlushFrames {
   using Origin = stats::FlushOrigin;
+  GpuFlushType maxType;
   GpuFlushTracker tracker;
   FlushPacer pacer;
   uint64_t chunk = 0u, submission = 0u;
   stats::FlushCounts counts;
 
   FlushFrames(bool flushCap, bool paced)
-  : tracker(flushCap ? GpuFlushType::ImplicitStrongHint : GpuFlushType::ImplicitWeakHint), pacer(paced) { }
+  : maxType(flushCap ? GpuFlushType::ImplicitStrongHint : GpuFlushType::ImplicitWeakHint), tracker(maxType), pacer(paced) { }
 
   void flush(Origin origin) {   // the device's ExecuteFlush
     counts.noteFlushed(origin);
@@ -114,7 +115,7 @@ struct FlushFrames {
     if (flushes)
       flush(origin);
     else
-      counts.noteRefused(origin, false);
+      counts.noteRefused(origin, type > maxType);
   }
   void frame(bool presentFlushes = true) {
     for (int target = 0; target < 5; target++) {
@@ -324,6 +325,7 @@ static void testHintLine() {
         CHECK(refused == f.counts.refused[o]);
         CHECK(forced ? accepted == 0u && f.counts.flushed[o] != 0u : accepted == f.counts.flushed[o]);
       }
+      CHECK(capped == f.counts.capped);
       CHECK((capped != 0u) == cap && (held != 0u) == paced);
     }
   }

@@ -217,6 +217,11 @@ static uint64_t testStream() {
 }
 
 int main(int argc, char** argv) {
+  if (argc == 1 && hitch::g_enabled) {   // started with D9MT_PROFILE set
+    unsetenv("D9MT_PROFILE");
+    execv(argv[0], argv);
+    return 1;
+  }
   testBytes();
   for (uint64_t& n : backend::prof::g_counts)
     n = 0u;

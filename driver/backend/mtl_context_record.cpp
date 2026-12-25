@@ -633,7 +633,8 @@ namespace dxvk::backend {
                                         rstats::Cause origin) {
     const rstats::CarryOutcome outcome = deferrable ? judgeCarry() : rstats::CarryOutcome::NotDeferrable;
     if (unlikely(prof::g_profEnabled))
-      rstats::countCarry(m_rs, origin, m_cmdbuf ? outcome : rstats::CarryOutcome::NoCmdBuf, m_prefixWork);
+      rstats::countCarry(m_rs, origin, m_cmdbuf ? outcome : rstats::CarryOutcome::NoCmdBuf,
+                         m_cmdbuf && m_prefixWork);
     if (outcome == rstats::CarryOutcome::Carried) {
       carryOpenPass();
       if (status) {

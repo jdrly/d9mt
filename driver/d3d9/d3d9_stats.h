@@ -201,7 +201,7 @@
 //               rstats::CarryOutcome; a prefix is work recorded before the open pass. Carried add up to
 //               carried=, their prefixes to CAUSE's carryPrefix, FrameDone to carryRefused= and Cap to
 //               carryCap=. An origin's others, without NoCmdBuf, are its sub...='s seen; the back end's own
-//               submits (Present's drawable, teardown) are in sub... only
+//               submits (subCarried, Present's drawable, teardown) are in sub... only
 //
 //   HINT t=63 presents=60 | chunkAcceptLowPending=60/0/360/60 chunkRefuseWeakDelta=300/0/900/300
 //     rtAcceptStrong=60/0/240/60 presentForced=60/0/0/0

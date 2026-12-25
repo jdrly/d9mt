@@ -515,6 +515,7 @@ static void testCarryOutcomes() {
     for (uint32_t test = 0; test < outcomes; test++) {
       for (bool prefix : { false, true }) {
         const bool carried = CarryOutcome(test) == CarryOutcome::Carried;
+        const bool counted = prefix && CarryOutcome(test) != CarryOutcome::NoCmdBuf;   // submit() leaves m_prefixWork set
         for (bool always : { false, true }) {
           if (always && !carried)
             continue;
@@ -523,7 +524,7 @@ static void testCarryOutcomes() {
             const uint64_t* rs = c.m_rs;
             for (uint32_t i = 0; i < rstats::kSubmitCauseCount * outcomes; i++) {
               const bool here = i == origin * outcomes + test;
-              assert(rs[rstats::CarryOutcomes + i * 2u] == here && rs[rstats::CarryOutcomes + i * 2u + 1u] == (here && prefix));
+              assert(rs[rstats::CarryOutcomes + i * 2u] == here && rs[rstats::CarryOutcomes + i * 2u + 1u] == (here && counted));
             }
             assert(c.m_completePending == carried && g.onSubmit == (!carried && CarryOutcome(test) != CarryOutcome::NoCmdBuf));
             assert(rs[rstats::CauseSeen + origin] == g.onSubmit);
