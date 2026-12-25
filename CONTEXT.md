@@ -57,7 +57,8 @@ it (MSL 4.1 on macOS 26) ([building](docs/building.md#toolchain-and-targets)).
 **App profile**
 `swtor`, `swg` or `generic`: the game-specific tuning d9mt applies, selected by the game's exe
 (`swtor.exe` selects `swtor`, `swgclient_r.exe` selects `swg`, every other exe `generic`) or by
-`D9MT_APP_PROFILE`. Today `swg` holds the same defaults as `generic`
+`D9MT_APP_PROFILE`. Today `swg` holds the same defaults as `generic`, except
+`inpassClear`, a candidate still to be measured on SWGL
 ([ADR-0008](docs/adr/0008-tuned-for-swtor-behind-an-app-profile.md),
 [ADR-0010](docs/adr/0010-swg-app-profile.md),
 [configuration](docs/configuration.md#environment-variables)).
