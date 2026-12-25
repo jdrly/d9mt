@@ -111,7 +111,8 @@ namespace dxvk::backend {
     void copyTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff,
                      const Rc<MtlTexture>& src, MtlSubresourceLayers srcSub, MtlOrigin srcOff, MtlSize extent) override;
     void copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
-                    const Rc<MtlBuffer>& src, MtlDeviceSize srcOff, MtlDeviceSize bytes) override;
+                    const Rc<MtlBuffer>& src, MtlDeviceSize srcOff, MtlDeviceSize bytes,
+                    uint8_t copyClass = 0u) override;
     void copyTextureToBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize off, MtlDeviceSize rowAlign,
                              MtlDeviceSize sliceAlign, MtlFormat format, const Rc<MtlTexture>& src,
                              MtlSubresourceLayers srcSub, MtlOrigin srcOff, MtlSize extent) override;
@@ -147,6 +148,7 @@ namespace dxvk::backend {
     void endDebugLabel() override;
     void insertDebugLabel(const char* label) override;
     void setApiTag(uint32_t api) override;
+    void noteCsChunk(const rstats::CsTally& tally, size_t slack) override;
 
     void setPresenter(Rc<MtlPresenter> presenter) { m_presenter = std::move(presenter); }
 
@@ -266,6 +268,7 @@ namespace dxvk::backend {
       // D9MT_PROFILE: m_split's causes when the pass started (splitCheck), and the part-surface
       // depth/stencil clears of these targets, inside the pass or not, no later draw has sampled
       uint32_t openCauses = 0u, clearsIn = 0u, clearsOut = 0u;
+      rstats::CopySpan openCopies;   // D9MT_PROFILE: the buffer copies before the pass
     };
 
     Rc<MtlDeviceImpl>  m_device;
@@ -549,6 +552,18 @@ namespace dxvk::backend {
     rstats::PassId splitPassId() const;
     void         splitNoteClosed(rstats::Cause cause);
     void         splitCheck(uint64_t loadBytes);
+    // Whether a buffer copy recorded now could have run before the open pass (the COPY line). May
+    // add to or take from cls what only the back end knows.
+    rstats::CopyVerdict judgeCopy(const MtlAllocation* dst, const MtlAllocation* src, uint32_t& cls) const;
+    void         noteBufferRead(const Rc<MtlAllocation>& storage) const {
+      if (storage != nullptr)
+        storage->readPass = m_split.epoch();
+    }
+    void         noteBufferWrite(const Rc<MtlAllocation>& storage) const {
+      if (storage != nullptr)
+        storage->writePass = m_split.epoch();
+    }
+    void         noteDrawReads() const;
 
     void prepareDirectEncode(uint32_t passCloseCounter, rstats::Cause cause);
     void encodeDirect(std::function<void(obj_handle_t)>&& fn);
@@ -640,7 +655,8 @@ namespace dxvk::backend {
     bool commitRecorded();
     void abandonRecording();
     void commitPrefix();
-    bool carryOpenPass();
+    void carryOpenPass();
+    rstats::CarryOutcome judgeCarry();
     void completeCarry();
     static constexpr uint32_t kMaxCarriesPerSerial = 2u;
     bool     m_earlyCommit         = false;       // D9MT_EARLY_COMMIT (default on with attOpt)

@@ -1020,7 +1020,7 @@ namespace dxvk {
     // wait (one drawable in flight at most: acquiring ahead on the producer
     // thread let drawables exceed maximumDrawableCount(3), deadlocking both
     // threads).
-    m_parent->EmitCs([
+    m_parent->EmitCs<CsFamily::Control>([
       cPresenter    = m_wctx->presenter,
       cSrcView      = swapImageView,
       cSrcImage     = swapImage,
@@ -1158,7 +1158,7 @@ namespace dxvk {
         cSignal->signal(cFrameId);
     });
 
-    m_parent->FlushCsChunk();
+    m_parent->FlushCsChunk(CsDispatch::Present);
 
     { hitch::Scope hs(m_parent->Hitch(), hitch::Latency);
       SyncFrameLatency();
@@ -1284,7 +1284,7 @@ namespace dxvk {
     if (m_resolveBuffer != nullptr)
       images.push_back(m_resolveBuffer->GetCommonTexture()->GetImage());
 
-    m_parent->InjectCs([
+    m_parent->InjectCs<CsFamily::Resource>([
       cImages = std::move(images)
     ] (MtlContext* ctx) {
       for (size_t i = 0; i < cImages.size(); i++) {
@@ -1311,7 +1311,7 @@ namespace dxvk {
     if (!m_latencyTracker)
       return;
 
-    m_parent->InjectCs([
+    m_parent->InjectCs<CsFamily::Control>([
       cTracker = std::move(m_latencyTracker)
     ] (MtlContext* ctx) {
       ctx->endLatencyTracking(cTracker);

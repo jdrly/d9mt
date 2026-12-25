@@ -298,7 +298,7 @@ buffers, and ~500 GetData S_FALSE polls (20 µs spin).
 | added work | where | count/frame | cost |
 |---|---|---|---|
 | a deferrable flag in the CS lambda + `m_flushDeferPending.store` | ExecuteFlush | ~13 | a few ns each |
-| `carryOpenPass()` refusal: flags, attachment-byte sum (5 × `lookupFormatInfo`), cap, `completedSerialCached()`, and one `MTLSharedEvent_signaledValue` only while the cache lags `m_frameLastSerial` | flushCommandList, deferrable only | ~10 | ≤ ~1 µs each with the unix read, ~50 ns without |
+| `judgeCarry()` refusal: flags, attachment-byte sum (5 × `lookupFormatInfo`), cap, `completedSerialCached()`, and one `MTLSharedEvent_signaledValue` only while the cache lags `m_frameLastSerial` | flushCommandList, deferrable only | ~10 | ≤ ~1 µs each with the unix read, ~50 ns without |
 | `rstats::CarryRefused++` | D9MT_PROFILE only | ~10 | ns |
 | `m_completePending` test | closePass | ~30 | ns |
 | `setCarryOpen(false)` atomic store, `m_frameEnding` test | submit | ~4 | ns |

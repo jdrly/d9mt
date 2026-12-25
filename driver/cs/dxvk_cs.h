@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <queue>
 
@@ -14,6 +15,10 @@
 namespace dxvk {
 
   constexpr static size_t DxvkCsChunkSize = 16384;
+  static_assert(DxvkCsChunkSize <= UINT16_MAX, "rstats::CsTally counts bytes in 16 bits");
+
+  using rstats::CsFamily;
+  using rstats::CsDispatch;
 
   class DxvkCsCmd {
 
@@ -202,6 +207,17 @@ namespace dxvk {
       return ptr;
     }
 
+    // D9MT_PROFILE only (CSPACK). After a push (one command) or a pushData (none).
+    [[gnu::cold]] void notePush(CsFamily family, uint32_t commands = 1u);
+
+    void noteDispatch(CsDispatch reason) {
+      m_tally.reason = reason;
+    }
+
+    const rstats::CsTally& tally() const {
+      return m_tally;
+    }
+
     void init(DxvkCsChunkFlags flags);
 
     void executeAll(MtlContext* ctx);
@@ -219,6 +235,8 @@ namespace dxvk {
 
     alignas(CACHE_LINE_SIZE)
     char m_data[DxvkCsChunkSize];
+
+    rstats::CsTally m_tally;
 
     template<typename T>
     void* alloc(size_t extra) {

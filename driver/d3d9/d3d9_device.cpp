@@ -86,7 +86,7 @@ namespace dxvk {
 
     m_initializer      = new D3D9Initializer(this);
 
-    EmitCs([] (MtlContext* ctx) {
+    EmitCs<CsFamily::Control>([] (MtlContext* ctx) {
       ctx->beginRecording();
     });
 
@@ -435,7 +435,7 @@ namespace dxvk {
       m_implicitSwapchain->DestroyBackBuffers();
       m_autoDepthStencil = nullptr;
 
-      EmitCs([] (MtlContext* ctx) {
+      EmitCs<CsFamily::Geometry>([] (MtlContext* ctx) {
         ctx->bindIndexBuffer(MtlBufferSlice(), MtlIndexType::Uint32);
 
         for (uint32_t i = 0; i < caps::MaxStreams; i++)
@@ -1160,7 +1160,7 @@ namespace dxvk {
       srcSubresource.mipLevel,
       srcSubresource.baseLayer, 1 };
 
-    EmitCs([
+    EmitCs<CsFamily::Resource>([
       cBufferSlice  = std::move(dstBufferSlice),
       cImage        = srcImage,
       cSubresources = srcSubresourceLayers,
@@ -1431,7 +1431,7 @@ namespace dxvk {
            && dstExtent.width      == srcExtent.width  && dstExtent.height     == srcExtent.height));
 
         if (wholeResolve) {
-          EmitCs([
+          EmitCs<CsFamily::Resource>([
             cDstImage    = dstImage,
             cSrcImage    = srcImage,
             cRegion      = region
@@ -1450,7 +1450,7 @@ namespace dxvk {
           whole.dstOffset      = MtlOrigin{ 0, 0, 0 };
           whole.extent         = srcExtent;
 
-          EmitCs([
+          EmitCs<CsFamily::Resource>([
             cDstImage  = dstImage,
             cResolved  = std::move(resolved),
             cSrcImage  = srcImage,
@@ -1466,7 +1466,7 @@ namespace dxvk {
           });
         }
       } else {
-        EmitCs([
+        EmitCs<CsFamily::Resource>([
           cDstImage  = dstImage,
           cSrcImage  = srcImage,
           cDstLayers = blitInfo.dstSubresource,
@@ -1515,7 +1515,7 @@ namespace dxvk {
         region.dstSubresource = blitInfo.srcSubresource;
         region.dstOffset      = MtlOrigin{ 0, 0, 0 };
         region.extent         = srcExtent;
-        EmitCs([
+        EmitCs<CsFamily::Resource>([
           cDstImage = resolved,
           cSrcImage = srcImage,
           cRegion   = region
@@ -1553,7 +1553,7 @@ namespace dxvk {
       srcViewInfo.swizzle = ResolveBlitSrcMapping(
         dstTextureInfo->GetMapping().Swizzle, srcTextureInfo->GetMapping().Swizzle);
 
-      EmitCs([
+      EmitCs<CsFamily::Resource>([
         cDstView  = dstImage->createView(dstViewInfo),
         cSrcView  = srcImage->createView(srcViewInfo),
         cBlitInfo = blitInfo,
@@ -1726,7 +1726,7 @@ namespace dxvk {
         return D3D_OK;
       }
       ProfXfer(offset == MtlOrigin() && extent == mipExtent ? xfer::FillRt : xfer::FillRect);
-      EmitCs([
+      EmitCs<CsFamily::Target>([
         cImage      = std::move(image),
         cSubresource = subresource,
         cOffset     = offset,
@@ -2025,14 +2025,14 @@ namespace dxvk {
     m_inScene = false;
 
     if (m_state.indices == nullptr) {
-      EmitCs([](MtlContext* ctx) {
+      EmitCs<CsFamily::Geometry>([](MtlContext* ctx) {
         ctx->bindIndexBuffer(MtlBufferSlice(), MtlIndexType::Uint32);
       });
     }
 
     for (uint32_t i : bit::BitMask(~static_cast<uint32_t>(m_vbSlotTracking.bound) & ((1 << 16) - 1))) {
       if (m_state.vertexBuffers[i].vertexBuffer == nullptr) {
-        EmitCs([cIndex = i](MtlContext* ctx) {
+        EmitCs<CsFamily::Geometry>([cIndex = i](MtlContext* ctx) {
           ctx->bindVertexBuffer(cIndex, MtlBufferSlice(), 0);
         });
       }
@@ -2174,7 +2174,7 @@ namespace dxvk {
         && offset.y == 0;
 
       if (fullClear) {
-        EmitCs([
+        EmitCs<CsFamily::Target>([
           cClearValue = clearValue,
           cAspectMask = aspectMask,
           cImageView  = imageView
@@ -2184,7 +2184,7 @@ namespace dxvk {
         });
       }
       else {
-        EmitCs([
+        EmitCs<CsFamily::Target>([
           cClearValue = clearValue,
           cAspectMask = aspectMask,
           cImageView  = imageView,
@@ -3243,12 +3243,14 @@ namespace dxvk {
 
       if (likely(drawArgs)) {
         new (drawArgs) MtlDrawArgs(draw);
+        if (unlikely(hitch::g_enabled))
+          m_csChunk->notePush(CsFamily::Draw, 0u);
         TrackDirectBufferUses(false);
         return D3D_OK;
       }
     }
 
-    EmitCsCmd<MtlDrawArgs>(D3D9CmdType::Draw, 1u,
+    EmitCsCmd<CsFamily::Draw, MtlDrawArgs>(D3D9CmdType::Draw, 1u,
       [this] (MtlContext* ctx, const MtlDrawArgs* drawArgs, uint32_t drawCount) {
         ctx->draw(drawCount, drawArgs);
       });
@@ -3313,12 +3315,14 @@ namespace dxvk {
 
       if (likely(drawArgs)) {
         new (drawArgs) MtlDrawIndexedArgs(draw);
+        if (unlikely(hitch::g_enabled))
+          m_csChunk->notePush(CsFamily::Draw, 0u);
         TrackDirectBufferUses(!isFan);   // a fan's GPU reads the UP copy
         return D3D_OK;
       }
     }
 
-    EmitCsCmd<MtlDrawIndexedArgs>(D3D9CmdType::DrawIndexed, 1u,
+    EmitCsCmd<CsFamily::Draw, MtlDrawIndexedArgs>(D3D9CmdType::DrawIndexed, 1u,
       [this] (MtlContext* ctx, MtlDrawIndexedArgs* drawArgs, uint32_t drawCount) {
       if (unlikely(m_iaState.streamsInstanced && !(m_iaState.streamsInstanced & m_iaState.streamsUsed))) {
         for (uint32_t i = 0u; i < drawCount; i++)
@@ -3368,7 +3372,7 @@ namespace dxvk {
 
     FillUPVertexBuffer(upSlice.mapPtr, pVertexStreamZeroData, dataSize, bufferSize);
 
-    EmitCs([this,
+    EmitCs<CsFamily::Draw>([this,
       cBufferSlice  = std::move(upSlice.slice),
       cPrimType     = PrimitiveType,
       cStride       = VertexStreamZeroStride,
@@ -3446,7 +3450,7 @@ namespace dxvk {
     else
       std::memcpy(data + vertexBufferSize, pIndexData, indicesSize);
 
-    EmitCs([this,
+    EmitCs<CsFamily::Draw>([this,
       cVertexSize   = vertexBufferSize,
       cBufferSlice  = std::move(upSlice.slice),
       cPrimType     = PrimitiveType,
@@ -3556,7 +3560,7 @@ namespace dxvk {
     uint32_t dstSliceOffset = DestIndex * decl->GetSize(0);
     uint32_t dstSliceLength = VertexCount * decl->GetSize(0);
 
-    EmitCs([this,
+    EmitCs<CsFamily::Resource>([this,
       cVertexElements = std::move(elements),
       cVertexCount    = VertexCount,
       cStartIndex     = SrcStartIndex,
@@ -3578,7 +3582,7 @@ namespace dxvk {
     }
 
     if (dst->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_BUFFER) {
-      EmitCs([
+      EmitCs<CsFamily::Resource>([
         cSrcBuffer = dst->GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>(),
         cDstBuffer = dst->GetBuffer<D3D9_COMMON_BUFFER_TYPE_MAPPING>(),
         cOffset    = dstSliceOffset,
@@ -4976,7 +4980,7 @@ namespace dxvk {
       m_upBufferAllocation = slice;
       m_upBufferMapPtr = slice->mapPtr;
 
-      EmitCs([
+      EmitCs<CsFamily::Resource>([
         cBuffer = m_upBuffer,
         cSlice  = std::move(slice)
       ] (MtlContext* ctx) mutable {
@@ -5325,7 +5329,7 @@ namespace dxvk {
         auto subresourceLayers = subresource;
 
         if (resourceImage != nullptr) {
-          EmitCs([
+          EmitCs<CsFamily::Resource>([
             cMainImage    = resourceImage,
             cResolveImage = mappedImage,
             cSubresource  = subresourceLayers
@@ -5346,7 +5350,7 @@ namespace dxvk {
 
         MtlFormat packedFormat = GetPackedDepthStencilFormat(desc.Format);
 
-        EmitCs([
+        EmitCs<CsFamily::Resource>([
           cImageBufferSlice = std::move(mappedBufferSlice),
           cImage            = std::move(mappedImage),
           cSubresources     = subresourceLayers,
@@ -5645,7 +5649,7 @@ namespace dxvk {
         return hr;
     }
 
-    EmitCs([
+    EmitCs<CsFamily::Resource>([
       cImageView = pResource->GetSampleView(false),
       cFilter    = pResource->GetMipFilter()
     ] (MtlContext* ctx) {
@@ -5857,18 +5861,28 @@ namespace dxvk {
     void* srcData = reinterpret_cast<uint8_t*>(srcSlice->mapPtr) + range.min;
     memcpy(slice.mapPtr, srcData, range.max - range.min);
 
+    // The COPY line's (D9MT_PROFILE). Nothing writes the staging slice after the memcpy above.
+    const D3D9_BUFFER_DESC* desc = pResource->Desc();
+    const uint8_t copyClass = uint8_t(rstats::CopyImmutable
+      | (IsPoolManaged(desc->Pool) ? rstats::CopyManaged : 0u)
+      | (desc->Type == D3DRTYPE_VERTEXBUFFER ? rstats::CopyVertex : 0u)
+      | (desc->Type == D3DRTYPE_INDEXBUFFER ? rstats::CopyIndex : 0u)
+      | (pResource->TakeFirstUpload() ? rstats::CopyFirst : 0u)
+      | (range.min == 0u && range.max == desc->Size ? rstats::CopyFull : 0u));
+
+    // The range is in the slice, not beside it: a larger command would fill CS chunks, and flush, earlier.
     EmitStagingCs(Use, range.max - range.min, [
-      cDstSlice  = dstBuffer,
+      cDstSlice  = dstBuffer.subSlice(range.min, range.max - range.min),
       cSrcSlice  = slice.slice,
-      cDstOffset = range.min,
-      cLength    = range.max - range.min
+      cCopyClass = copyClass
     ] (MtlContext* ctx) {
       ctx->copyBuffer(
         cDstSlice.buffer(),
-        cDstSlice.offset() + cDstOffset,
+        cDstSlice.offset(),
         cSrcSlice.buffer(),
         cSrcSlice.offset(),
-        cLength);
+        cDstSlice.length(),
+        cCopyClass);
     });
 
     pResource->DirtyRange().Clear();
@@ -6059,7 +6073,7 @@ namespace dxvk {
         }
 
         auto vboSlice = upSlice.slice.subSlice(copy.dstOffset, copy.copyBufferLength);
-        EmitCs([
+        EmitCs<CsFamily::Geometry>([
           cStream      = i,
           cBufferSlice = std::move(vboSlice),
           cStride      = copy.copyElementSize
@@ -6078,7 +6092,7 @@ namespace dxvk {
 
     if (dynamicSysmemIBO) {
       if (unlikely(iboUPBufferSize == 0)) {
-        EmitCs([](MtlContext* ctx) {
+        EmitCs<CsFamily::Geometry>([](MtlContext* ctx) {
           ctx->bindIndexBuffer(MtlBufferSlice(), MtlIndexType::Uint32);
         });
         m_dirty.set(D3D9DeviceDirtyFlag::IndexBuffer);
@@ -6092,7 +6106,7 @@ namespace dxvk {
         std::memcpy(data, src, iboUPBufferSize);
 
         auto iboSlice = upSlice.slice.subSlice(iboUPBufferOffset, iboUPBufferSize);
-        EmitCs([
+        EmitCs<CsFamily::Geometry>([
           cBufferSlice = std::move(iboSlice),
           cIndexType = indexType
         ](MtlContext* ctx) mutable {
@@ -6138,7 +6152,7 @@ namespace dxvk {
     fan::expand(upSlice.mapPtr,
       reinterpret_cast<const uint8_t*>(mapped->mapPtr) + offset, count, indexSize);
 
-    EmitCs([
+    EmitCs<CsFamily::Geometry>([
       cBufferSlice = std::move(upSlice.slice),
       cIndexType   = DecodeIndexType(ibo->Desc()->Format)
     ](MtlContext* ctx) mutable {
@@ -6168,11 +6182,13 @@ namespace dxvk {
   void D3D9DeviceEx::InjectCsChunk(
           DxvkCsChunkRef&&            Chunk,
           bool                        Synchronize) {
+    if (unlikely(hitch::g_enabled))
+      Chunk->noteDispatch(CsDispatch::Inject);
     m_csThread.injectChunk(DxvkCsQueue::HighPriority, std::move(Chunk), Synchronize);
   }
 
 
-  void D3D9DeviceEx::EmitCsChunk(DxvkCsChunkRef&& chunk) {
+  void D3D9DeviceEx::EmitCsChunk(DxvkCsChunkRef&& chunk, CsDispatch Reason) {
     m_initializer->FlushCsChunk();
 
     m_csDataType = D3D9CmdType::None;
@@ -6180,6 +6196,9 @@ namespace dxvk {
 
     for (auto& cbv : m_constantBuffers)
       cbv.ResetStreamCommand();
+
+    if (unlikely(hitch::g_enabled))
+      chunk->noteDispatch(Reason);
 
     m_csSeqNum = m_csThread.dispatchChunk(std::move(chunk));
   }
@@ -6189,8 +6208,18 @@ namespace dxvk {
     uint64_t chunkId = GetCurrentSequenceNumber();
     uint64_t submissionId = m_submissionFence->value();
 
-    if (!m_flushPacer.hold(FlushType, Origin)
-     && m_flushTracker.considerFlush(FlushType, chunkId, submissionId, 0u))
+    GpuFlushDecision decision;
+    const bool held  = m_flushPacer.hold(FlushType, Origin);
+    const bool flush = !held && m_flushTracker.considerFlush(FlushType, chunkId, submissionId, 0u,
+      unlikely(hitch::g_enabled) ? &decision : nullptr);
+
+    if (unlikely(hitch::g_enabled)) {
+      if (held)
+        decision = m_flushTracker.describe(GpuFlushVerdict::Held, chunkId, submissionId);
+      m_flushCounts.noteHint(Origin, decision);
+    }
+
+    if (flush)
       ExecuteFlush(Origin, false, AllowDefer);
     else if (unlikely(hitch::g_enabled))
       m_flushCounts.noteRefused(Origin, FlushType > GetMaxFlushType());
@@ -6201,7 +6230,7 @@ namespace dxvk {
     D3D9DeviceLock lock = LockDevice();
 
     if (SequenceNumber > m_csSeqNum)
-      FlushCsChunk();
+      FlushCsChunk(CsDispatch::Sync);
 
     // D9MT_PROFILE: only syncs that wait count. The CS thread waits for SequenceNumber or, for
     // SynchronizeAll, for everything dispatched (m_csSeqNum, after the flush above).
@@ -6338,7 +6367,7 @@ namespace dxvk {
     }
 
     if (discard) {
-      EmitCs([cImage = tex->GetImage()] (MtlContext* ctx) {
+      EmitCs<CsFamily::Target>([cImage = tex->GetImage()] (MtlContext* ctx) {
         ctx->discardImage(cImage);
       });
     }
@@ -6348,7 +6377,7 @@ namespace dxvk {
 
   void D3D9DeviceEx::NoteDsUse(DsDiscardGuard::Use use, const DsUse& how) {
     if (m_dsGuard.noteUse(use, how) && m_autoDepthStencil != nullptr) {
-      EmitCs([cImage = m_autoDepthStencil->GetCommonTexture()->GetImage()] (MtlContext* ctx) {
+      EmitCs<CsFamily::Target>([cImage = m_autoDepthStencil->GetCommonTexture()->GetImage()] (MtlContext* ctx) {
         ctx->keepDepthStencil(cImage);
       });
     }
@@ -6380,7 +6409,7 @@ namespace dxvk {
     }
     if (discarded)
       return;
-    EmitCs([cImage = m_autoDepthStencil->GetCommonTexture()->GetImage()] (MtlContext* ctx) {
+    EmitCs<CsFamily::Target>([cImage = m_autoDepthStencil->GetCommonTexture()->GetImage()] (MtlContext* ctx) {
       ctx->discardImage(cImage);
     });
   }
@@ -6582,7 +6611,7 @@ namespace dxvk {
 
     uint64_t submissionId = ++m_submissionId;
 
-    EmitCs<false>([
+    EmitCs<CsFamily::Control, false>([
       cSubmissionFence  = m_submissionFence,
       cSubmissionId     = submissionId,
       cSubmissionStatus = Synchronize9On12 ? &m_submitStatus : nullptr,
@@ -6596,7 +6625,7 @@ namespace dxvk {
       ctx->flushCommandList(nullptr, cSubmissionStatus, cDeferrable, cOrigin);
     });
 
-    FlushCsChunk();
+    FlushCsChunk(Origin == stats::FlushOrigin::Present ? CsDispatch::Present : CsDispatch::Flush);
 
     m_flushSeqNum = m_csSeqNum;
     m_flushTracker.notifyFlush(m_flushSeqNum, submissionId);
@@ -6623,7 +6652,7 @@ namespace dxvk {
   void D3D9DeviceEx::BeginFrame(Rc<MtlLatencyTracker> LatencyTracker, uint64_t FrameId) {
     D3D9DeviceLock lock = LockDevice();
 
-    EmitCs<false>([
+    EmitCs<CsFamily::Control, false>([
       cTracker = std::move(LatencyTracker),
       cFrameId = FrameId
     ] (MtlContext* ctx) {
@@ -6636,7 +6665,7 @@ namespace dxvk {
   void D3D9DeviceEx::EndFrame(Rc<MtlLatencyTracker> LatencyTracker) {
     D3D9DeviceLock lock = LockDevice();
 
-    EmitCs<false>([
+    EmitCs<CsFamily::Control, false>([
       cTracker = std::move(LatencyTracker)
     ] (MtlContext* ctx) {
       ctx->endFrame();
@@ -6829,7 +6858,7 @@ namespace dxvk {
     hazardState.RT = m_textureSlotTracking.unresolvableHazardRT != 0;
     hazardState.DS = m_textureSlotTracking.unresolvableHazardDS != 0;
 
-    EmitCs([
+    EmitCs<CsFamily::Target>([
       cHazardState = hazardState
     ](MtlContext* ctx) {
       MtlStageMask   srcStages = 0u;
@@ -6853,7 +6882,7 @@ namespace dxvk {
       auto tex = GetCommonTexture(m_state.textures[samplerIdx]);
 
       if (unlikely(!tex->MarkTransitionedToHazardLayout())) {
-        EmitCs([
+        EmitCs<CsFamily::Target>([
           cImage  = tex->GetImage()
         ] (MtlContext* ctx) mutable {
           MtlTextureUsage usage = MtlTextureUsageRenderTarget | MtlTextureUsageShaderRead;
@@ -7080,7 +7109,7 @@ namespace dxvk {
 
   template<typename T>
   void D3D9DeviceEx::UpdatePushDataBlock(const T& Block) {
-    EmitCs([cBlock = Block] (MtlContext* ctx) {
+    EmitCs<CsFamily::Constants>([cBlock = Block] (MtlContext* ctx) {
       ctx->pushData(T::Stages, T::Offset, sizeof(T), &cBlock);
     });
   }
@@ -7166,7 +7195,7 @@ namespace dxvk {
 
     const bool discardSceneDs = m_sceneDS != nullptr
       && (m_sceneDS->GetCommonTexture()->Desc()->Discard || m_dsGuard.discarding());
-    EmitCs([src = m_sceneBB->GetCommonTexture()->GetSampleView(false),
+    EmitCs<CsFamily::Resource>([src = m_sceneBB->GetCommonTexture()->GetSampleView(false),
             dst = m_nativeBB->GetRenderTargetView(false),
             sceneDs = discardSceneDs ? m_sceneDS->GetCommonTexture()->GetImage() : Rc<MtlTexture>(),
             scale = m_d3d9Options.sceneScale, trigger] (MtlContext* ctx) {
@@ -7284,7 +7313,7 @@ namespace dxvk {
     if (m_textureSlotTracking.unresolvableHazardDS != 0)
       feedbackLoopAspects |= MtlAspectDepth;
 
-    EmitCs([
+    EmitCs<CsFamily::Target>([
       cAttachments         = std::move(attachments),
       cFeedbackLoopAspects = feedbackLoopAspects
     ] (MtlContext* ctx) mutable {
@@ -7352,7 +7381,7 @@ namespace dxvk {
         backend::fx::scaleViewport(state, rt->GetSurfaceExtent(), rt->GetCommonTexture()->Desc()->sceneExtent);
     }
 
-    EmitCs([
+    EmitCs<CsFamily::State>([
       cViewport = state
     ] (MtlContext* ctx) {
       ctx->setViewports(1, &cViewport);
@@ -7400,7 +7429,7 @@ namespace dxvk {
       : uint16_t(0xffffu));
     msState.setAlphaToCoverage(m_atocEnabled);
 
-    EmitCs([
+    EmitCs<CsFamily::State>([
       cState = msState
     ] (MtlContext* ctx) {
       ctx->setMultisampleState(cState);
@@ -7445,7 +7474,7 @@ namespace dxvk {
     for (uint32_t i = 0; i < 4; i++)
       writeMasks |= (state[ColorWriteIndex(i)] & 0xfu) << (4u * i);
 
-    EmitCs([
+    EmitCs<CsFamily::State>([
       cMode       = mode,
       cWriteMasks = writeMasks,
       cAlphaMasks = m_rtSlotTracking.hasAlphaSwizzle
@@ -7483,7 +7512,7 @@ namespace dxvk {
       D3DCOLOR(m_state.renderStates[D3DRS_BLENDFACTOR]),
       reinterpret_cast<float*>(&blendConstants));
 
-    EmitCs([
+    EmitCs<CsFamily::State>([
       cBlendConstants = blendConstants
     ](MtlContext* ctx) {
       ctx->setBlendColor(cBlendConstants);
@@ -7536,7 +7565,7 @@ namespace dxvk {
     state.setStencilOpFront(frontOp);
     state.setStencilOpBack(backOp);
 
-    EmitCs([
+    EmitCs<CsFamily::State>([
       cState = state
     ] (MtlContext* ctx) mutable {
       cState.normalize();
@@ -7562,7 +7591,7 @@ namespace dxvk {
       ? uint32_t(0u)
       : uint32_t(1u));
 
-    EmitCs([
+    EmitCs<CsFamily::State>([
       cState  = state
     ](MtlContext* ctx) {
       ctx->setRasterizerState(cState);
@@ -7650,7 +7679,7 @@ namespace dxvk {
     biases.clamp          = 0.0f;
     biases.vsConstant     = vsDepthBias;
 
-    EmitCs([
+    EmitCs<CsFamily::State>([
       cBiases = biases
     ](MtlContext* ctx) {
       ctx->setDepthBias(cBiases);
@@ -7714,7 +7743,7 @@ namespace dxvk {
 
     uint32_t ref = uint32_t(rs[D3DRS_STENCILREF]) & 0xff;
 
-    EmitCs([cRef = ref] (MtlContext* ctx) {
+    EmitCs<CsFamily::State>([cRef = ref] (MtlContext* ctx) {
       ctx->setStencilReference(cRef);
     });
   }
@@ -7731,7 +7760,7 @@ namespace dxvk {
     if (tex && SamplerUsesBorderColor(Sampler))
       imageView = tex->GetSampleView(srgb);
 
-    EmitCs([this,
+    EmitCs<CsFamily::Texture>([this,
       cSlot       = Sampler,
       cState      = D3D9SamplerInfo(m_state.samplerStates[Sampler]),
       cIsCube     = tex && tex->IsCube(),
@@ -7812,7 +7841,7 @@ namespace dxvk {
     bool srgb = m_state.samplerStates[StateSampler][D3DSAMP_SRGBTEXTURE] & 0x1;
     D3D9CommonTexture* commonTex = GetCommonTexture(m_state.textures[StateSampler]);
 
-    EmitCs([
+    EmitCs<CsFamily::Texture>([
       cSlot       = StateSampler,
       cImageView  = likely(!commonTex->IsUnwritten())
         ? commonTex->GetSampleView(srgb)
@@ -7825,7 +7854,7 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::UnbindTextures(uint32_t mask) {
-    EmitCs([cMask = mask] (MtlContext* ctx) {
+    EmitCs<CsFamily::Texture>([cMask = mask] (MtlContext* ctx) {
       for (uint32_t i : bit::BitMask(cMask)) {
         auto [stage, slot] = D3D9ShaderResourceMapping::getTextureSlotInfo(i);
         ctx->bindTexture(stage, slot, nullptr);
@@ -8137,7 +8166,7 @@ namespace dxvk {
         }
       }
 
-      EmitCs([
+      EmitCs<CsFamily::State>([
         cDepthBounds = db
       ] (MtlContext* ctx) {
         ctx->setDepthBounds(cDepthBounds);
@@ -8186,7 +8215,7 @@ namespace dxvk {
     auto shader = pShaderModule->GetShader();
 
 
-    EmitCs([
+    EmitCs<CsFamily::Shader>([
       cShader = std::move(shader)
     ] (MtlContext* ctx) mutable {
       constexpr MtlShaderStage stage = ShaderStage == D3D9ShaderType::VertexShader
@@ -8207,7 +8236,7 @@ namespace dxvk {
       m_boundFfFsFlat = false;
     }
 
-    EmitCs([
+    EmitCs<CsFamily::Shader>([
       cShader = m_ffModules.GetShader<ShaderStage>()
     ](MtlContext* ctx) mutable {
       ctx->bindShader(Stage, std::move(cShader));
@@ -8226,7 +8255,7 @@ namespace dxvk {
       // flat is set (BindFFUbershader binds the Gouraud one).
       if (unlikely(m_boundFfFsFlat != Flat)) {
         m_boundFfFsFlat = Flat;
-        EmitCs([
+        EmitCs<CsFamily::Shader>([
           cShader = m_ffModules.GetPixelShader(Flat)
         ] (MtlContext* ctx) mutable {
           ctx->bindShader(MtlShaderStage::Fragment, std::move(cShader));
@@ -8252,7 +8281,7 @@ namespace dxvk {
     m_boundPsPrev = vsProgram;
     m_boundPsFlat = psFlat;
 
-    EmitCs([
+    EmitCs<CsFamily::Shader>([
       cShader = ps->GetShaderForLinkage(vs, psFlat)
     ] (MtlContext* ctx) mutable {
       ctx->bindShader(MtlShaderStage::Fragment, std::move(cShader));
@@ -8276,7 +8305,7 @@ namespace dxvk {
         : GetFixedFunctionIsgn();
 
       auto elementCount = vertexElements.size();
-      auto elementBlock = EmitCsCmd<D3DVERTEXELEMENT9>(D3D9CmdType::None, elementCount, [
+      auto elementBlock = EmitCsCmd<CsFamily::Geometry, D3DVERTEXELEMENT9>(D3D9CmdType::None, elementCount, [
         &cIaState         = m_iaState,
         cInputSignature   = inputSignature,
         cStreamsInstanced = m_vbSlotTracking.instanced,
@@ -8366,7 +8395,7 @@ namespace dxvk {
       for (uint32_t i = 0u; i < elementCount; i++)
         new (elementBlock->at(i)) D3DVERTEXELEMENT9(vertexElements[i]);
     } else {
-      EmitCs([&cIaState = m_iaState] (MtlContext* ctx) {
+      EmitCs<CsFamily::Geometry>([&cIaState = m_iaState] (MtlContext* ctx) {
         cIaState.streamsUsed = 0;
         ctx->setVertexLayout(0, nullptr, 0, nullptr);
       });
@@ -8383,7 +8412,7 @@ namespace dxvk {
     if (likely(pBuffer)) {
       Offset = std::min(Offset, Length);
 
-      EmitCs([
+      EmitCs<CsFamily::Geometry>([
         cSlotId       = Slot,
         cBuffer       = pBuffer->GetCommonBuffer()->GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>(),
         cOffset       = Offset,
@@ -8394,7 +8423,7 @@ namespace dxvk {
         ctx->bindVertexBuffer(cSlotId, std::move(slice), cStride);
       });
     } else {
-      EmitCs([cSlotId = Slot] (MtlContext* ctx) mutable {
+      EmitCs<CsFamily::Geometry>([cSlotId = Slot] (MtlContext* ctx) mutable {
         ctx->bindVertexBuffer(cSlotId, MtlBufferSlice(), 0);
       });
     }
@@ -8408,7 +8437,7 @@ namespace dxvk {
           UINT                              Stride) {
     Offset = std::min(Offset, Length);
 
-    EmitCs([
+    EmitCs<CsFamily::Geometry>([
       cSlotId       = Slot,
       cOffset       = Offset,
       cLength       = Length - Offset,
@@ -8424,14 +8453,14 @@ namespace dxvk {
       D3D9CommonBuffer* buffer = m_state.indices->GetCommonBuffer();
       MtlIndexType indexType = DecodeIndexType(buffer->Desc()->Format);
 
-      EmitCs([
+      EmitCs<CsFamily::Geometry>([
         cBufferSlice = buffer->GetBufferSlice<D3D9_COMMON_BUFFER_TYPE_REAL>(),
         cIndexType   = indexType
       ](MtlContext* ctx) mutable {
         ctx->bindIndexBuffer(std::move(cBufferSlice), cIndexType);
       });
     } else {
-      EmitCs([] (MtlContext* ctx) {
+      EmitCs<CsFamily::Geometry>([] (MtlContext* ctx) {
         ctx->bindIndexBuffer(MtlBufferSlice(), MtlIndexType::Uint32);
       });
     }
@@ -8441,7 +8470,7 @@ namespace dxvk {
   void D3D9DeviceEx::Begin(D3D9Query* pQuery) {
     D3D9DeviceLock lock = LockDevice();
 
-    EmitCs([cQuery = Com<D3D9Query, false>(pQuery)](MtlContext* ctx) {
+    EmitCs<CsFamily::Control>([cQuery = Com<D3D9Query, false>(pQuery)](MtlContext* ctx) {
       cQuery->Begin(ctx);
     });
   }
@@ -8450,7 +8479,7 @@ namespace dxvk {
   void D3D9DeviceEx::End(D3D9Query* pQuery) {
     D3D9DeviceLock lock = LockDevice();
 
-    EmitCs([cQuery = Com<D3D9Query, false>(pQuery)](MtlContext* ctx) {
+    EmitCs<CsFamily::Control>([cQuery = Com<D3D9Query, false>(pQuery)](MtlContext* ctx) {
       cQuery->End(ctx);
     });
 
@@ -9134,7 +9163,7 @@ namespace dxvk {
     if (m_iaState.primitiveType != PrimType) {
       m_iaState.primitiveType = PrimType;
 
-      EmitCs([
+      EmitCs<CsFamily::Geometry>([
         cPrimType = PrimType
       ] (MtlContext* ctx) {
         auto iaState = DecodeInputAssemblyState(cPrimType);
@@ -9216,7 +9245,7 @@ namespace dxvk {
     }
 
     if (srcSampleCount == 1u) {
-      EmitCs([
+      EmitCs<CsFamily::Resource>([
         cDstImage  = dstTextureInfo->GetImage(),
         cSrcImage  = srcTextureInfo->GetImage(),
         cDstLayers = dstSubresourceLayers,
@@ -9231,7 +9260,7 @@ namespace dxvk {
             && ResolveZViaImage(srcTextureInfo, dstTextureInfo, srcSubresourceLayers, dstSubresourceLayers)) {
       // resolved into the source's resolve image (no lossless compression) and copied
     } else {
-      EmitCs([
+      EmitCs<CsFamily::Resource>([
         cDstImage  = dstTextureInfo->GetImage(),
         cSrcImage  = srcTextureInfo->GetImage(),
         cDstSubres = dstSubresourceLayers,
@@ -9284,7 +9313,7 @@ namespace dxvk {
     whole.dstOffset      = MtlOrigin { 0, 0, 0 };
     whole.extent         = MtlSize { srcExtent.width, srcExtent.height, 1u };
 
-    EmitCs([
+    EmitCs<CsFamily::Resource>([
       cDstImage  = dstImage,
       cResolved  = std::move(resolved),
       cSrcImage  = srcImage,
@@ -9305,7 +9334,7 @@ namespace dxvk {
   void D3D9DeviceEx::TransformImage(
           D3D9CommonTexture*       pResource,
     const MtlSubresourceRange*     pSubresources) {
-    EmitCs([
+    EmitCs<CsFamily::Resource>([
       cImage        = pResource->GetImage(),
       cSubresources = *pSubresources
     ] (MtlContext* ctx) {
@@ -9503,7 +9532,7 @@ namespace dxvk {
       SetStateTexture(i, nullptr);
     }
 
-    EmitCs([
+    EmitCs<CsFamily::Texture>([
       cSize = m_state.textures->size()
     ] (MtlContext* ctx) {
       for (uint32_t i = 0; i < cSize; i++) {

@@ -24,6 +24,11 @@ namespace dxvk {
   }
 
 
+  void DxvkCsChunk::notePush(CsFamily family, uint32_t commands) {
+    m_tally.note(family, commands, m_commandOffset);
+  }
+
+
   void DxvkCsChunk::executeAll(MtlContext* ctx) {
     auto cmd = m_head;
 
@@ -61,6 +66,9 @@ namespace dxvk {
     m_next = &m_head;
 
     m_commandOffset = 0;
+
+    if (unlikely(backend::prof::g_profEnabled))
+      m_tally = rstats::CsTally();
   }
 
 
@@ -229,8 +237,10 @@ namespace dxvk {
           bool isHighPrio = highPrioIndex < highPrio.size();
           auto& entry = isHighPrio ? highPrio[highPrioIndex++] : ordered[orderedIndex++];
 
-          if (unlikely(backend::prof::g_profEnabled))
+          if (unlikely(backend::prof::g_profEnabled)) {
             backend::prof::countCsChunk(isHighPrio, entry.chunk->commandCount(), entry.chunk->byteCount());
+            m_context->noteCsChunk(entry.chunk->tally(), DxvkCsChunkSize - entry.chunk->byteCount());
+          }
 
           // D9MT_PROFILE: PROF csExec. Per chunk, so the chunk that rolls PROF's window over
           // is the only time that lands in the next window.

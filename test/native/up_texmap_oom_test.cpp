@@ -28,6 +28,7 @@
 
 #include "../../driver/backend/wmt_handle.h"
 #include "../../driver/d3d9/d3d9_fan_indices.h"
+#include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/mtl/mtl_resource.h"
 #include "../../driver/util/util_bit.h"
 #include "../../driver/util/util_error.h"
@@ -121,6 +122,7 @@ namespace dxvk::backend::lifetime {
 // ---- the backend -------------------------------------------------------------------------
 
 namespace dxvk {
+  using rstats::CsFamily;
   struct Logger {
     static void warn(const std::string&) { }
     static void err(const std::string&) { }
@@ -232,6 +234,7 @@ namespace dxvk {
   inline bool IsPoolManaged(D3DPOOL pool) { return pool == D3DPOOL_MANAGED; }
 
   namespace hitch {
+    constexpr bool g_enabled = false;
     enum Cat { TexLock };
     struct Profiler { };
     struct Scope { Scope(Profiler&, Cat) { } };
@@ -517,18 +520,18 @@ namespace dxvk {
   private:
     #include "up_fill.inc"
 
-    template<typename Cmd> void EmitCs(Cmd&& command) {
+    template<CsFamily, typename Cmd> void EmitCs(Cmd&& command) {
       m_commands.push_back([c = std::make_shared<std::decay_t<Cmd>>(std::move(command))] (MtlContext* ctx) { (*c)(ctx); });
     }
     struct CsData { alignas(8) uint8_t args[32]; void* first() { return args; } };
-    template<typename M, typename Cmd> void EmitCsCmd(D3D9CmdType, size_t, Cmd&& command) {
+    template<CsFamily, typename M, typename Cmd> void EmitCsCmd(D3D9CmdType, size_t, Cmd&& command) {
       auto data = std::make_shared<CsData>();
       m_csData = data.get();
       m_commands.push_back([data, c = std::move(command)] (MtlContext* ctx) mutable {
         c(ctx, reinterpret_cast<M*>(data->args), 1u);
       });
     }
-    struct CsChunk { void* pushData(CsData*, uint32_t) { return nullptr; } } m_chunk;
+    struct CsChunk { void* pushData(CsData*, uint32_t) { return nullptr; } void notePush(CsFamily, uint32_t) { } } m_chunk;
 
     D3D9DeviceLock LockDevice() { return { }; }
     HRESULT PrepareDraw(D3DPRIMITIVETYPE, bool UploadVBOs, bool UploadIBO, bool = false) {
@@ -536,12 +539,12 @@ namespace dxvk {
       return D3D_OK;
     }
     void BindVertexBuffer(uint32_t i, D3D9CommonBuffer* b, UINT offset, UINT length, UINT stride) {
-      EmitCs([slice = b ? MtlBufferSlice(b->GetBuffer<0>(), offset, length) : MtlBufferSlice(), i, stride]
+      EmitCs<CsFamily::Geometry>([slice = b ? MtlBufferSlice(b->GetBuffer<0>(), offset, length) : MtlBufferSlice(), i, stride]
         (MtlContext* ctx) mutable { ctx->bindVertexBuffer(i, std::move(slice), stride); });
     }
     void BindIndices() {
       auto* b = m_state.indices.ptr();
-      EmitCs([slice = b ? MtlBufferSlice(b->GetBuffer<0>(), 0u, b->Desc()->Size) : MtlBufferSlice()]
+      EmitCs<CsFamily::Geometry>([slice = b ? MtlBufferSlice(b->GetBuffer<0>(), 0u, b->Desc()->Size) : MtlBufferSlice()]
         (MtlContext* ctx) mutable { ctx->bindIndexBuffer(std::move(slice), MtlIndexType::Uint16); });
     }
     static uint32_t GetVertexCount(D3DPRIMITIVETYPE type, UINT count) { return type == D3DPT_TRIANGLEFAN ? count + 2u : 3u * count; }

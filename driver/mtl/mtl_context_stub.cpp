@@ -67,7 +67,7 @@ namespace dxvk {
 
   void MtlContext::copyTexture(const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin,
                                const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin, MtlSize) { MTL_STUB("copyTexture"); }
-  void MtlContext::copyBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize) { MTL_STUB("copyBuffer"); }
+  void MtlContext::copyBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize, uint8_t) { MTL_STUB("copyBuffer"); }
   void MtlContext::copyTextureToBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize, MtlDeviceSize, MtlFormat,
                                        const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin, MtlSize) { MTL_STUB("copyTextureToBuffer"); }
   void MtlContext::copyBufferToTexture(const Rc<MtlTexture>&, MtlSubresourceLayers, MtlOrigin, MtlSize,
@@ -84,6 +84,7 @@ namespace dxvk {
   void MtlContext::discardImage(const Rc<MtlTexture>&)                         { }
   void MtlContext::keepDepthStencil(const Rc<MtlTexture>&)                     { }
   void MtlContext::setApiTag(uint32_t)                                         { }
+  void MtlContext::noteCsChunk(const rstats::CsTally&, size_t)                 { }
   void MtlContext::invalidateBuffer(const Rc<MtlBuffer>&, Rc<MtlAllocation>&&) { MTL_STUB("invalidateBuffer"); }
   void MtlContext::uploadBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize) { MTL_STUB("uploadBuffer"); }
   bool MtlContext::ensureTextureUsage(const Rc<MtlTexture>&, MtlTextureUsage)  { MTL_STUB("ensureTextureUsage"); return false; }

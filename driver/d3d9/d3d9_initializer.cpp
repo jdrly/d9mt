@@ -75,7 +75,7 @@ namespace dxvk {
 
     m_transferCommands += 1;
 
-    EmitCs([
+    EmitCs<CsFamily::Resource>([
       cBuffer = Slice.buffer()
     ] (MtlContext* ctx) {
       ctx->initBuffer(
@@ -106,7 +106,7 @@ namespace dxvk {
     if (!(image->info().usage & MtlTextureUsageRenderTarget))
       return;
 
-    EmitCs([
+    EmitCs<CsFamily::Resource>([
       cImage = std::move(image)
     ] (MtlContext* ctx) {
       ctx->initImage(cImage);
@@ -173,7 +173,7 @@ namespace dxvk {
 
 
   void D3D9Initializer::ExecuteFlushLocked() {
-    EmitCs([] (MtlContext* ctx) {
+    EmitCs<CsFamily::Control>([] (MtlContext* ctx) {
       ctx->flushCommandList(nullptr, nullptr, false, rstats::Cause::SubmitInit);
     });
 
