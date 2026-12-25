@@ -346,7 +346,8 @@ namespace dxvk {
       return m_totalSize;
     }
 
-    void CreateBuffer(bool Initialize, uint32_t Size);
+    // False, with the texture's data as it was, when there is no memory for the buffer.
+    bool CreateBuffer(bool Initialize, uint32_t Size);
 
   private:
 

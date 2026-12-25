@@ -71,8 +71,8 @@ namespace dxvk {
                             0 };
 
     HRESULT hr = m_device->UpdateTextureFromBuffer(
-      srcTextureInfo, dstTextureInfo,
-      src->GetSubresource(), dst->GetSubresource(),
+      dstTextureInfo, srcTextureInfo,
+      dst->GetSubresource(), src->GetSubresource(),
       srcOffset, extent, dstOffset
     );
     if (unlikely(FAILED(hr)))

@@ -586,6 +586,7 @@ namespace dxvk {
   struct D3D9DeviceLock { ~D3D9DeviceLock() { } };
 
   class D3D9DeviceEx {
+    friend struct DxvkD3D8Bridge;
   public:
     constexpr static MtlDeviceSize StagingBufferSize = 4u << 10;
 
@@ -730,6 +731,7 @@ namespace dxvk {
       const auto& desc = *pResource->Desc();
       const DWORD Flags = 0u;
 #include "lock_readback.inc"
+      pResource->SetNeedsReadback(Subresource, false);
       return needsReadback;
     }
 
@@ -958,6 +960,15 @@ namespace dxvk {
 
 #include "device.inc"
 #include "preload.inc"
+
+  struct RECT { int left, top, right, bottom; };
+  struct POINT { int x, y; };
+  using IDirect3DSurface9 = D3D9Surface;
+  struct DxvkD3D8Bridge {
+    D3D9DeviceEx* m_device;
+    HRESULT UpdateTextureFromBuffer(IDirect3DSurface9*, IDirect3DSurface9*, const RECT*, const POINT*);
+  };
+#include "bridge.inc"
 
 }
 
@@ -1617,6 +1628,24 @@ static void failedUpdateTexture(bool cube, bool convert, bool autogen) {
   dev.finish();
 }
 
+// The D3D8 bridge copies from the source's CPU copy into the destination's image, not the other way round.
+static void bridgeUpdate() {
+  D3D9DeviceEx dev(83u);
+  D3D9CommonTexture src(&dev, 16u, 1u, 1u, D3DPOOL_MANAGED), dst(&dev, 32u, 2u, 1u, D3DPOOL_DEFAULT);
+  dev.lockTexture(src, 0u, 0u);
+  CHECK(dev.unlockTexture(src, 0u, 0u) == D3D_OK);
+  D3D9Surface from = { &src, 0u }, to = { &dst, 1u };   // 16x16 both, at different subresources
+  const RECT rect = { 4, 8, 12, 16 };
+  const POINT point = { 2, 0 };
+  CHECK(DxvkD3D8Bridge { &dev }.UpdateTextureFromBuffer(&to, &from, &rect, &point) == D3D_OK);
+  dev.finish();
+  std::vector<uint8_t> expected(16u * 16u * 2u);
+  for (size_t y = 0u; y < 8u; y++)
+    std::copy_n(&src.app[((y + 8u) * 16u + 4u) * 2u], 16u, &expected[(y * 16u + 2u) * 2u]);
+  CHECK(dst.GetImage()->mem[1] == expected && dst.NeedsReadback(1u));
+  CHECK(src.GetImage()->mem[0] == std::vector<uint8_t>(16u * 16u * 2u) && !src.NeedsReadback(0u));
+}
+
 static void failedColorFill(Fail fail) {
   D3D9DeviceEx dev(67u);
   D3D9CommonBuffer filler(4u * K, false);
@@ -1744,6 +1773,7 @@ int main() {
   for (uint32_t i = 0u; i < 8u; i++)
     failedUnlockTarget(i & 1u, i & 2u, i & 4u);
   failedPreLoad();
+  bridgeUpdate();
   for (bool convert : { false, true }) {
     failedManagedTexture(false, convert, false);
     failedManagedTexture(true, convert, false);

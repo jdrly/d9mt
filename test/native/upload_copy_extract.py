@@ -13,7 +13,7 @@ the test then can't silently compile something other than the driver's code.
 import os
 import sys
 
-FUNCTION = "void D3D9DeviceEx::UploadPerDrawData("
+FUNCTION = ("HRESULT D3D9DeviceEx::UploadPerDrawData(", "void D3D9DeviceEx::UploadPerDrawData(")
 STRUCT = "struct VBOCopy {"
 CLAMP_FIRST = "const uint32_t vertexSize = m_state.vertexDecl->GetSize(i);"
 CLAMP_LAST = "totalUpBufferSize += vboCopies[i].copyBufferLength;"

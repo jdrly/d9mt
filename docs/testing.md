@@ -269,6 +269,13 @@ vertex and index buffers, from the factories down to the backend (`test/native/b
 out), and fails each allocation in turn: the create returns `D3DERR_OUTOFVIDEOMEMORY`, leaves nothing behind and
 doesn't stop a later Reset, and the next create works.
 
+`up_texmap_oom_test` (in `run-native-tests.sh`, plain and under ASan/UBSan) does the same for the UP buffer and a
+texture's map buffer (`test/native/up_texmap_oom_extract.py` cuts them out): a draw that gets no UP memory, for the
+first UP buffer, a rollover or an oversized one, returns `D3DERR_OUTOFVIDEOMEMORY`, draws nothing and leaves the UP
+buffer and the bindings alone, and a `Lock` or `GetRenderTargetData` that gets no map buffer, or whose data a 32-bit
+process can't map, fails and keeps the texture's data and its readback. `staging_window_test` also checks which way
+the D3D8 bridge copies.
+
 `fps_limiter_test` (in `run-native-tests.sh`, under ASan/UBSan and TSan) runs the DXVK limiter and its
 sleep, compiled as for Windows, on a fake clock and a fake `NtDelayExecution`: `PACE`'s limiter fields
 add up, the sleep is `wait` and the busy-wait stays in `d9mtBusy`, and with profiling the limiter reads

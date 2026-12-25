@@ -269,6 +269,9 @@ host staging_window_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recov
 python3 -I test/native/buffer_create_extract.py driver "$OUT/buffer_create_test.src" || exit 1
 host buffer_create_test -I "$OUT/buffer_create_test.src" test/native/buffer_create_test.cpp
 host buffer_create_test_asan -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/buffer_create_test.src" test/native/buffer_create_test.cpp
+python3 -I test/native/up_texmap_oom_extract.py driver "$OUT/up_texmap_oom_test.src" || exit 1
+host up_texmap_oom_test -I "$OUT/up_texmap_oom_test.src" test/native/up_texmap_oom_test.cpp
+host up_texmap_oom_test_asan -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/up_texmap_oom_test.src" test/native/up_texmap_oom_test.cpp
 python3 -I test/native/presenter_handoff_extract.py driver/backend/mtl_presenter_impl.cpp driver/d3d9/d3d9_swapchain.cpp "$OUT/presenter_handoff_test.src" || exit 1
 host presenter_handoff_test -g -O1 -fsanitize=thread -I "$OUT/presenter_handoff_test.src" test/native/presenter_handoff_test.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp

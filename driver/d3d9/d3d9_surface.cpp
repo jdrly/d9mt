@@ -175,7 +175,11 @@ namespace dxvk {
       pRect != nullptr ? &box : nullptr,
       Flags);
 
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) {
+      if (hr == D3DERR_OUTOFVIDEOMEMORY)
+        pLockedRect->pBits = nullptr;
+      return hr;
+    }
 
     pLockedRect->pBits = lockedBox.pBits;
     pLockedRect->Pitch = lockedBox.RowPitch;

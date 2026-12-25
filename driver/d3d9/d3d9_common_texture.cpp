@@ -115,7 +115,7 @@ namespace dxvk {
     if (m_mapMode == D3D9_COMMON_TEXTURE_MAP_MODE_UNMAPPABLE)
       m_data = MemoryFileRegion(*m_device->GetAllocator(), paddedSize);
     else if (m_mapMode != D3D9_COMMON_TEXTURE_MAP_MODE_NONE && m_desc.Pool != D3DPOOL_DEFAULT)
-      CreateBuffer(false, paddedSize);
+      CreateBuffer(false, paddedSize);   // InitTexture throws if it failed
   }
 
 
@@ -292,23 +292,33 @@ namespace dxvk {
   }
 
 
-  void D3D9CommonTexture::CreateBuffer(bool Initialize, uint32_t Size) {
+  bool D3D9CommonTexture::CreateBuffer(bool Initialize, uint32_t Size) {
     if (likely(m_buffer != nullptr))
-      return;
+      return true;
 
     MtlBufferCreateInfo info;
     info.size      = Size;
     info.usage     = MtlUsage::Staging;
     info.cpuAccess = MtlCpuAccess::Read;
     info.category  = IsManaged() ? MtlMemCategory::TexMapManaged : MtlMemCategory::TexMap;
+    info.requireHostMemory = true;
 
-    m_buffer = m_device->GetDXVKDevice()->createBuffer(info);
+    Rc<MtlBuffer> buffer = m_device->GetDXVKDevice()->createBuffer(info);
+    if (unlikely(buffer == nullptr || !buffer->handle || buffer->mapPtr(0) == nullptr))
+      return false;
 
     // A new buffer is fresh, zeroed VirtualAlloc memory (hostAlloc), so only
     // existing data needs copying.
-    if (Initialize && m_data)
-      std::memcpy(m_buffer->mapPtr(0), m_data.map(), m_totalSize);
+    if (Initialize && m_data) {
+      const void* data = m_data.map();
+      if (unlikely(data == nullptr))
+        return false;
+      std::memcpy(buffer->mapPtr(0), data, m_totalSize);
+    }
+
+    m_buffer = std::move(buffer);
     m_data = {};
+    return true;
   }
 
 

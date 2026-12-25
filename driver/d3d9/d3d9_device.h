@@ -809,7 +809,8 @@ namespace dxvk {
     void MarkBufferNeedsUpload(
             D3D9CommonBuffer*       pResource);
 
-    void UploadPerDrawData(
+    // Fails before it binds anything.
+    HRESULT UploadPerDrawData(
             UINT&                   FirstVertexIndex,
             UINT                    NumVertices,
             UINT&                   FirstIndex,
@@ -819,10 +820,11 @@ namespace dxvk {
             bool*                   pDynamicIBO);
 
     // An indexed fan's triangle list in an UP buffer, bound as the index buffer
-    // (d3d9_fan_indices.h, #187). Returns its index count, 0 when nothing draws.
-    uint32_t BindIndexedFanAsList(
+    // (d3d9_fan_indices.h, #187). Its index count is 0 when nothing draws.
+    HRESULT BindIndexedFanAsList(
             UINT                    StartIndex,
-            UINT                    PrimitiveCount);
+            UINT                    PrimitiveCount,
+            uint32_t&               IndexCount);
 
 
     void SetupFPU();
@@ -1305,6 +1307,7 @@ namespace dxvk {
 
     void DetermineConstantLayouts(bool canSWVP);
 
+    // A null mapPtr, with the current UP buffer as it was, when there is no memory.
     D3D9BufferSlice AllocUPBuffer(MtlDeviceSize size);
 
     D3D9BufferSlice AllocStagingBuffer(MtlDeviceSize size);
