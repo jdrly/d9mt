@@ -403,6 +403,10 @@ namespace dxvk::backend {
       closePass(origin);
     }
 
+    // The frame's last pass may have ended without an encoder (every draw skipped): then nothing
+    // told m_split that the frame is over.
+    if (unlikely(prof::g_profEnabled && m_frameBoundaryFlush))
+      m_split.endFrame(false);
     m_frameBoundaryFlush = false;
 
     if (!m_cmdbuf)

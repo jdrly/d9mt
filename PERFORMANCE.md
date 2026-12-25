@@ -439,9 +439,10 @@ another `CAUSE` line of the same `t=`.
   none).
 - `inpass[Tex]<Open|Pend>`: part-surface depth/stencil clears drawn inside their pass
   (`clrRectDsIn`). `reject<Why>`: the others, by the first reason that held (`Disabled`, `Sealed`,
-  `Query`, `NoPass`, `Feedback`, `OtherTarget`, `Format`, `View`, `Sampled`, `Pipeline`); both together
-  are `clrRectDs`. `inpassThenSampled` and `rejectThenSampled`: of each, those whose image a later draw
-  samples before the targets change or the frame ends.
+  `Query`, `NoPass`, `Feedback`, `OtherTarget`, `Format`, `View`, `Sampled`, `Pipeline`). Both
+  together, like the `shapeDsRect…` fields together, are `STATS`'s `clrRectDs` (there per frame), not
+  this line's cause `clrRectDs`. `inpassThenSampled` and `rejectThenSampled`: of each, those whose
+  image a later draw samples before the targets change or the frame ends.
 
 A split is never counted across Present: a pass that closed before the frame's end isn't matched with
 the next frame's first one.

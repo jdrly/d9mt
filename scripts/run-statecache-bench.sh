@@ -62,7 +62,7 @@ LOG="$WORK/logs/$LABEL.log"
   export D9MT_AIR_CACHE="$CACHES/air-cache.sqlite3" D9MT_PSO_ARCHIVE_DIR="$CACHES/pso"
   export D9MT_STATE_CACHE="$STATE"
   [ -n "$THREADS" ] && export D9MT_STATE_CACHE_THREADS="$THREADS"
-  cd "$D"
+  cd "$D" || exit
   if [ -n "${EXC_GUARD:-}" ]; then
     exec "$EXC_GUARD" "$TIMEOUT" "$WORK/logs/$LABEL.exc" "$WINE" code_statecache.exe $ARGS
   fi

@@ -121,6 +121,20 @@ static void testFrameEnd() {
   }
 }
 
+// The pass open at the frame's end never gets an encoder (its draws were all skipped), so neither
+// closed() nor reopened() runs for it: submit() ends the frame instead (commit_guard_test's
+// FrameSkipped runs the driver's own submit).
+static void testFrameEndSkippedPass() {
+  Frame f;
+  f.watch.closed(f.rs, Cause::XferTexture, f.pass(0u), false);
+  f.watch.note(f.rs, Cause::XferTexture);
+  f.watch.endFrame(true);
+  f.watch.endFrame(false);
+  f.watch.note(f.rs, Cause::SubmitPresent);
+  f.watch.reopened(f.rs, f.pass(0u), f.watch.causes(), 9u);
+  CHECK(f.rs[rstats::Splits] == 0u && f.rs[rstats::SplitBytes] == 0u && f.reconciles());
+}
+
 static void testLine() {
   uint64_t d[rstats::Count] = { };
   d[rstats::Frames] = 60u;
@@ -182,6 +196,7 @@ int main() {
   testBuckets();
   testNoSplit();
   testFrameEnd();
+  testFrameEndSkippedPass();
   testLine();
   if (g_fail) {
     std::printf("%d check(s) failed\n", g_fail);

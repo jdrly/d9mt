@@ -342,6 +342,7 @@ namespace dxvk::backend {
     uint32_t m_visitFeedback = 0, m_passFeedbackLoop = 0, m_visitCauses = 0, m_attEpoch = 0;
     rstats::SplitWatch m_split;
     uint64_t loads = 0;   // what the next pass encoder loads
+    bool skipPass = false;   // the pass ends without an encoder
     static constexpr uint64_t kEarlyCommitMinBytes = 8ull << 20;
     uint64_t firstWork = 0;
     const char* m_submitReason = nullptr;
@@ -359,6 +360,8 @@ namespace dxvk::backend {
     void materializePass() { firstWork = m_currentSerial; }
     void open() { m_pass.active = true; m_pass.pending = false; m_pass.openCauses = m_split.causes(); }
     bool createPassEncoder(bool, bool dry = false) {
+      if (skipPass)
+        return false;
       if (!dry && prof::g_profEnabled)
         splitCheck(loads);
       return !dry;
@@ -529,8 +532,8 @@ static void testCauses() {
     }
     return n == rs[rstats::Splits] && b == rs[rstats::SplitBytes];
   };
-  enum Case { Submit, TwoSubmits, SubmitXfer, Xfer, View, Carried, CarriedXfer, CarriedPresent, OtherTargets, Frame, FrameOpen, Off };
-  for (Case test : { Submit, TwoSubmits, SubmitXfer, Xfer, View, Carried, CarriedXfer, CarriedPresent, OtherTargets, Frame, FrameOpen, Off }) {
+  enum Case { Submit, TwoSubmits, SubmitXfer, Xfer, View, Carried, CarriedXfer, CarriedPresent, OtherTargets, Frame, FrameOpen, FrameSkipped, Off };
+  for (Case test : { Submit, TwoSubmits, SubmitXfer, Xfer, View, Carried, CarriedXfer, CarriedPresent, OtherTargets, Frame, FrameOpen, FrameSkipped, Off }) {
     prof::g_profEnabled = test != Off;
     Setup s(true);
     auto& c = s.ctx;
@@ -580,13 +583,21 @@ static void testCauses() {
       bucket = test == Carried ? uint32_t(Cause::SubmitCarried)
              : test == CarriedXfer ? uint32_t(rstats::MixedSubmit) : uint32_t(Cause::SubmitPresent);
     }
-    if (test == Frame || test == FrameOpen) {
+    if (test == Frame || test == FrameOpen || test == FrameSkipped) {
       c.prepareDirectEncode(prof::CntPassCloseXfer, Cause::XferTexture);
       bucket = uint32_t(Cause::XferTexture);
       aggregate = rstats::SplitsXfer;
     }
     if (test == Frame)
       c.m_split.endFrame(c.m_pass.active);
+    if (test == FrameSkipped) {   // the pass open at the frame's end drew nothing: Present's submit skips it
+      c.open();
+      c.m_split.endFrame(c.m_pass.active);
+      c.m_frameBoundaryFlush = c.skipPass = true;
+      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitPresent);
+      c.skipPass = false;
+      assert(!c.m_pass.active && !c.m_frameBoundaryFlush && !rs[closed(Cause::SubmitPresent)]);
+    }
 
     c.m_pass.targets = same;
     if (test == OtherTargets) {   // another subresource than the pass that closed
@@ -613,7 +624,7 @@ static void testCauses() {
       assert(!c.m_split.causes());
       continue;
     }
-    const bool split = test != OtherTargets && test != Frame;
+    const bool split = test != OtherTargets && test != Frame && test != FrameSkipped;
     if (test == View)   // new targets were closed in between, but never opened: the same pass again
       assert(rs[rstats::SplitBytesOther] == bytes);
     assert(rs[rstats::Splits] == split && rs[splits(bucket)] == split);
