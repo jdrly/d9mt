@@ -1260,8 +1260,6 @@ namespace dxvk::backend {
     if (!d || !s)
       return;
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferReadback);
-    if (unlikely(prof::g_profEnabled))
-      noteBufferWrite(d->storage());
     if (m_attOpt)
       attRead(s, rstore::Reason::Readback);
     d->setTrackingSerial(m_currentSerial);
@@ -2149,8 +2147,6 @@ namespace dxvk::backend {
     if (!b)
       return;
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferInitBuffer);
-    if (unlikely(prof::g_profEnabled))
-      noteBufferWrite(b->storage());
     b->setTrackingSerial(m_currentSerial);
     const obj_handle_t buf  = b->handle.buf;
     const uint64_t     size = b->size;

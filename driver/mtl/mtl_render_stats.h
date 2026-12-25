@@ -113,9 +113,9 @@ namespace dxvk::rstats {
     Closed,        // no pass open: something else ended it, or none has begun
     Sealed,        // the pass has a folded resolve or an in-pass depth/stencil clear
     Materialized,  // the pass has its encoder
-    Source,        // the source isn't a sealed staging slice, or a command since the pass began wrote it
+    Source,        // the source isn't a sealed staging slice, or a copy since the pass began wrote it
     Read,          // a draw of the pass reads the destination
-    Written,       // no draw does, but a command since the pass began wrote it
+    Written,       // no draw does, but an earlier copy of the pass wrote it
     Query,         // an occlusion query is active, or a query began or ended in the pass
     Sync,          // a fence, an event or a barrier was recorded in the pass
     Carry,         // a carried flush completes when the pass ends (G1)

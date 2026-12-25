@@ -1529,7 +1529,8 @@ namespace dxvk::backend {
     const uint64_t pass = m_split.epoch();
     // flushCmdChunk gives a pass its encoder once its commands fill the chunk: for a pass that copies
     // split, those of all its parts.
-    const bool materialized = m_pass.encoder || m_split.chunkBytes() + m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes;
+    const bool materialized = (m_pass.active || m_split.copiesOnly())
+      && (m_pass.encoder || m_split.chunkBytes() + m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes);
     if (materialized)
       cls |= rstats::CopyMaterialized;
     if (dst != nullptr && dst->readPass)
@@ -1544,7 +1545,7 @@ namespace dxvk::backend {
       if (m_pass.pending && clears)
         return CopyVerdict::Clear;
       if (!m_split.copiesOnly())
-        return dst != nullptr && dst->writePass == pass ? CopyVerdict::Written : CopyVerdict::Closed;
+        return CopyVerdict::Closed;
     } else {
       bool sealed = m_pass.resolveDs != nullptr || m_pass.dsClearedInPass;
       for (const auto& r : m_pass.resolveTo)

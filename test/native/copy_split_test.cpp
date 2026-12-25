@@ -468,7 +468,7 @@ static void testHeld() {
   enum Case { Filled, WrittenTwice, Encoder, NoAttOpt, FullChunk, Unsealed, WrittenSource, Query, EndedQuery, Timestamp,
     Event, Fence, Barrier, Carry, Visit, Clear, FoldedResolve, InpassClear, Ended, Cases };
   static constexpr CopyVerdict want[Cases] = {
-    CopyVerdict::Written, CopyVerdict::Written, CopyVerdict::Materialized, CopyVerdict::Materialized, CopyVerdict::Materialized,
+    CopyVerdict::Closed, CopyVerdict::Written, CopyVerdict::Materialized, CopyVerdict::Materialized, CopyVerdict::Materialized,
     CopyVerdict::Source, CopyVerdict::Source, CopyVerdict::Query, CopyVerdict::Query, CopyVerdict::Query,
     CopyVerdict::Sync, CopyVerdict::Sync, CopyVerdict::Materialized, CopyVerdict::Carry, CopyVerdict::Visit, CopyVerdict::Clear,
     CopyVerdict::Sealed, CopyVerdict::Sealed, CopyVerdict::Closed };
@@ -583,6 +583,17 @@ static void testSpans() {
     w.draw(w.buffer());   // in the pass after the one that copy ended
     w.copy(w.buffer());
     CHECK(World::is(w.verdict(CopyVerdict::Independent), 2u, 1u) && w.reconciles());
+  }
+  {   // nothing of a pass that ended holds the next copy: not its commands, nor its writes
+    World w;
+    const Buffer b = w.buffer();
+    w.draw(w.buffer());
+    w.c.m_cmdChunk.bytes = Context::kCmdChunkFlushBytes;
+    w.copy(b);
+    w.copy(b);
+    CHECK(World::is(w.verdict(CopyVerdict::Materialized), 1u, 0u) && World::is(w.verdict(CopyVerdict::Closed), 1u, 0u));
+    CHECK(World::is(w.side(rstats::SideMaterialized, false), 1u, 0u) && World::is(w.side(rstats::SideDeferred, false), 1u, 0u));
+    CHECK(w.reconciles());
   }
   {   // the targets change and come back: that splits the pass without the copy
     World w;

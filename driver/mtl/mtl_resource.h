@@ -127,7 +127,7 @@ namespace dxvk {
     MtlDeviceSize   size       = 0;
     bool            recycled   = false;  // D9MT_PROFILE only: a rename got it back after its retirement
     // D9MT_PROFILE only, render thread: the pass (rstats::SplitWatch::epoch) whose draws last read it, and
-    // the one that was open, or last, when a command last wrote it. 0: never.
+    // the one that was open, or last, when a buffer copy last wrote it: other writes end the pass. 0: never.
     uint64_t        readPass   = 0u;
     uint64_t        writePass  = 0u;
   };
