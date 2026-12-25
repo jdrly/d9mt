@@ -60,6 +60,24 @@ int main() {
   CHECK(has(line, " cpu=59"));                 // 600 ms over ~1.008 s
   CHECK(has(line, " gameCpu="));
 
+  { // the limiter's fields: times per second, counts as they are; the largest values still fit
+    FpsLimiterTotals l;
+    l.waits = 60u; l.leadNs = 300u * ms; l.sleepNs = 290u * ms; l.pollNs = 11u * ms; l.overNs = 1u * ms;
+    l.wakes = 59u; l.pollOnly = 2u;
+    pace::Window p;
+    p.frameEnd(t, 0.0, 0.0, 0.0);
+    CHECK(p.frameEnd(t + 2000u * ms, 2000.0, 400.0, 0.0, l));
+    CHECK(has(p.take(t + 2000u * ms, 0u),
+      " | limiter=60 lead=150.0 delay=150.5 sleep=145.0 poll=5.5 over=0.5 wakes=59 pollOnly=2"));
+
+    constexpr uint64_t max = ~0ull;
+    l = FpsLimiterTotals { max, max, max, 0u, max, max, max };
+    p.frameEnd(t + 3000u * ms, 1000.0, 0.0, 0.0, l);
+    line = p.take(t + 3000u * ms, 0u);
+    const std::string tail = " wakes=18446744073709551615 pollOnly=18446744073709551615";
+    CHECK(line.size() > tail.size() && line.substr(line.size() - tail.size()) == tail);
+  }
+
   if (g_fail)
     std::printf("%d check(s) failed\n", g_fail);
   else

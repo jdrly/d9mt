@@ -277,6 +277,14 @@ int main() {
     e.wake(5u * ms, 6u * ms);                          // up at once
     CHECK(e.lateNs() == 1u * ms && e.tailNs() == 1350000u);
 
+    // a cold tail holds until the first wake-up, never above the cap
+    Est c(200000u, 1u * ms);
+    CHECK(c.tailNs() == 1u * ms);
+    c.wake(0u, 0u);
+    CHECK(c.tailNs() == 200000u);
+    CHECK(Est(200000u, 100000u).tailNs() == 200000u);
+    CHECK(Est(200000u, 15600000u).tailNs() == Est::MaxTailNs);
+
     // jitter between 0.1 and 0.9 ms: the tail always covers the next wake-up, and stays bounded
     Est j(200000u);
     j.wake(0u, 900000u);

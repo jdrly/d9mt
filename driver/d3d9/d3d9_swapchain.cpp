@@ -280,9 +280,8 @@ namespace dxvk {
         capUntilNs = std::exchange(m_capUntilNs, 0u);
       }
 
-      // Sleep without the device lock; the CS thread never needs it. (framecap's Sleeper, not
-      // DXVK's Sleep: that one spins for 4 ms and more of every sleep. One per thread: Present
-      // can run on several threads of a multithreaded device at once.)
+      // Sleep without the device lock; the CS thread never needs it. (framecap's Sleeper is
+      // one per thread: Present can run on several threads of a multithreaded device at once.)
       if (until != high_resolution_clock::time_point() || capUntilNs) {
         const bool bg = until != high_resolution_clock::time_point();
         hitch::Scope ss(m_parent->Hitch(), bg ? hitch::BgSleep : hitch::CapSleep);

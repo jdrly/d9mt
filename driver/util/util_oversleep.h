@@ -19,14 +19,18 @@ namespace dxvk {
 
     static constexpr uint64_t MaxTailNs = 4000000u;
 
-    explicit OversleepEstimator(uint64_t floorNs)
-    : m_floorNs(floorNs < MaxTailNs ? floorNs : MaxTailNs) { }
+    // `coldNs`: the least poll until the first wake-up, for a caller that knows how coarse the
+    // system's timer is.
+    explicit OversleepEstimator(uint64_t floorNs, uint64_t coldNs = 0u)
+    : m_floorNs(floorNs < MaxTailNs ? floorNs : MaxTailNs)
+    , m_coldNs(coldNs) { }
 
     // The poll before a deadline: the recent oversleep plus a quarter and 100 us, between the
     // floor and MaxTailNs.
     uint64_t tailNs() const {
       uint64_t ns = m_lateNs + m_lateNs / 4u + 100000u;
       ns = ns < m_floorNs ? m_floorNs : ns;
+      ns = ns < m_coldNs ? m_coldNs : ns;
       return ns > MaxTailNs ? MaxTailNs : ns;
     }
 
@@ -37,11 +41,13 @@ namespace dxvk {
     void wake(uint64_t targetNs, uint64_t nowNs) {
       const uint64_t late = nowNs > targetNs ? nowNs - targetNs : 0u;
       m_lateNs = late > m_lateNs ? late : m_lateNs - (m_lateNs - late) / 64u;
+      m_coldNs = 0u;
     }
 
   private:
 
     uint64_t m_floorNs;
+    uint64_t m_coldNs;
     uint64_t m_lateNs = 0u;
 
   };
