@@ -113,6 +113,8 @@ results don't cover it.
 Required on a Mac before it merges:
 - **Admission in game.** The `CAUSE` line of a `SwgClient_r.exe` session under `D9MT_PROFILE=1`:
   `inpassTexOpen` and `inpassTexPend` (and `inpassOpen`, `inpassPend`) against each `reject<Why>`.
+  `inpassThenSampled` shows how many of those clears still end the pass, because a later draw
+  samples the image.
 - **Reloads and passes.** Total passes, splits and reloaded bytes per frame, with the field on and
   off in the same scene.
 - **GPU time**, with the field on and off in matched conditions and `D9MT_PROFILE` off, plus the
