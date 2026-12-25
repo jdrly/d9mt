@@ -23,13 +23,17 @@ DXBC_OBJS=("$AIRLIB_OBJ"/third_party_dxbc-spirv_*.o)
 if [ -n "${MT_BINS:-}" ]; then read -r -a BINS <<< "$MT_BINS"; else BINS=("$V2"/air/tests/bin/*.bin); fi
 
 run_pair() { # <harness> <winemetal.so> <workdir>
-  local run
+  local run f n=0
   rm -rf "$3"; mkdir -p "$3"
   for run in cold warm; do
     echo "--- $(basename "$1"): $run"
     "$1" "$2" "$3" "${BINS[@]}"
   done
-  ls "$3/pso"/*/ 2>/dev/null | grep -c 'mtl4archive$' | sed 's/^/    archives written: /'
+  for f in "$3/pso"/*/*mtl4archive; do
+    [ ! -e "$f" ] || n=$((n + 1))
+  done
+  echo "    archives written: $n"
+  [ "$n" -gt 0 ]
 }
 
 # Needs DXVK's native Windows headers (include/native/{windows,directx} of a

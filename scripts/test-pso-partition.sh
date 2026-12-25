@@ -136,7 +136,7 @@ if clang++ -std=c++17 -O1 -g -arch x86_64 -I"$DX" -I"$V2" -I"$LLVM/include" -I"$
   mkdir -p "$A"
   D9MT_AIR_MACOS=26 "$CM" "$SO" "$A" "$V2"/air/tests/bin/*.bin > "$WORK/live-a.log" 2>&1 &
   apid=$!
-  for i in $(seq 1 300); do grep -q 'd9mt: PSO archives: .* loaded from' "$WORK/live-a.log" && break; sleep 0.05; done
+  for _ in $(seq 1 300); do grep -q 'd9mt: PSO archives: .* loaded from' "$WORK/live-a.log" && break; sleep 0.05; done
   LA=$(sed -n 's|.*d9mt: PSO archives: .* loaded from \(.*\), capture.*|\1|p' "$WORK/live-a.log" | head -1 | xargs -I{} basename {})
   LB=$(start liveb "$SO" "$A/pso" D9MT_AIR_MACOS=27)
   touch "$WORK/after-b"

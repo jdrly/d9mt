@@ -23,3 +23,7 @@ examples/triangle/*.png
 # runtime logs and captures
 d9mt.log
 *.gputrace/
+
+# Python bytecode (scripts/verify.sh compiles the helpers)
+__pycache__/
+*.pyc
