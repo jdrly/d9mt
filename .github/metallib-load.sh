@@ -30,8 +30,10 @@ shift
 work="$(mktemp -d "${TMPDIR:-/tmp}/metallib-load.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-clang -Wall -O1 -fobjc-arc -framework Foundation -framework Metal .github/metallib-load.m \
-  -o "$work/metallib-load" || { echo "FAIL: .github/metallib-load.m doesn't build"; exit 1; }
+# An SDK newer than this macOS would otherwise set a minimum version that dyld refuses here.
+macos_min=${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1).0}
+clang -Wall -O1 -fobjc-arc -mmacosx-version-min="$macos_min" -framework Foundation \
+  -framework Metal .github/metallib-load.m -o "$work/metallib-load" || { echo "FAIL: .github/metallib-load.m doesn't build"; exit 1; }
 
 # The plain cases of run-air-diff.sh: "name:vs:ps" with no @variant and no extra arguments.
 sed -n 's/^  "[a-z0-9_]*:\(vs_[a-z0-9_]*\):\(ps_[a-z0-9_]*\)"$/\1 \2/p' scripts/run-air-diff.sh | sort -u >"$work/pairs.txt"
