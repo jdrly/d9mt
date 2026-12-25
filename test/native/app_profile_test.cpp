@@ -168,12 +168,12 @@ int main() {
   p = resolveAppProfile("", "", how);
   CHECK(appProfileLogLine(p, "", how) == "d9mt: app profile generic (exe unknown)");
 
-  // Fields: swtor's values, generic's defaults (swg currently keeps generic's defaults), and the
-  // resolved app profile carries them.
+  // Fields: swtor's values, generic's defaults (swg keeps them except inpassClear),
+  // and the resolved app profile carries them.
   CHECK(appProfileFor(S).staticBuffersDirect && !appProfileFor(W).staticBuffersDirect
         && !appProfileFor(G).staticBuffersDirect);
   CHECK(!AppProfile().staticBuffersDirect);
-  CHECK(appProfileFor(S).inpassClear && !appProfileFor(W).inpassClear
+  CHECK(appProfileFor(S).inpassClear && appProfileFor(W).inpassClear
         && !appProfileFor(G).inpassClear && !AppProfile().inpassClear);
   CHECK(appProfileFor(S).keepPassOverClearVisit && !appProfileFor(W).keepPassOverClearVisit
         && !appProfileFor(G).keepPassOverClearVisit && !AppProfile().keepPassOverClearVisit);
@@ -181,7 +181,7 @@ int main() {
     AppProfileOverride h = Unset;
     const AppProfile r = resolveAppProfile(c.exePath, c.value, h);
     CHECK(r.staticBuffersDirect == (r.id == S));
-    CHECK(r.inpassClear == (r.id == S));
+    CHECK(r.inpassClear == (r.id == S || r.id == W));
     CHECK(r.keepPassOverClearVisit == (r.id == S));
     CHECK(r.psPrefetch == (r.id != S));
     CHECK(r.psIrPrefetch);
@@ -216,6 +216,10 @@ int main() {
 
   // The fields' log line.
   CHECK(appProfileFieldsLine(appProfileFor(W))
+        == "d9mt: app profile fields: staticBuffersDirect off, inpassClear on, keepPassOverClearVisit off,"
+           " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
+           " dropUnusedDepthAttachment off, constUploadAlign16 off");
+  CHECK(appProfileFieldsLine(appProfileFor(G))
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
            " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
            " dropUnusedDepthAttachment off, constUploadAlign16 off");
