@@ -364,7 +364,7 @@ argument.
 
 ## 4. Diagnostics
 
-`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `CAUSE`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER`, `STAGING` and
+`D9MT_PROFILE` (any value other than empty or `0`) turns on the `STATS`, `CAUSE`, `COPY`, `PACE`, `HITCH`, `COMPILE`, `RESTORE`, `XFER`, `STAGING` and
 `PROF` lines. Off (`unset`, empty, or `0`), they cost one predictable branch per scope; the lock-wait counts add a few
 predictable branches on the paths that wait (WaitForResource, the CS sync), none per draw. Set `DXVK_LOG_PATH=<dir>` to get
 them in `<game>_d3d9.log`.
@@ -446,6 +446,27 @@ another `CAUSE` line of the same `t=`.
 
 A split is never counted across Present: a pass that closed before the frame's end isn't matched with
 the next frame's first one.
+
+**`COPY`**, after `CAUSE` with the same `t=` and in the same form (fields in `driver/d3d9/d3d9_stats.h`), in
+seconds with buffer copies: how many of the passes that `xferBuf` ends could have stayed open, because the
+copy could have run before them. It only counts: every copy still ends its pass.
+- `independent=copies/bytes/splits/reload`: the copy comes from a sealed staging slice, and neither a draw of
+  the pass nor another command since it began uses the destination's backing. `splits` and `reload` (the bytes
+  they load) are those of `xferBuf` with only such copies.
+- `held<Why>`: the others, by the first reason that holds: `Visit` (a pending visit), `Clear` (pending clears),
+  `Closed` (no pass was open), `Sealed` (a folded resolve or an in-pass clear), `Encoder` (the pass already has
+  its encoder), `Source` (not a sealed staging slice), `Read` and `Written` (the destination), `Query`, `Sync`
+  (a fence, an event or a barrier), `Carry` (a carried flush), and for splits `Targets` (the targets changed after
+  the copies). `Written`, `Query`, `Sync` and `Carry` are cautious: the copy had no other reason to wait.
+- `independent` and `held…` together are `xferBuf`'s `seen`, `splits` and bytes. So is each of these groups:
+  `managed`/`poolOther`, `vb`/`ib`/`kindOther`, `first`/`update`, `full`/`partial`, `srcStaged`/`srcOther`,
+  `encoder`/`deferred`; with `Ind` appended, the independent part. A split counts as its first copy.
+- `mixSubmit` and `mixXfer` as `splits/reload/heldSplits/heldReload`: the splits of `CAUSE`'s fields of that name
+  with a buffer copy among their causes, by whether all their copies were independent. Something else ends
+  those passes too, and they are in none of the fields above.
+
+A pass that only independent copies split counts as one pass here: what its first part read still holds a
+copy after its second part. So `independent` is what running all of those copies early would save together.
 
 **`STAGING`**, after `STATS` with the same `t=`, in seconds that charged the staging window
 (`driver/d3d9/d3d9_staging_stats.h`): what the staging throttle (`flushThrottle`, HITCH's `throttle`)

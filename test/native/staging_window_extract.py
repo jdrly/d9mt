@@ -19,8 +19,8 @@ Writes the driver's own definitions, unchanged, each with a #line back to its so
   preload.inc         the PreLoad functions (d3d9/d3d9_common_buffer.cpp, d3d9/d3d9_common_texture.cpp)
   bridge.inc          the D3D8 bridge's UpdateTextureFromBuffer (d3d9/d3d9_bridge.cpp)
   range.inc           struct D3D9Range (d3d9/d3d9_common_buffer.h)
-  buffer_state.inc    D3D9CommonBuffer's DiscardMapSlice, SetUploadPending and NeedsUpload
-                      (d3d9/d3d9_common_buffer.h)
+  buffer_state.inc    D3D9CommonBuffer's DiscardMapSlice, SetUploadPending, TakeFirstUpload and
+                      NeedsUpload (d3d9/d3d9_common_buffer.h)
   texture_state.inc   D3D9CommonTexture's dirty boxes and readback bits (d3d9/d3d9_common_texture.h)
 Each anchor must occur exactly once, or nothing is compiled and it exits 2: the test then can't
 silently run something other than the driver's code. It also fails when an AllocStagingBuffer
@@ -138,7 +138,7 @@ def main():
     buffer = Source(drv / "d3d9/d3d9_common_buffer.h")
     (out / "range.inc").write_text(buffer.block("struct D3D9Range {"))
     (out / "buffer_state.inc").write_text("".join(buffer.block(a) for a in (
-        "inline Rc<MtlAllocation> DiscardMapSlice() {", "inline void SetUploadPending(", "inline bool NeedsUpload() const {")))
+        "inline Rc<MtlAllocation> DiscardMapSlice() {", "inline void SetUploadPending(", "inline bool TakeFirstUpload() {", "inline bool NeedsUpload() const {")))
 
     text = "\n".join(device.lines)
     calls = [m.end() for m in re.finditer(r"= AllocStagingBuffer\(", text)]

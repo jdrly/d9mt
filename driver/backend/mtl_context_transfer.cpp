@@ -901,6 +901,8 @@ namespace dxvk::backend {
 
   void MtlContextImpl::emitGraphicsBarrier(MtlStageMask, MtlBarrierScope,
                                            MtlStageMask, MtlBarrierScope) {
+    if (unlikely(prof::g_profEnabled))
+      m_split.synced();
     realizeVisit();
     if (m_pass.active) {
       flushCmdChunk();
@@ -914,12 +916,23 @@ namespace dxvk::backend {
   }
 
   void MtlContextImpl::copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
-                                  const Rc<MtlBuffer>& src, MtlDeviceSize srcOff, MtlDeviceSize bytes) {
+                                  const Rc<MtlBuffer>& src, MtlDeviceSize srcOff, MtlDeviceSize bytes,
+                                  uint8_t copyClass) {
     auto* d = static_cast<MtlBufferImpl*>(dst.ptr());
     auto* s = static_cast<MtlBufferImpl*>(src.ptr());
     if (!d || !s)
       return;
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferBuffer);
+    if (unlikely(prof::g_profEnabled)) {
+      uint32_t cls = copyClass;
+      const rstats::CopyVerdict verdict = judgeCopy(d->storage().ptr(), s->storage().ptr(), cls);
+      const uint64_t chunkBytes = m_cmdChunk.approxBytes();
+      prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferBuffer);
+      m_split.copied(m_rs, verdict, cls, bytes, chunkBytes);
+      noteBufferRead(s->storage());
+      noteBufferWrite(d->storage());
+    } else {
+      prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferBuffer);
+    }
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
     const obj_handle_t sbuf = s->handle.buf;
@@ -1247,6 +1260,8 @@ namespace dxvk::backend {
     if (!d || !s)
       return;
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferReadback);
+    if (unlikely(prof::g_profEnabled))
+      noteBufferWrite(d->storage());
     if (m_attOpt)
       attRead(s, rstore::Reason::Readback);
     d->setTrackingSerial(m_currentSerial);
@@ -2134,6 +2149,8 @@ namespace dxvk::backend {
     if (!b)
       return;
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferInitBuffer);
+    if (unlikely(prof::g_profEnabled))
+      noteBufferWrite(b->storage());
     b->setTrackingSerial(m_currentSerial);
     const obj_handle_t buf  = b->handle.buf;
     const uint64_t     size = b->size;
@@ -2276,6 +2293,8 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q || q->type != MtlQueryType::Occlusion)
       return;
+    if (unlikely(prof::g_profEnabled))
+      m_split.queried();
     realizeVisit();
     ensureVisBuffer();
     q->visCpu  = m_visCpu;
@@ -2340,6 +2359,8 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q)
       return;
+    if (unlikely(prof::g_profEnabled))
+      m_split.queried();
     ensureCommandBuffer();
     q->serial  = m_currentSerial;
     q->tracker = &m_device->submissions();
@@ -2356,12 +2377,16 @@ namespace dxvk::backend {
     auto* q = static_cast<MtlBackendQuery*>(query.ptr());
     if (!q)
       return;
+    if (unlikely(prof::g_profEnabled))
+      m_split.queried();
     ensureCommandBuffer();
     q->serial  = m_currentSerial;
     q->tracker = &m_device->submissions();
   }
 
   void MtlContextImpl::signal(const Rc<MtlSignal>& signal, uint64_t value) {
+    if (unlikely(prof::g_profEnabled))
+      m_split.synced();
     ensureCommandBuffer();
     retireBatch().signals.emplace_back(signal, value);
   }
@@ -2370,6 +2395,8 @@ namespace dxvk::backend {
     auto* e = static_cast<MtlBackendEvent*>(event.ptr());
     if (!e)
       return;
+    if (unlikely(prof::g_profEnabled))
+      m_split.synced();
     ensureCommandBuffer();
     e->serial  = m_currentSerial;
     e->tracker = &m_device->submissions();

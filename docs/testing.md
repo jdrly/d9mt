@@ -134,6 +134,10 @@ names the runner of each test it skips, among them `state_cache_test`
 by hand under Wine (the build line is in each source). A test in neither list fails
 the run, and so does any failing or unbuildable test (exit status 1).
 
+`copy_split_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the driver's own draws, buffer
+copies and pass ends against a fake encoder and checks the `COPY` line of `D9MT_PROFILE`. In random sequences
+every copy it calls independent is moved before its pass, and each draw must still read the same contents.
+
 ## MetalFX present
 
 The commit guard in `scripts/test-residency.sh` tests switch parsing, slot reuse,

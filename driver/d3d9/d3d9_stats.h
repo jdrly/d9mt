@@ -156,6 +156,30 @@
 //   inpassThenSampled, rejectThenSampled   of both, those whose image a later draw samples before
 //               the targets change or the frame ends
 //
+// After CAUSE, with the same t= and frames=, in seconds that had buffer copies, the COPY line: whether
+// each could have run before the open pass, instead of ending it. Exact totals, zero fields left out,
+// long lines cut, as CAUSE's.
+//
+//   COPY t=63 frames=60 | independent=240/7864320/60/3981312000 heldRead=60/1966080/0/0
+//     managed=300/9830400/60/3981312000 managedInd=240/7864320/60/3981312000 mixXfer=60/1990656000/0/0
+//
+//   <field>=copies/bytes/splits/reload   the copies and the bytes they copy; the splits those copies
+//               alone explain, and the bytes those load
+//     independent the copy has no order to keep with the pass
+//     held<Why>   the others, by the first reason (rstats::CopyVerdict): Visit, Clear, Closed, Sealed,
+//               Encoder, Source, Read, Written, Query, Sync, Carry; Targets, of splits only. Copies
+//               before one split: the first of them that was held. The copies add up to xferBuf='s
+//               seen, the splits and reload to its splits and bytes
+//     managed/poolOther, vb/ib/kindOther, first/update, full/partial, srcStaged/srcOther,
+//     encoder/deferred   all of them again, by what the copy is (rstats::CopyClass); a split's: by the
+//               first copy before it. Each group adds up to the same totals. <name>Ind: the
+//               independent ones
+//   mixSubmit, mixXfer=splits/reload/heldSplits/heldReload   the splits of CAUSE's fields of that name
+//               that had a buffer copy among their causes: all copies independent, then one or more
+//               held. In no other field here
+//   A pass that independent copies split counts as one: what it read or wrote before them still holds
+//   later copies.
+//
 // When the second had restores, a RESTORE line follows with what they were
 // for (mtl/mtl_restore_stats.h); RESTORE-SUMMARY when the device is destroyed.
 //
@@ -379,6 +403,34 @@ namespace dxvk::stats {
   // aren't zero, cut into further lines of the same t= at kCauseLineMax (the log's line limit).
   constexpr size_t kCauseLineMax = 900u;
 
+  // Fields after "<name> t=<t> frames=<frames> |", in as many lines as they need.
+  class FieldLines {
+  public:
+    FieldLines(const char* name, double t, uint64_t frames) {
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), "%s t=%.0f frames=%llu |", name, t, (unsigned long long)frames);
+      m_head = buf;
+      lines.push_back(m_head);
+    }
+    void append(const char* field) {
+      if (lines.back().size() + std::strlen(field) > kCauseLineMax)
+        lines.push_back(m_head);
+      lines.back() += field;
+    }
+    // " <name>=a/b/c/d", unless all are zero.
+    void four(const char* name, const char* suffix, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+      if (!(a | b | c | d))
+        return;
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), " %s%s=%llu/%llu/%llu/%llu", name, suffix, (unsigned long long)a,
+        (unsigned long long)b, (unsigned long long)c, (unsigned long long)d);
+      append(buf);
+    }
+    std::vector<std::string> lines;
+  private:
+    std::string m_head;
+  };
+
   inline std::vector<std::string> causeLines(double t, const uint64_t (&d)[rstats::Count]) {
     static constexpr const char* kCauses[] = {
       "subChunk", "subRt", "subDs", "subEndScene", "subTex", "subBuf", "subThrottle", "subWait", "subQuery",
@@ -395,39 +447,20 @@ namespace dxvk::stats {
     };
     static_assert(sizeof(kRejects) / sizeof(kRejects[0]) == uint32_t(rstats::InpassReject::Count));
 
-    std::vector<std::string> lines;
-    char buf[128];
-    auto begin = [&] {
-      std::snprintf(buf, sizeof(buf), "CAUSE t=%.0f frames=%llu |", t, (unsigned long long)d[rstats::Frames]);
-      lines.push_back(buf);
-    };
-    auto append = [&] {
-      if (lines.back().size() + std::strlen(buf) > kCauseLineMax) {
-        const std::string field = buf;
-        begin();
-        lines.back() += field;
-      } else {
-        lines.back() += buf;
-      }
-    };
+    FieldLines out("CAUSE", t, d[rstats::Frames]);
     auto value = [&] (const char* name, const char* suffix, uint64_t n) {
       if (!n)
         return;
+      char buf[128];
       std::snprintf(buf, sizeof(buf), " %s%s=%llu", name, suffix, (unsigned long long)n);
-      append();
+      out.append(buf);
     };
 
-    begin();
     for (uint32_t i = 0u; i < rstats::CauseBuckets; i++) {
       const bool mixed = i >= uint32_t(rstats::Cause::Count);
       const uint64_t seen   = mixed ? 0u : d[rstats::CauseSeen + i];
       const uint64_t closed = mixed ? 0u : d[rstats::CauseClosed + i];
-      const uint64_t splits = d[rstats::CauseSplits + i], bytes = d[rstats::CauseSplitBytes + i];
-      if (!(seen | closed | splits | bytes))
-        continue;
-      std::snprintf(buf, sizeof(buf), " %s=%llu/%llu/%llu/%llu", kCauses[i], (unsigned long long)seen,
-        (unsigned long long)closed, (unsigned long long)splits, (unsigned long long)bytes);
-      append();
+      out.four(kCauses[i], "", seen, closed, d[rstats::CauseSplits + i], d[rstats::CauseSplitBytes + i]);
     }
     value("carryPrefix", "", d[rstats::CarryPrefixes]);
     for (uint32_t i = 0u; i < rstats::ClearShapeCount; i++) {
@@ -441,7 +474,41 @@ namespace dxvk::stats {
       value("reject", kRejects[i], d[rstats::InpassRejects + i]);
     value("inpassThenSampled", "", d[rstats::ClearsInSampled]);
     value("rejectThenSampled", "", d[rstats::ClearsOutSampled]);
-    return lines;
+    return out.lines;
+  }
+
+  // The COPY line of the same counters; none without a buffer copy.
+  inline std::vector<std::string> copyLines(double t, const uint64_t (&d)[rstats::Count]) {
+    static constexpr const char* kVerdicts[] = {
+      "independent", "heldVisit", "heldClear", "heldClosed", "heldSealed", "heldEncoder", "heldSource",
+      "heldRead", "heldWritten", "heldQuery", "heldSync", "heldCarry", "heldTargets"
+    };
+    static_assert(sizeof(kVerdicts) / sizeof(kVerdicts[0]) == uint32_t(rstats::CopyVerdict::Count));
+    static constexpr const char* kSides[] = {
+      "managed", "poolOther", "vb", "ib", "kindOther", "first", "update", "full", "partial",
+      "srcStaged", "srcOther", "encoder", "deferred"
+    };
+    static_assert(sizeof(kSides) / sizeof(kSides[0]) == rstats::CopySideCount);
+
+    bool any = false;
+    for (uint32_t i = rstats::CopyVerdicts; i < rstats::CopyEnd; i++)
+      any = any || d[i];
+    if (!any)
+      return { };
+
+    FieldLines out("COPY", t, d[rstats::Frames]);
+    const auto field = [&] (const char* name, const char* suffix, uint32_t at) {
+      out.four(name, suffix, d[at], d[at + 1u], d[at + 2u], d[at + 3u]);
+    };
+    for (uint32_t i = 0u; i < uint32_t(rstats::CopyVerdict::Count); i++)
+      field(kVerdicts[i], "", rstats::CopyVerdicts + i * rstats::CopyFields);
+    for (uint32_t i = 0u; i < rstats::CopySideCount; i++) {
+      field(kSides[i], "", rstats::CopySides + i * 2u * rstats::CopyFields);
+      field(kSides[i], "Ind", rstats::CopySides + (i * 2u + 1u) * rstats::CopyFields);
+    }
+    field("mixSubmit", "", rstats::CopyMixed);
+    field("mixXfer", "", rstats::CopyMixed + 4u);
+    return out.lines;
   }
 
   class Window {
@@ -471,7 +538,7 @@ namespace dxvk::stats {
     struct Lines {
       std::string stats;
       std::string elig;
-      std::vector<std::string> causes;
+      std::vector<std::string> causes;   // CAUSE, then COPY
     };
 
     Lines take(uint64_t nowNs, const rstats::Snapshot& rs, const CompileTotals& ct, const Extra& extra,
@@ -533,6 +600,8 @@ namespace dxvk::stats {
       };
       const double pn = n ? double(n) : 1.0;
       Lines lines { buf, {}, causeLines(t, d) };
+      for (std::string& line : copyLines(t, d))
+        lines.causes.push_back(std::move(line));
       for (uint32_t i = 0u; i < uint32_t(FlushOrigin::Count); i++) {
         std::snprintf(buf, sizeof(buf), "%s flush%s=%.1f/%.1f", i ? "" : " |", kOrigins[i],
           double(fc.flushed[i] - m_fc.flushed[i]) / pn, double(fc.refused[i] - m_fc.refused[i]) / pn);

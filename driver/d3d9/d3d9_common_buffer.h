@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include "../mtl/mtl_device.h"
 #include "../cs/dxvk_cs.h"
 #include "../util/util_error.h"
@@ -175,6 +177,9 @@ namespace dxvk {
     // The upload of the last Unlock failed: a draw does it, unless a new Lock's Unlock will.
     inline void SetUploadPending(bool state) { m_uploadPending = state; }
 
+    // D9MT_PROFILE: whether FlushBuffer hasn't uploaded it yet. A demoted buffer's backing had data before.
+    inline bool TakeFirstUpload() { return !std::exchange(m_uploaded, true); }
+
     inline bool NeedsUpload() const { return (m_desc.Pool != D3DPOOL_DEFAULT || m_uploadAtDraw || (m_uploadPending && !m_lockCount)) && m_mapMode != D3D9_COMMON_BUFFER_MAP_MODE_DIRECT && !m_dirtyRange.IsDegenerate(); }
 
     void PreLoad();
@@ -246,6 +251,7 @@ namespace dxvk {
     D3D9_COMMON_BUFFER_MAP_MODE m_mapMode;
     bool                        m_uploadAtDraw = false;
     bool                        m_uploadPending = false;
+    bool                        m_uploaded = false;
 
     Rc<MtlBuffer>              m_buffer;
     Rc<MtlBuffer>              m_stagingBuffer;

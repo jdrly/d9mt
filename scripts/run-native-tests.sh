@@ -264,6 +264,8 @@ python3 -I test/native/commit_guard_extract.py driver/backend/mtl_context_record
 host commit_guard_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/commit_guard_test.src" test/native/commit_guard_test.cpp
 python3 -I test/native/inpass_clear_extract.py driver/backend/mtl_context_record.cpp "$OUT/inpass_clear_test.src" || exit 1
 host inpass_clear_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/inpass_clear_test.src" test/native/inpass_clear_test.cpp
+python3 -I test/native/copy_split_extract.py driver/backend "$OUT/copy_split_test.src" || exit 1
+host copy_split_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/copy_split_test.src" test/native/copy_split_test.cpp
 python3 -I test/native/staging_window_extract.py driver "$OUT/staging_window_test.src" || exit 1
 host staging_window_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/staging_window_test.src" test/native/staging_window_test.cpp
 python3 -I test/native/buffer_create_extract.py driver "$OUT/buffer_create_test.src" || exit 1

@@ -36,6 +36,7 @@
 #include "../../driver/d3d9/d3d9_buffer_tracking.h"
 #include "../../driver/d3d9/d3d9_staging_stats.h"
 #include "../../driver/util/util_bit.h"
+#include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/mtl/mtl_types.h"
 #include "../../driver/util/util_fenced_pool.h"
 #include "../../driver/util/util_flags.h"
@@ -66,7 +67,7 @@ namespace dxvk {
   enum D3DPOOL { D3DPOOL_DEFAULT, D3DPOOL_MANAGED };
   inline bool IsPoolManaged(D3DPOOL pool) { return pool == D3DPOOL_MANAGED; }
   struct D3DBOX { UINT Left, Top, Right, Bottom, Front, Back; };
-  enum D3DRESOURCETYPE { D3DRTYPE_TEXTURE, D3DRTYPE_CUBETEXTURE };
+  enum D3DRESOURCETYPE { D3DRTYPE_TEXTURE, D3DRTYPE_CUBETEXTURE, D3DRTYPE_VERTEXBUFFER, D3DRTYPE_INDEXBUFFER };
   template<typename T> using Rc = std::shared_ptr<T>;
   class RcObject { };
 
@@ -160,15 +161,17 @@ namespace dxvk {
   class MtlBufferSlice {
   public:
     MtlBufferSlice() = default;
-    MtlBufferSlice(Rc<MtlBuffer> b, MtlDeviceSize offset, MtlDeviceSize)
-    : m_buffer(std::move(b)), m_offset(offset) { }
+    MtlBufferSlice(Rc<MtlBuffer> b, MtlDeviceSize offset, MtlDeviceSize length)
+    : m_buffer(std::move(b)), m_offset(offset), m_length(length) { }
     bool defined() const { return m_buffer != nullptr; }
     const Rc<MtlBuffer>& buffer() const { return m_buffer; }
     MtlDeviceSize offset() const { return m_offset; }
+    MtlDeviceSize length() const { return m_length; }
+    MtlBufferSlice subSlice(MtlDeviceSize offset, MtlDeviceSize length) const { return { m_buffer, m_offset + offset, length }; }
     void* mapPtr(MtlDeviceSize o) const { return m_buffer ? m_buffer->mapPtr(m_offset + o) : nullptr; }
   private:
     Rc<MtlBuffer> m_buffer;
-    MtlDeviceSize m_offset = 0u;
+    MtlDeviceSize m_offset = 0u, m_length = 0u;
   };
 
   class MtlDevice {
@@ -244,7 +247,7 @@ namespace dxvk {
     void signal(const Rc<sync::Fence>& fence, uint64_t value);
     void flushCommandList(const char*, MtlSubmitStatus*, bool deferrable, int origin);
     void copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOffset, const Rc<MtlBuffer>& src,
-                    MtlDeviceSize srcOffset, MtlDeviceSize length);
+                    MtlDeviceSize srcOffset, MtlDeviceSize length, uint8_t copyClass = 0u);
     void invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& old);
     void copyBufferToTexture(const Rc<MtlTexture>& dst, const MtlSubresourceLayers& layers, MtlOrigin offset,
                              MtlExtent3D extent, const Rc<MtlBuffer>& src, MtlDeviceSize srcOffset,
@@ -287,6 +290,7 @@ namespace dxvk {
     uint64_t               recorded = 0u, completed = 0u;   // charged bytes, by the commands that use them
     bool                   carry = false;
     uint64_t               copies = 0u, mipGens = 0u;
+    uint8_t                copyClass = 0u;   // the last buffer copy's
     uint64_t               waits = 0u, hangs = 0u, trace = 14695981039346656037ull;
 
     Sim() { staging->sim = this; }
@@ -362,7 +366,8 @@ namespace dxvk {
   }
 
   void MtlContext::copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOffset, const Rc<MtlBuffer>& src,
-                              MtlDeviceSize srcOffset, MtlDeviceSize length) {
+                              MtlDeviceSize srcOffset, MtlDeviceSize length, uint8_t copyClass) {
+    sim->copyClass = copyClass;
     sim->open.work.push_back([d = dst->storage, s = src->storage, dstOffset, srcOffset, length] {
       std::memcpy(d->mem.data() + dstOffset, s->mem.data() + srcOffset, size_t(length));
     });
@@ -409,7 +414,7 @@ namespace dxvk {
 
   enum D3D9_COMMON_BUFFER_TYPE { D3D9_COMMON_BUFFER_TYPE_MAPPING, D3D9_COMMON_BUFFER_TYPE_REAL };
   enum D3D9_COMMON_BUFFER_MAP_MODE { D3D9_COMMON_BUFFER_MAP_MODE_BUFFER, D3D9_COMMON_BUFFER_MAP_MODE_DIRECT };
-  struct D3D9_BUFFER_DESC { UINT Size; DWORD Usage; D3DPOOL Pool; };
+  struct D3D9_BUFFER_DESC { UINT Size; DWORD Usage; D3DPOOL Pool; D3DRESOURCETYPE Type; };
 
 #include "range.inc"
 
@@ -418,8 +423,9 @@ namespace dxvk {
   // Directly mapped (no staging copy), or with one that FlushBuffer uploads.
   class D3D9CommonBuffer {
   public:
-    D3D9CommonBuffer(UINT size, bool direct, D3DPOOL pool = D3DPOOL_DEFAULT, D3D9DeviceEx* parent = nullptr)
-    : m_parent(parent), m_desc { size, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, pool }, m_real(std::make_shared<MtlBuffer>(size)),
+    D3D9CommonBuffer(UINT size, bool direct, D3DPOOL pool = D3DPOOL_DEFAULT, D3D9DeviceEx* parent = nullptr,
+                     D3DRESOURCETYPE type = D3DRTYPE_VERTEXBUFFER)
+    : m_parent(parent), m_desc { size, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, pool, type }, m_real(std::make_shared<MtlBuffer>(size)),
       m_map(direct ? m_real : std::make_shared<MtlBuffer>(size)), m_allocation(m_map->storage),
       m_mapMode(direct ? D3D9_COMMON_BUFFER_MAP_MODE_DIRECT : D3D9_COMMON_BUFFER_MAP_MODE_BUFFER), app(size) { }
 
@@ -460,7 +466,7 @@ namespace dxvk {
     Rc<MtlAllocation> m_allocation;
     D3D9Range         m_dirtyRange;
     D3D9_COMMON_BUFFER_MAP_MODE m_mapMode;
-    bool              m_uploadAtDraw = false, m_uploadPending = false;
+    bool              m_uploadAtDraw = false, m_uploadPending = false, m_uploaded = false;
     D3D9DirectBufferTracker m_tracker;
     DWORD             m_mapFlags = 0u;
     uint32_t          m_lockCount = 0u;
@@ -817,6 +823,7 @@ namespace dxvk {
 
     // Runs what was recorded, so that the backend's counts are up to date.
     uint64_t copies() { FlushCsChunk(); while (sim.runCs()) { } return sim.copies; }
+    uint8_t  copyClass() { copies(); return sim.copyClass; }
     uint64_t mipGens() { copies(); return sim.mipGens; }
     uint64_t recorded() const { return m_stagingMemoryRecorded; }
     uint64_t newBlocks() { return m_dxvkDevice->frontendStats().stagingNew; }
@@ -1391,6 +1398,34 @@ static void failedUnlockBuffer() {
   dev.finish();
 }
 
+// What FlushBuffer says of its copy (rstats::CopyClass). A failed upload isn't the buffer's first.
+static void copyClasses() {
+  for (bool index : { false, true }) {
+    for (bool managed : { false, true }) {
+      D3D9DeviceEx dev(44u);
+      D3D9CommonBuffer filler(4u * K, false);
+      dev.leave(filler, 0u);
+      D3D9CommonBuffer b(4u * K, false, managed ? D3DPOOL_MANAGED : D3DPOOL_DEFAULT, nullptr,
+        index ? D3DRTYPE_INDEXBUFFER : D3DRTYPE_VERTEXBUFFER);
+      const uint32_t what = rstats::CopyImmutable | (managed ? rstats::CopyManaged : 0u)
+        | (index ? rstats::CopyIndex : rstats::CopyVertex);
+      dev.writeDirty(b, 0u, 4u * K);
+      dev.failBlocks(Fail::Metal);
+      CHECK(dev.FlushBuffer(&b, StagingUse::BufferUnlock) == D3DERR_OUTOFVIDEOMEMORY);
+      dev.failBlocks(Fail::None);
+      dev.upload(b, 0u, 4u * K);
+      CHECK(dev.copyClass() == (what | rstats::CopyFirst | rstats::CopyFull));
+      dev.upload(b, 1u * K, 3u * K);
+      CHECK(dev.copyClass() == what);
+      dev.upload(b, 0u, 3u * K);
+      CHECK(dev.copyClass() == what);
+      dev.upload(b, 0u, 4u * K);
+      CHECK(dev.copyClass() == (what | rstats::CopyFull));
+      dev.finish();
+    }
+  }
+}
+
 // A draw whose second vertex buffer, or whose index buffer, can't be uploaded. The first one, bound twice, is
 // uploaded once in all; the next draw needs no rebinding.
 static void failedDrawBuffers(Fail fail, bool index) {
@@ -1770,6 +1805,7 @@ int main() {
     failedColorFill(fail);
   }
   failedUnlockBuffer();
+  copyClasses();
   for (uint32_t i = 0u; i < 8u; i++)
     failedUnlockTarget(i & 1u, i & 2u, i & 4u);
   failedPreLoad();

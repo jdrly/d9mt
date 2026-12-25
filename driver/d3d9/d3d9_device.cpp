@@ -5857,18 +5857,28 @@ namespace dxvk {
     void* srcData = reinterpret_cast<uint8_t*>(srcSlice->mapPtr) + range.min;
     memcpy(slice.mapPtr, srcData, range.max - range.min);
 
+    // The COPY line's (D9MT_PROFILE). Nothing writes the staging slice after the memcpy above.
+    const D3D9_BUFFER_DESC* desc = pResource->Desc();
+    const uint8_t copyClass = uint8_t(rstats::CopyImmutable
+      | (IsPoolManaged(desc->Pool) ? rstats::CopyManaged : 0u)
+      | (desc->Type == D3DRTYPE_VERTEXBUFFER ? rstats::CopyVertex : 0u)
+      | (desc->Type == D3DRTYPE_INDEXBUFFER ? rstats::CopyIndex : 0u)
+      | (pResource->TakeFirstUpload() ? rstats::CopyFirst : 0u)
+      | (range.min == 0u && range.max == desc->Size ? rstats::CopyFull : 0u));
+
+    // The range is in the slice, not beside it: a larger command would fill CS chunks, and flush, earlier.
     EmitStagingCs(Use, range.max - range.min, [
-      cDstSlice  = dstBuffer,
+      cDstSlice  = dstBuffer.subSlice(range.min, range.max - range.min),
       cSrcSlice  = slice.slice,
-      cDstOffset = range.min,
-      cLength    = range.max - range.min
+      cCopyClass = copyClass
     ] (MtlContext* ctx) {
       ctx->copyBuffer(
         cDstSlice.buffer(),
-        cDstSlice.offset() + cDstOffset,
+        cDstSlice.offset(),
         cSrcSlice.buffer(),
         cSrcSlice.offset(),
-        cLength);
+        cDstSlice.length(),
+        cCopyClass);
     });
 
     pResource->DirtyRange().Clear();
