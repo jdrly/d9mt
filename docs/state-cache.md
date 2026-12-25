@@ -339,7 +339,7 @@ Entry (fixed size, 384 bytes):
     recently used first, while there is room under `D9MT_STATE_CACHE_MAX`. An
     entry the player has keeps its counters.
   - An added entry gets `sessionsUsed` 0 and the previous session as its
-    `lastSession`. So it is prewarmed for the next 32 sessions like any other,
+    `lastSession`. So it is prewarmed for the next 1024 sessions like any other,
     counts as used only once a draw needs it, and is the first to go when
     the cap is reached: a seed entry never pushes out one of the player's.
   - Added entries are saved with the player's file at its next write.
@@ -486,7 +486,7 @@ index, ring; plain C++, unit-tested natively).
   2–4 ms. Nothing waits for it.
 - Shaders announced before the index exists are kept and matched once it
   does.
-- Only entries used within the last 32 sessions are prewarmed. Older ones
+- Only entries used within the last 1024 sessions are prewarmed. Older ones
   stay in the file until the cap pushes them out.
 
 ### Shader announcement (`D3D9ShaderModuleSet::GetShaderModule`, new modules only)
@@ -679,8 +679,7 @@ index, ring; plain C++, unit-tested natively).
     PSO. Eviction after 8 sessions no longer loses recorded PSOs.
   - Consequence 2: each session's archive gets bigger (all recorded PSOs
     instead of ~350), and the newest 8 are kept. §12 measures the bytes per
-    PSO. The 1024-entry default cap and the 32-session prewarm window bound
-    it.
+    PSO. The 1024-entry default cap bounds it.
   - Consequence 3: the 256-PSO flush happens during the prewarm at startup.
     That moves the 0.5–0.67 s flush out of the world, but more prewarmed
     PSOs mean more flushes at startup (one per 256). Builds the render thread
@@ -744,7 +743,7 @@ STATECACHE shaders write shaders=230 new=18 capped=0 notKept=0 bytes=912344 ms=5
   `missing`, `directory`, `unreadable`, `empty`. `present`: the player's cache has them
   already. `over`: past the cap, or twice in the seed. `skipped`: named in
   `<file>.seedskip`.
-- `prewarmable`: entries used within the last 32 sessions.
+- `prewarmable`: entries used within the last 1024 sessions.
 - `invalid`: entries dropped at load by content validation (§3).
 - `boosts`: prewarm threads raised to normal priority for a late hit.
 - `hits`: a draw needed a PSO that was already prewarmed and done.

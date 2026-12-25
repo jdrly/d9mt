@@ -255,7 +255,9 @@ void SubmissionTracker::waitFor(uint64_t serial) {
         prof::noteUnsubmittedWait(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now() - t0).count()), serial);
     }
-  } unsubmitted = { std::chrono::steady_clock::now(), serial, prof::g_profEnabled && serial >= nextSerial() };
+  } unsubmitted = { {}, serial, prof::g_profEnabled && serial >= nextSerial() };
+  if (unsubmitted.on)
+    unsubmitted.t0 = std::chrono::steady_clock::now();
   // Bounded blocking wait, not a spin. Only slices the serial spent submitted count towards a GPU
   // hang (5 of them: 10 s on the GPU); a serial still not submitted after 5 slices is a missing
   // flush, not the GPU's fault, and the wait is given up as before.

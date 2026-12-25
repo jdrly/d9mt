@@ -8,7 +8,7 @@
 // work (inD9mtMs close to dtMs) or the game's own (disk streaming, its threads: inD9mtMs small).
 //
 // Off (D9MT_PROFILE unset): one predictable branch per scope. On: the shared
-// cheap clock (rdtsc on x86, the steady clock otherwise; util_cheap_clock.h,
+// cheap clock (rdtsc on x86, CNTVCT_EL0 on ARM; util_cheap_clock.h,
 // d9mt #126) and a few relaxed atomics per scope; ticks are converted with its
 // one immutable process-wide calibration.
 //

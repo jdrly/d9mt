@@ -1,8 +1,8 @@
 // Native unit test for the shared cheap profiler clock (d9mt #126) and PROF's scope/window
 // (no Wine, no Metal):
 //   clang++ -std=c++17 -I driver/backend test/native/prof_clock_test.cpp -o /tmp/pc && /tmp/pc
-// run-native-tests.sh builds it twice: for the host (arm64: the steady_clock fallback) and with
-// -arch x86_64 (Rosetta: rdtsc, the real calibration, as the x64 d3d9.dll sees it).
+// run-native-tests.sh builds it twice: for the host (arm64: CNTVCT_EL0, as the ARM64EC d3d9.dll
+// reads it) and with -arch x86_64 (Rosetta: rdtsc, as the x64 d3d9.dll sees it).
 //
 // Deterministic parts: calibration from fake clocks (conversion, every fallback reason, a clock
 // that never advances), BasicScope with a fake clock (nested scopes stay inclusive), the window
@@ -363,9 +363,9 @@ int main(int argc, char** argv) {
     std::printf("process calibration: tsc=%d nsPerTick=%.6f (%.1f MHz)\n",
       int(c.tsc), c.nsPerTick, 1e3 / c.nsPerTick);
 #if D9MT_CHEAP_CLOCK_TSC
-    CHECK(c.tsc);                                          // Rosetta/Intel with D9MT_PROFILE: the TSC calibrates
+    CHECK(c.tsc);                                          // with D9MT_PROFILE the TSC or CNTVCT_EL0 calibrates
 #else
-    CHECK(!c.tsc && c.nsPerTick == 1.0);                   // no TSC: steady_clock ns
+    CHECK(!c.tsc && c.nsPerTick == 1.0);                   // no counter: steady_clock ns
 #endif
     CHECK(c.nsPerTick >= cheap_clock::kMinNsPerTick && c.nsPerTick <= cheap_clock::kMaxNsPerTick);
 
@@ -391,7 +391,8 @@ int main(int argc, char** argv) {
 
     // Threads (and whatever cores they land on) agree: a tick read after another thread's read,
     // ordered by an atomic handoff, is never earlier.
-    // rdtsc (and Rosetta's counter read) isn't ordered against loads, so allow 1 us of slack.
+    // rdtsc (and Rosetta's counter read) and CNTVCT_EL0 aren't ordered against loads, so allow
+    // 1 us of slack.
     const uint64_t slack = uint64_t(1000.0 / c.nsPerTick) + 1u;
     std::atomic<uint64_t> baton = { 0u };
     std::atomic<uint32_t> bad = { 0u };
