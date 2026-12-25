@@ -4,16 +4,17 @@
 // (mtl_profiler_scope.h) and hitch::Scope in the front end (d3d9_hitch.h) both read now() and
 // convert with process().
 //
-// On x86 a tick is the TSC (rdtsc: no unix call under Wine, where steady_clock goes through
-// __wine_unix_call -> clock_gettime). The tick length is measured once, while the module's
-// statics initialize and only with D9MT_PROFILE set (the profilers' switch), against
-// steady_clock over kCalibrationNs. It never changes afterwards: every thread reads the same
-// immutable Calibration without a race or an initialization guard. When there is no TSC (any
-// other architecture), profiling is off, or the measurement is implausible, ticks are
-// steady_clock nanoseconds and nsPerTick is 1.
+// On x86 a tick is the TSC (rdtsc), on ARM64 and ARM64EC the virtual counter (CNTVCT_EL0). Neither
+// read is a call; steady_clock is one into Wine (QueryPerformanceCounter). The tick length is
+// measured once, while the module's statics initialize and only with D9MT_PROFILE set (the
+// profilers' switch), against steady_clock over kCalibrationNs. It never changes afterwards: every
+// thread reads the same immutable Calibration without a race or an initialization guard. When
+// there is no such counter (any other architecture), profiling is off, or the measurement is
+// implausible, ticks are steady_clock nanoseconds and nsPerTick is 1.
 //
 // With D9MT_PROFILE unset nothing here runs but one getenv at load: callers reach now() and
-// process() only behind their enabled flag, and now() inlines to a load, a branch and rdtsc.
+// process() only behind their enabled flag, and now() inlines to a load, a branch and the
+// counter read.
 //
 // Dependency-free so it builds natively (test/native/prof_clock_test.cpp).
 
@@ -26,6 +27,9 @@
 #if (defined(__x86_64__) && !defined(__arm64ec__)) || defined(__i386__)
 #include <x86intrin.h>
 #define D9MT_CHEAP_CLOCK_TSC 1
+#elif defined(__arm64ec__) || defined(__aarch64__)
+#define D9MT_CHEAP_CLOCK_TSC 1
+#define D9MT_CHEAP_CLOCK_CNTVCT 1
 #else
 #define D9MT_CHEAP_CLOCK_TSC 0
 #endif
@@ -53,9 +57,15 @@ namespace dxvk::cheap_clock {
       std::chrono::steady_clock::now().time_since_epoch()).count());
   }
 
-  // The raw counter: the TSC on x86, steady_clock ns elsewhere.
+  // The raw counter: the TSC on x86, CNTVCT_EL0 on ARM, steady_clock ns elsewhere. No ISB before
+  // the ARM read: it may move by a few instructions, far below what a Scope times, and elapsed()
+  // counts a backwards step as 0.
   inline uint64_t tsc() {
-#if D9MT_CHEAP_CLOCK_TSC
+#if defined(D9MT_CHEAP_CLOCK_CNTVCT)
+    uint64_t t;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(t));
+    return t;
+#elif D9MT_CHEAP_CLOCK_TSC
     return __rdtsc();
 #else
     return steadyNs();
@@ -63,14 +73,14 @@ namespace dxvk::cheap_clock {
   }
 
   struct Calibration {
-    bool   tsc       = false;  // ticks are the TSC; false: ticks are steady_clock ns
+    bool   tsc       = false;  // ticks are tsc()'s counter; false: ticks are steady_clock ns
     double nsPerTick = 1.0;
 
     double toNs(uint64_t ticks) const { return double(ticks) * nsPerTick; }
     double toMs(uint64_t ticks) const { return double(ticks) * nsPerTick * 1e-6; }
   };
 
-  // Two (ticks, ns) samples -> a TSC calibration, or the steady_clock fallback when the samples
+  // Two (ticks, ns) samples -> a counter calibration, or the steady_clock fallback when the samples
   // don't span minSpanNs, either clock didn't advance, or the ratio is implausible.
   inline Calibration fromSamples(uint64_t t0, uint64_t ns0, uint64_t t1, uint64_t ns1,
                                  uint64_t minSpanNs = kCalibrationNs) {

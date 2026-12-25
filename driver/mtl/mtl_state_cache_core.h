@@ -32,7 +32,7 @@ namespace dxvk::statecache {
   constexpr uint32_t MinMaxEntries     = 64u;
   constexpr uint32_t MaxMaxEntries     = 16384u;
   /// Entries not used in this many sessions are kept (until the cap) but not prewarmed.
-  constexpr uint32_t PrewarmSessions = 32u;
+  constexpr uint32_t PrewarmSessions = 1024u;
 
   enum class Origin : uint8_t {
     None          = 0u,

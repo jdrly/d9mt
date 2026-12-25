@@ -313,14 +313,14 @@ static void testIndex() {
   // e1: D3D9 VS 1 + FF PS, first used at 100 ms
   // e2: FF VS + standalone D3D9 PS 2, first used at 500 ms
   // e3: D3D9 VS 3 only (no PS)
-  // e4: stale (last used 40 sessions ago)
+  // e4: stale (last used more than PrewarmSessions ago)
   auto mk = [] (uint8_t vo, uint32_t vid, uint8_t po, uint32_t pid, uint8_t linked, uint32_t ms) {
     Entry e = makeEntry(ms, vo, po, linked);
     std::memset(e.vsSha, 0, 20);
     std::memset(e.psSha, 0, 20);
     if (vo == 1u) std::memcpy(e.vsSha, &vid, 4);
     if (po == 1u) std::memcpy(e.psSha, &pid, 4);
-    e.lastSession = 50u;
+    e.lastSession = PrewarmSessions + 50u;
     return e;
   };
 
@@ -336,7 +336,7 @@ static void testIndex() {
 
   PrewarmIndex idx;
   CHECK(idx.announce(ref(0, 2, 0)) == 0u);   // FF VS announced before the index exists
-  idx.build(entries, 51u);
+  idx.build(entries, PrewarmSessions + 51u);
   CHECK(idx.indexedCount() == 4u);           // the stale one is not prewarmed
   CHECK(idx.readyCount() == 0u);
 
@@ -357,7 +357,7 @@ static void testIndex() {
   CHECK(!idx.pop(e));
 
   // Rebuilding keeps what was announced: everything is ready at once.
-  idx.build(entries, 51u);
+  idx.build(entries, PrewarmSessions + 51u);
   CHECK(idx.readyCount() == 4u);
 }
 

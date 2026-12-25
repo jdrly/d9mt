@@ -218,8 +218,8 @@ run_host_job() {
 }
 
 # The tests of the tick clock (driver/util/util_cheap_clock.h), for arm64 and x86_64. A tick is
-# steady_clock's nanosecond on arm64 and the TSC on x86, so a Linux host would leave out the first
-# and test its own TSCs, which ran backwards between threads on a hosted runner.
+# CNTVCT_EL0 on arm64 and the TSC on x86, so a Linux host would leave out the first and test its
+# own TSCs, which ran backwards between threads on a hosted runner.
 on_macos() {
   case "$1" in
     prof_clock_test|prof_clock_test_x64) return 0 ;;
