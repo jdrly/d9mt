@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../../bridge/winemetal.h"
+#include "../../driver/mtl/mtl_render_stats.h"
 
 #define unlikely(x) __builtin_expect(bool(x), 0)
 
@@ -131,10 +132,6 @@ namespace dxvk::backend {
     static bool g_profEnabled = true;
   }
 
-  namespace rstats {
-    enum { ClearsRectDsIn, Count };
-  }
-
   enum : uint32_t {
     DirtyPso          = 1u << 0,
     DirtyViewport     = 1u << 1,
@@ -205,6 +202,7 @@ namespace dxvk::backend {
       bool dsSampled = false;
       bool dsClearedInPass = false;
       uint8_t writtenMask = 0u;
+      uint32_t clearsIn = 0u, clearsOut = 0u;
     };
 
     struct StageBindings {
@@ -275,6 +273,7 @@ namespace dxvk::backend {
 } // namespace dxvk::backend
 
 using namespace dxvk::backend;
+namespace rstats = dxvk::rstats;
 
 static Rc<MtlTexture> makeTex(uint32_t usage, uint32_t samples = 1u) {
   auto t = std::make_shared<MtlTexture>();
@@ -508,6 +507,68 @@ int main() {
     ctx.m_fs = psCompiling;
     ctx.closeIfDrawingSamplesDs();
     CHECK(ctx.closeCalls == 4u && ctx.materializeCalls == 4u);
+  }
+
+  // 11. Every refusal counts its first reason, once; nothing counts without D9MT_PROFILE.
+  {
+    using Reject = rstats::InpassReject;
+    for (bool on : { true, false }) {
+      prof::g_profEnabled = on;
+      for (uint32_t why = uint32_t(Reject::SealedResolve); why < uint32_t(Reject::Count); why++) {
+        MtlContextImpl ctx;
+        auto d16 = makeTex(MtlTextureUsageShaderRead);
+        auto view = makeView(d16, 250u);
+        ctx.m_pass.active = true;
+        ctx.m_pass.targets.depthStencil = view;
+        switch (Reject(why)) {
+          case Reject::SealedResolve: ctx.m_pass.resolveDs = makeTex(0u); break;
+          case Reject::Query:         ctx.m_activeOcclusion.push_back(1); break;
+          case Reject::NoPass:        ctx.m_pass.active = false; break;
+          case Reject::Feedback:      ctx.m_passFeedbackLoop = 1u; break;
+          case Reject::OtherTarget:   ctx.m_pass.targets.depthStencil = makeView(makeTex(0u), 250u); break;
+          case Reject::Format:        ctx.m_pass.targets.depthStencil = makeView(d16, 252u); break;
+          case Reject::View:          ctx.m_pass.targets.depthStencil = makeView(d16, 250u); break;
+          case Reject::Sampled:       ctx.m_pass.dsSampled = true; break;
+          default:                    ctx.m_psoCache.nextPso = 0u; break;
+        }
+        CHECK(!ctx.clearDepthStencilInPass(view, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+        for (uint32_t i = 0u; i < rstats::Count; i++)
+          CHECK(ctx.m_rs[i] == (on && i == rstats::InpassRejects + why ? 1u : 0u));
+      }
+    }
+    prof::g_profEnabled = true;
+  }
+
+  // 12. A later draw that samples the cleared image: counted once per clear, by where the clear went.
+  {
+    MtlContextImpl ctx;
+    auto d16 = makeTex(MtlTextureUsageShaderRead);
+    auto view = makeView(d16, 250u);
+    ctx.m_pass.active = true;
+    ctx.m_pass.targets.depthStencil = view;
+    for (int i = 0; i < 2; i++)
+      CHECK(ctx.clearDepthStencilInPass(view, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+    ctx.m_pass.clearsOut = 1u;
+    ctx.noteSampledClears();   // a draw that doesn't sample it
+    CHECK(ctx.m_rs[rstats::ClearsInSampled] == 0u && ctx.m_pass.clearsIn == 2u);
+    ctx.m_bindings[1].textures[0] = view;
+    ctx.m_fs = Rc<MtlShaderFunction>(std::make_shared<MtlShaderFunction>());
+    ctx.m_fs->abWords.push_back({ MtlShaderFunction::AbWordKind::Texture, 0u, 0u });
+    ctx.noteSampledClears();
+    ctx.noteSampledClears();
+    CHECK(ctx.m_rs[rstats::ClearsInSampled] == 2u && ctx.m_rs[rstats::ClearsOutSampled] == 1u);
+  }
+
+  // 13. A clear's shape: a visit pending over the open pass is not an open pass of its targets.
+  {
+    MtlContextImpl ctx;
+    auto view = makeView(makeTex(MtlTextureUsageShaderRead), 250u);
+    ctx.m_pass.active = true;
+    CHECK(ctx.noteClear(view.ptr(), true, true) == (rstats::ShapeDs | rstats::ShapeRect | rstats::ShapeSampled | rstats::ShapeOpen));
+    ctx.m_visitPending = true;
+    CHECK(ctx.noteClear(view.ptr(), false, false) == rstats::ShapeSampled);
+    CHECK(ctx.noteClear(nullptr, true, false) == rstats::ShapeDs);
+    CHECK(ctx.m_rs[rstats::ClearShapes + rstats::ShapeSampled] == 1u);
   }
 
   if (g_fail) {

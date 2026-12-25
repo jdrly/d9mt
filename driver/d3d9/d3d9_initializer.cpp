@@ -174,7 +174,7 @@ namespace dxvk {
 
   void D3D9Initializer::ExecuteFlushLocked() {
     EmitCs([] (MtlContext* ctx) {
-      ctx->flushCommandList(nullptr, nullptr);
+      ctx->flushCommandList(nullptr, nullptr, false, rstats::Cause::SubmitInit);
     });
 
     FlushCsChunk();

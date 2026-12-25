@@ -6295,6 +6295,8 @@ namespace dxvk {
       auto lines = m_statsWindow.take(nowNs, rs, ct, extra, fc, cc, lw);
       Logger::warn(lines.stats + hitch::stampSuffix(wallClockStamp()));
       Logger::warn(lines.elig);
+      for (const std::string& line : lines.causes)
+        Logger::warn(line);
       std::string restores = m_restoreWindow.take(t, rs.v[rstats::Frames],
         m_dxvkDevice->restoreLog().snapshot());
       if (!restores.empty())
@@ -6586,11 +6588,12 @@ namespace dxvk {
       cSubmissionStatus = Synchronize9On12 ? &m_submitStatus : nullptr,
       cStagingBufferFence = m_stagingBufferFence,
       cStagingBufferAllocated = m_stagingMemorySignaled,
-      cDeferrable = Deferrable && !Synchronize9On12
+      cDeferrable = Deferrable && !Synchronize9On12,
+      cOrigin     = stats::submitCause(Origin)
     ] (MtlContext* ctx) {
       ctx->signal(cSubmissionFence, cSubmissionId);
       ctx->signal(cStagingBufferFence, cStagingBufferAllocated);
-      ctx->flushCommandList(nullptr, cSubmissionStatus, cDeferrable);
+      ctx->flushCommandList(nullptr, cSubmissionStatus, cDeferrable, cOrigin);
     });
 
     FlushCsChunk();

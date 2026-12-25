@@ -919,7 +919,7 @@ namespace dxvk::backend {
     auto* s = static_cast<MtlBufferImpl*>(src.ptr());
     if (!d || !s)
       return;
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferBuffer);
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
     const obj_handle_t sbuf = s->handle.buf;
@@ -955,7 +955,7 @@ namespace dxvk::backend {
       m_pass.resolveDsCopy = { dst, dstSub, srcSub, dstOff, srcOff, extent };
       return;
     }
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferCopy);
     if (m_attOpt) {
       attRead(s, rstore::Reason::Copy);
       attWrite(d, rstore::Reason::CopyDst);
@@ -1151,7 +1151,7 @@ namespace dxvk::backend {
       return WMTFXEncodeFailed;
     }
 
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferScale);
     if (m_attOpt) {
       attRead(src.ptr(), rstore::Reason::Present);
       if (direct)
@@ -1213,7 +1213,7 @@ namespace dxvk::backend {
     auto* s = static_cast<MtlBufferImpl*>(src.ptr());
     if (!d || !s)
       return;
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferTexture);
     if (m_attOpt)
       attWrite(d, rstore::Reason::Upload);
     d->setTrackingSerial(m_currentSerial);
@@ -1246,7 +1246,7 @@ namespace dxvk::backend {
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
     if (!d || !s)
       return;
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferReadback);
     if (m_attOpt)
       attRead(s, rstore::Reason::Readback);
     d->setTrackingSerial(m_currentSerial);
@@ -1417,12 +1417,14 @@ namespace dxvk::backend {
      && d->format == s->format && dst->info().sampleCount <= 1u) {
       if (attachResolve(dst, src)) {
         prof::bump(prof::CntPassCloseBlit);
-        closePass();
+        closePass(rstats::Cause::FoldedResolve);
+        if (unlikely(prof::g_profEnabled))
+          m_split.note(m_rs, rstats::Cause::FoldedResolve);
         return;
       }
     }
 
-    prepareDirectEncode(uint32_t(prof::CntPassCloseBlit));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseBlit), rstats::Cause::XferResolve);
     if (m_attOpt) {
       attRead(s, rstore::Reason::Resolve);
       attWrite(d, rstore::Reason::Resolve);
@@ -1493,7 +1495,7 @@ namespace dxvk::backend {
     if (attachDepthResolve(dst, src, region, depthFilter))
       return;
 
-    prepareDirectEncode(uint32_t(prof::CntPassCloseBlit));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseBlit), rstats::Cause::XferResolve);
     if (m_attOpt) {
       attRead(s, rstore::Reason::Resolve);
       attWrite(d, rstore::Reason::Resolve);
@@ -1602,11 +1604,13 @@ namespace dxvk::backend {
        * while it is live) and execute pending clears first, so an older
        * folded clear on this image can't land after this one. */
       realizeVisit();
+      if (unlikely(prof::g_profEnabled))
+        noteClear(view.ptr(), false, false);
       if (m_pass.active) {
         prof::bump(prof::CntPassCloseClear);
         if (unlikely(prof::g_profEnabled))
           m_rs[rstats::ClearsOpen]++;
-        closePass();
+        closePass(rstats::Cause::ClearView);
       }
       flushPendingClears();
       if (unlikely(prof::g_profEnabled))
@@ -1621,6 +1625,8 @@ namespace dxvk::backend {
       materializePass();
       closePass();
       m_pass = std::move(saved);
+      if (unlikely(prof::g_profEnabled))
+        m_split.note(m_rs, rstats::Cause::ClearView);
       return;
     }
 
@@ -1645,10 +1651,12 @@ namespace dxvk::backend {
       m_blitVs->entryName, m_fillFs->entryName);
     if (!pso)
       return;
-    if (unlikely(prof::g_profEnabled))
+    if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::ClearsRect]++;
+      noteClear(view.ptr(), false, true);
+    }
 
-    prepareDirectEncode(uint32_t(prof::CntPassCloseClear));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseClear), rstats::Cause::ClearRectColor);
     if (m_attOpt)
       attWrite(view->image.ptr(), rstore::Reason::PartialClear);
 
@@ -1733,8 +1741,11 @@ namespace dxvk::backend {
       key, m_depthClearVs->library, 0u, m_depthClearVs->entryName, nullptr);
     if (!pso)
       return;
-    if (unlikely(prof::g_profEnabled))
+    uint32_t shape = 0u;
+    if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::ClearsRectDs]++;
+      shape = noteClear(view.ptr(), true, true);
+    }
 
     MtlDepthStencilState ds = {};
     ds.depthTest      = true;
@@ -1763,10 +1774,21 @@ namespace dxvk::backend {
     sc.height = y1 - offset.y;
 
     if (m_inpassClear && clearDepthStencilInPass(view, vp, sc, clearDepth, clearStencil, dsso,
-                                                 value.stencil, value.depth))
+                                                 value.stencil, value.depth)) {
+      if (unlikely(prof::g_profEnabled))
+        m_rs[rstats::ClearsInpass + shape / rstats::ShapeSampled]++;
       return;
+    }
 
-    prepareDirectEncode(uint32_t(prof::CntPassCloseClear));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseClear), rstats::Cause::ClearRectDs);
+    if (unlikely(prof::g_profEnabled)) {
+      if (!m_inpassClear)
+        rejectInpassClear(rstats::InpassReject::Disabled);
+      const Rc<MtlTextureView>& ds = m_pass.targets.depthStencil;
+      if (ds != nullptr && ds->image == view->image && ds->key.baseMip == view->key.baseMip
+       && ds->key.baseLayer == view->key.baseLayer)
+        m_pass.clearsOut++;
+    }
     if (m_attOpt)
       attWrite(view->image.ptr(), rstore::Reason::PartialClear);
 
@@ -1998,7 +2020,7 @@ namespace dxvk::backend {
 
     const bool fullDst = overwriteDst && !clearBars && dx0 == 0 && dy0 == 0
       && dx1 == int32_t(dstExtent.width) && dy1 == int32_t(dstExtent.height);
-    prepareDirectEncode(uint32_t(prof::CntPassCloseBlit));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseBlit), rstats::Cause::XferBlit);
     if (m_attOpt) {
       attRead(srcView->image.ptr(), rstore::Reason::Blit);
       if (fullDst)
@@ -2091,7 +2113,7 @@ namespace dxvk::backend {
       : tv->owned.handle();
     if (!tex)
       return;
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferMips);
     if (m_attOpt)
       attWrite(view->image.ptr(), rstore::Reason::MipGen);
     if (view->image != nullptr) {
@@ -2111,7 +2133,7 @@ namespace dxvk::backend {
     auto* b = static_cast<MtlBufferImpl*>(buffer.ptr());
     if (!b)
       return;
-    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer));
+    prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferInitBuffer);
     b->setTrackingSerial(m_currentSerial);
     const obj_handle_t buf  = b->handle.buf;
     const uint64_t     size = b->size;
@@ -2140,8 +2162,10 @@ namespace dxvk::backend {
 
     if (m_pass.active) {
       prof::bump(prof::CntPassCloseBlit);
-      closePass();
+      closePass(rstats::Cause::InitImage);
     }
+    if (unlikely(prof::g_profEnabled))
+      m_split.note(m_rs, rstats::Cause::InitImage);
     ensureCommandBuffer();
     t->setTrackingSerial(m_currentSerial);
 

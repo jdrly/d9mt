@@ -52,9 +52,6 @@ namespace foldtest {
     static void bump(Counter) { }
     static bool g_profEnabled = true;
   }
-  namespace rstats { enum { AttNs, BytesSaved, ClearPasses, ClearsFolded, ClearsOpen, ClearsPending, DsDropped,
-    LoadClear, LoadDontCare, LoadLoad, PassesSkipped, ResolveFolded,
-    StoreDontCare, StoreStore, Count }; }
   namespace rstore { enum class Reason { Copy, CopyDst, Resolve, RtView, Sample }; }
   namespace lifetime { enum class Use { CopySrc, CopyDst }; static void noteUse(obj_handle_t, uint64_t, Use) { } }
   struct AttTimer { explicit AttTimer(uint64_t*) { } void stop() { } };
@@ -144,6 +141,7 @@ namespace foldtest {
       std::array<uint32_t, 2> sampledSlots = { };
       uint8_t  writtenMask = 0u, discardMask = 0u;
       bool     discardDs = false;
+      uint32_t openCauses = 0u;
     };
 
     PendingPass m_pass, m_visit;
@@ -154,8 +152,10 @@ namespace foldtest {
     static constexpr uint32_t kFfTextureStages = 8u;
     Rc<MtlShaderFunction> m_vs { new MtlShaderFunction() }, m_fs { new MtlShaderFunction() };
     uint64_t m_attEpoch = 0u, m_currentSerial = 1u, m_vtxEpoch = 1u;
-    uint32_t m_visitFeedback = 0u, m_passFeedbackLoop = 0u, m_visitClears = 0u, m_dirty = 0u, m_attFrame = 100u;
-    uint32_t m_splitClears = 0u, m_splitXfers = 0u, m_attTraceBudget = 0u;
+    uint32_t m_visitFeedback = 0u, m_passFeedbackLoop = 0u, m_visitCauses = 0u, m_dirty = 0u, m_attFrame = 100u;
+    uint32_t m_attTraceBudget = 0u;
+    bool m_frameBoundaryFlush = false;
+    rstats::SplitWatch m_split;
     uint64_t m_rs[rstats::Count] = { };
     std::vector<int> m_activeOcclusion, m_psoPatches;
     std::vector<Rc<MtlTexture>> m_keepAlive;
@@ -172,8 +172,7 @@ namespace foldtest {
     void ensureCommandBuffer() { }
     bool createPassEncoder(bool early) { return createPassEncoder(early, false); }
     void flushCmdChunk() { }
-    void splitNoteClosed() { }
-    void splitCheck(uint64_t) { }
+    void closePass() { closePass(rstats::Cause::None); }
     bool resolveVisit() { std::abort(); }
     void attRestore(MtlTexture*, rstore::Reason, MtlAspectMask) { std::abort(); }
     void attRead(const MtlTexture*, rstore::Reason, MtlAspectMask = 0u) { }
@@ -205,6 +204,7 @@ namespace foldtest {
       m_pass.writtenMask = m_pass.discardMask = 0u;
       m_pass.epoch = ++m_attEpoch;
       m_pass.sampledSlots = { };
+      m_pass.openCauses = m_split.causes();
       rules.sampled.clear();
     }
 
@@ -366,7 +366,7 @@ namespace foldtest {
           c.closePass();
           break;
         case SecondResolve: s.resolveDs(); break;
-        case Transfer:      c.prepareDirectEncode(prof::CntPassCloseXfer); break;
+        case Transfer:      c.prepareDirectEncode(prof::CntPassCloseXfer, rstats::Cause::XferTexture); break;
       }
       FOLD_CHECK(!c.m_visitPending && !c.m_pass.resolveDs && !c.m_pass.resolveDsCopy.dst);
       FOLD_CHECK(!c.passes.empty());
@@ -622,6 +622,66 @@ namespace foldtest {
       FOLD_CHECK(p.size() == 1u && Scene::resolvesDs(p[0], Scene::DstDs));
       FOLD_CHECK(!p.empty() && p[0].depth.load_action == WMTLoadActionClear);
     }
+  }
+
+  // What the clears and the folded resolves count (D9MT_PROFILE's CAUSE line).
+  static void testCauses() {
+    using rstats::Cause;
+    const char* what = "causes";
+    Scene s(true, false);
+    auto& c = s.ctx;
+    auto* rs = c.m_rs;
+    const auto closed = [&] (Cause i) { return rs[rstats::CauseClosed + uint32_t(i)]; };
+    const auto splits = [&] (uint32_t i) { return rs[rstats::CauseSplits + i]; };
+    const auto shape  = [&] (uint32_t i) { return rs[rstats::ClearShapes + i]; };
+    s.image(Scene::Ds)->m_info.usage |= MtlTextureUsageShaderRead;
+    c.m_dropUnusedDs = false;
+    s.begin();
+    FOLD_CHECK(shape(0u) == 1u && shape(rstats::ShapeDs | rstats::ShapeSampled) == 1u);
+
+    // One clear, then a draw: the pass loads the other attachment again.
+    c.clearRenderTarget(s.views[Scene::Color], MtlAspectColor, MtlClearValue(), 0u);
+    FOLD_CHECK(shape(rstats::ShapeOpen) == 1u && closed(Cause::ClearColor) == 1u && !rs[rstats::Splits]);
+    c.draw();
+    // Colour, then depth without stencil: two causes. (The pass that ends here is the first split.)
+    c.clearRenderTarget(s.views[Scene::Ds], MtlAspectDepth, MtlClearValue(), 0u);
+    c.clearRenderTarget(s.views[Scene::Color], MtlAspectColor, MtlClearValue(), 0u);
+    FOLD_CHECK(shape(rstats::ShapeDs | rstats::ShapeSampled | rstats::ShapeOpen) == 1u && shape(0u) == 2u);
+    FOLD_CHECK(closed(Cause::ClearDs) == 1u && splits(uint32_t(Cause::ClearColor)) == 1u);
+    c.draw();
+    // A clear nothing draws after needs no encoder: it closes no pass and splits none.
+    c.clearRenderTarget(s.views[Scene::Color], MtlAspectColor, MtlClearValue(), 0u);
+    FOLD_CHECK(splits(rstats::MixedClear) == 1u);
+    c.bindRenderTargets(s.targets(Scene::Other, 0u), 0u);
+    FOLD_CHECK(rs[rstats::ClearsPending] == 1u && rs[rstats::PassesSkipped] == 1u && closed(Cause::None) == 0u);
+    FOLD_CHECK(rs[rstats::Splits] == 2u && rs[rstats::SplitsClear] == 2u);
+
+    // A clear folded into a visit falls after the open pass, not into it.
+    c.draw(false);
+    c.closePass();
+    c.draw(false);
+    c.bindRenderTargets(s.targets(Scene::DstColor, 0u), 0u);
+    FOLD_CHECK(c.m_visitPending && c.m_pass.active);
+    c.clearRenderTarget(s.views[Scene::DstColor], MtlAspectColor, MtlClearValue(), 0u);
+    FOLD_CHECK(!c.m_split.causes() && shape(0u) == 3u);
+    c.realizeVisit();
+    FOLD_CHECK(c.m_split.causes() == rstats::causeBit(Cause::ClearColor));
+    c.draw(false);
+
+    s.begin();
+    const uint64_t folds = closed(Cause::FoldedResolve);
+    s.resolveColor();
+    FOLD_CHECK(closed(Cause::FoldedResolve) == folds + 1u && rs[rstats::CauseSeen + uint32_t(Cause::FoldedResolve)] == 1u);
+    c.draw();
+    c.closePass();
+    FOLD_CHECK(splits(uint32_t(Cause::FoldedResolve)) == 1u);
+
+    uint64_t n = 0u, b = 0u;
+    for (uint32_t i = 0u; i < rstats::CauseBuckets; i++) {
+      n += splits(i);
+      b += rs[rstats::CauseSplitBytes + i];
+    }
+    FOLD_CHECK(n == rs[rstats::Splits] && b == rs[rstats::SplitBytes] && b);
   }
 
   static void test() {

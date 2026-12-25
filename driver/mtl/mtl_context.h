@@ -129,8 +129,10 @@ namespace dxvk {
     virtual void endFrame();
     /* deferrable: a heuristic flush nothing waits on. The backend may commit what was
      * recorded before the open pass and keep the pass open under the same submission
-     * (docs/g1-early-commit.md); the next flush that isn't deferrable completes it. */
-    virtual void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false);
+     * (docs/g1-early-commit.md); the next flush that isn't deferrable completes it.
+     * origin: who asked, for D9MT_PROFILE's counters only. */
+    virtual void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false,
+                                  rstats::Cause origin = rstats::Cause::SubmitOther);
     virtual Rc<MtlCommandBuffer> beginExternalRendering();
     virtual void synchronizeWsi(MtlPresenterSync sync);
     virtual void beginLatencyTracking(const Rc<MtlLatencyTracker>&, uint64_t frameId);
