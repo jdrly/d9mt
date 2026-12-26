@@ -74,11 +74,10 @@ int main(int argc, char** argv) {
     cheap_clock::Calibration c = cheap_clock::fromSamples(1000u, 5000000u, 1000u + 7500000u, 5000000u + 3000000u);
     CHECK(c.tsc);
     CHECK(near(c.nsPerTick, 0.4, 1e-12));                  // 2.5 GHz
-    CHECK(near(c.toNs(2500u), 1000.0, 1e-12));
     CHECK(near(c.toMs(2500000000u), 1000.0, 1e-12));
 
     cheap_clock::Calibration d;                             // default: the fallback
-    CHECK(!d.tsc && d.nsPerTick == 1.0 && d.toNs(123u) == 123.0);
+    CHECK(!d.tsc && d.nsPerTick == 1.0);
   }
 
   { // Every fallback reason gives steady_clock ns (tsc false, 1 ns per tick).
@@ -362,11 +361,7 @@ int main(int argc, char** argv) {
     CHECK(&c == &cheap_clock::process());
     std::printf("process calibration: tsc=%d nsPerTick=%.6f (%.1f MHz)\n",
       int(c.tsc), c.nsPerTick, 1e3 / c.nsPerTick);
-#if D9MT_CHEAP_CLOCK_TSC
     CHECK(c.tsc);                                          // with D9MT_PROFILE the TSC or CNTVCT_EL0 calibrates
-#else
-    CHECK(!c.tsc && c.nsPerTick == 1.0);                   // no counter: steady_clock ns
-#endif
     CHECK(c.nsPerTick >= cheap_clock::kMinNsPerTick && c.nsPerTick <= cheap_clock::kMaxNsPerTick);
 
     // Monotonic deltas.

@@ -78,8 +78,6 @@ namespace dxvk {
     bool ready() const { return task == nullptr || task->isDone(); }
   };
 
-  class MtlCommandBuffer : public RcObject { };
-
   enum class MtlQueryType : uint32_t { Occlusion, Timestamp };
   enum class MtlGpuQueryStatus : uint32_t { Invalid, Pending, Available, Failed };
   enum class MtlGpuEventStatus : uint32_t { Invalid, Pending, Signaled };
@@ -133,13 +131,11 @@ namespace dxvk {
      * origin: who asked, for D9MT_PROFILE's counters only. */
     virtual void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false,
                                   rstats::Cause origin = rstats::Cause::SubmitOther);
-    virtual Rc<MtlCommandBuffer> beginExternalRendering();
     virtual void synchronizeWsi(MtlPresenterSync sync);
     virtual void beginLatencyTracking(const Rc<MtlLatencyTracker>&, uint64_t frameId);
     virtual void endLatencyTracking(const Rc<MtlLatencyTracker>&);
 
     virtual void bindShader(MtlShaderStage stage, Rc<MtlShaderFunction>&& fn);
-    virtual void setFunctionConstants(MtlPipeline pipeline, uint32_t index, uint32_t count, const void* data);
     virtual void setVertexLayout(uint32_t nAttr, const struct MtlVertexAttr* attrs,
                          uint32_t nLayout, const struct MtlVertexLayout* layouts);
     virtual void setPrimitiveTopology(MtlPrimitiveTopology topology);
@@ -220,8 +216,6 @@ namespace dxvk {
 
     virtual void signal(const Rc<MtlSignal>& signal, uint64_t value);
     virtual void signalGpuEvent(const Rc<MtlEvent>& event);
-
-    virtual void track(Rc<MtlResource>&& resource);
 
     virtual void beginDebugLabel(const char* label);
     virtual void endDebugLabel();

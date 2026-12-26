@@ -27,8 +27,7 @@
 // per-thread line buffer in the TEB and raises STATUS_BUFFER_OVERFLOW when the buffer can't take
 // the text (dlls/ntdll/thread.c append_output), so a fault in the middle of a long debug line
 // would get a second exception from the logger. __wine_dbg_write has no buffer and no state
-// (dlls/ntdll/unix/debug.c unixcall_wine_dbg_write: `write( 2, str, len )`). Outside Wine,
-// WriteFile to the stderr handle read at install.
+// (dlls/ntdll/unix/debug.c unixcall_wine_dbg_write: `write( 2, str, len )`).
 
 namespace dxvk::fatal {
 
@@ -64,7 +63,6 @@ namespace dxvk::fatal {
     constexpr size_t MaxModules = 2u + sizeof(SnapshotNames) / sizeof(SnapshotNames[0]);
 
     PFN_wineDbgWrite                   s_wineWrite = nullptr;
-    HANDLE                             s_stderr    = nullptr;
     std::atomic<void (*)(const char*)> s_sink      = { nullptr };
     std::atomic<DWORD>                 s_active[64] = { };
     Module                             s_modules[MaxModules] = { };
@@ -152,9 +150,6 @@ namespace dxvk::fatal {
         sink(line.buf);
       } else if (s_wineWrite != nullptr) {
         s_wineWrite(line.buf, unsigned(line.len));
-      } else if (s_stderr != nullptr && s_stderr != INVALID_HANDLE_VALUE) {
-        DWORD written = 0u;
-        WriteFile(s_stderr, line.buf, DWORD(line.len), &written, nullptr);
       }
     }
 
@@ -339,7 +334,6 @@ namespace dxvk::fatal {
         return false;
 
       s_wineWrite = procAddress<PFN_wineDbgWrite>(GetModuleHandleA("ntdll.dll"), "__wine_dbg_write");
-      s_stderr    = GetStdHandle(STD_ERROR_HANDLE);
 
       // The exe lives as long as the process, and this module is pinned. Every other module is
       // referenced while its headers and name are read (GetModuleHandleEx without UNCHANGED_REFCOUNT

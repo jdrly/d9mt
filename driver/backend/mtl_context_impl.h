@@ -142,8 +142,6 @@ namespace dxvk::backend {
     void signal(const Rc<MtlSignal>& signal, uint64_t value) override;
     void signalGpuEvent(const Rc<MtlEvent>& event) override;
 
-    void track(Rc<MtlResource>&& resource) override;
-
     void beginDebugLabel(const char* label) override;
     void endDebugLabel() override;
     void insertDebugLabel(const char* label) override;

@@ -28,13 +28,11 @@ namespace dxvk {
     MTL_STUB("flushCommandList");
     if (status) { status->submissionId = 0; status->completed = true; }
   }
-  Rc<MtlCommandBuffer> MtlContext::beginExternalRendering()    { MTL_STUB("beginExternalRendering"); return nullptr; }
   void MtlContext::synchronizeWsi(MtlPresenterSync)            { MTL_STUB("synchronizeWsi"); }
   void MtlContext::beginLatencyTracking(const Rc<MtlLatencyTracker>&, uint64_t) { MTL_STUB("beginLatencyTracking"); }
   void MtlContext::endLatencyTracking(const Rc<MtlLatencyTracker>&) { MTL_STUB("endLatencyTracking"); }
 
   void MtlContext::bindShader(MtlShaderStage, Rc<MtlShaderFunction>&&)         { MTL_STUB("bindShader"); }
-  void MtlContext::setFunctionConstants(MtlPipeline, uint32_t, uint32_t, const void*) { MTL_STUB("setFunctionConstants"); }
   void MtlContext::setVertexLayout(uint32_t, const MtlVertexAttr*, uint32_t, const MtlVertexLayout*) { MTL_STUB("setVertexLayout"); }
   void MtlContext::setPrimitiveTopology(MtlPrimitiveTopology)                  { MTL_STUB("setPrimitiveTopology"); }
   void MtlContext::setViewports(uint32_t, const MtlViewport*)                  { MTL_STUB("setViewports"); }
@@ -95,8 +93,6 @@ namespace dxvk {
 
   void MtlContext::signal(const Rc<MtlSignal>&, uint64_t)                      { MTL_STUB("signal"); }
   void MtlContext::signalGpuEvent(const Rc<MtlEvent>&)                         { MTL_STUB("signalGpuEvent"); }
-
-  void MtlContext::track(Rc<MtlResource>&&)                                    { MTL_STUB("track"); }
 
   void MtlContext::beginDebugLabel(const char*)                               { MTL_STUB("beginDebugLabel"); }
   void MtlContext::endDebugLabel()                                            { MTL_STUB("endDebugLabel"); }

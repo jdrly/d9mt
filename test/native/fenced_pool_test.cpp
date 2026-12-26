@@ -30,9 +30,6 @@ static void basics() {
   CHECK(pool.size() == 0);
   FencedPool<int> none(0);
   CHECK(!none.retire(1, 0));            // capacity 0 = no pooling
-  pool.retire(5, 1); pool.retire(6, 2);
-  pool.setCapacity(1);
-  CHECK(pool.size() == 1 && pool.take(1, out) && out == 5);
 }
 
 // Event-level model of the frontend staging allocator + CS/GPU submissions.

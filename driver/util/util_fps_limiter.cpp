@@ -60,8 +60,8 @@ namespace dxvk {
         return;
     }
 
-    // m_nextFrame is only ever touched by this thread, so it is
-    // safe to keep reading/writing it after unlocking m_mutex here.
+    // Present calls this under the device lock, so nothing else touches m_nextFrame. Never read a
+    // member setTargetFrameRate writes below: m_mutex guards those.
     lock.unlock();
 
     if (t1 < m_nextFrame) {

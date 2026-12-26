@@ -12,15 +12,6 @@ namespace dxvk::wsi {
 #if defined(DXVK_WSI_WIN32)
     &Win32WSI,
 #endif
-#if defined(DXVK_WSI_SDL3)
-    &Sdl3WSI,
-#endif
-#if defined(DXVK_WSI_SDL2)
-    &Sdl2WSI,
-#endif
-#if defined(DXVK_WSI_GLFW)
-    &GlfwWSI,
-#endif
   };
 
   void init() {
@@ -31,8 +22,6 @@ namespace dxvk::wsi {
     if (hint == "") {
 #if defined(DXVK_WSI_WIN32)
         hint = "Win32";
-#else
-        throw DxvkError("DXVK_WSI_DRIVER environment variable unset");
 #endif
     }
 

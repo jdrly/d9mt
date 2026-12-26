@@ -18,7 +18,7 @@ namespace dxvk {
     MtlMemoryTier tier           = MtlMemoryTier::Unlimited;
     bool          autoTier       = false;
     uint64_t      physRam        = 0u;   // bytes, 0 = unknown
-    uint64_t      budget         = 0u;   // soft Metal budget in bytes, 0 = none (warning/LRU: later phases)
+    uint64_t      budget         = 0u;   // soft Metal budget in bytes, 0 = none (only logged)
     uint32_t      reportedVramMB = 4096u; // d3d9 GetAvailableTextureMem cap unless d3d9.maxAvailableMemory is set
     // `unlimited` = the pre-profile driver in every respect, for A/B runs:
     // no staging-block pool, one residency commit per change, FIFO ring that
@@ -30,11 +30,6 @@ namespace dxvk {
     // many times after its backing was used goes back to BUFFER mode for good
     // (d9mt.writeOnlyDemoteLocks); 0 = never.
     uint32_t      writeOnlyDemoteLocks = 2u;
-    // Later phases (not consumed yet): managed/BUFFER-mode CPU copy eviction, LRU residency.
-    bool          evictManagedTex    = false;
-    bool          evictBufferStaging = false;
-    bool          residencyLru       = false;
-    uint32_t      coldFrames         = 0u;
     // Pools.
     uint32_t      stagingBlocks      = 8u;   // idle 4 MiB D3D9 staging blocks kept for reuse (0 = no pool)
     uint32_t      stagingInFlightMB  = 90u;  // D3D9 staging bytes in flight before the CPU waits
@@ -128,8 +123,7 @@ namespace dxvk {
 
   // The tier table. `unlimited` is exactly the pre-profile behaviour. Until
   // MEMSTATS data says otherwise, `ultra` keeps unlimited's pool sizes and
-  // caps; it differs in the budget, the `legacy` switches and, later, in
-  // managed-texture eviction. Reported video memory: low 2 GiB, medium 3 GiB,
+  // caps; it differs in the budget and the `legacy` switches. Reported video memory: low 2 GiB, medium 3 GiB,
   // high and above 4 GiB (DXVK's default and what wined3d reports).
   inline MtlMemoryProfile memoryProfileForTier(MtlMemoryTier tier) {
     constexpr uint64_t MiB = 1ull << 20;
@@ -138,28 +132,24 @@ namespace dxvk {
     switch (tier) {
       case MtlMemoryTier::Low:
         p.budget = 2560u * MiB; p.reportedVramMB = 2048u;
-        p.evictManagedTex = p.evictBufferStaging = p.residencyLru = true; p.coldFrames = 300u;
         p.stagingBlocks = 2u; p.stagingInFlightMB = 30u;
         p.recycledPerBuffer = 1u; p.recycledCapBytes = 32u * MiB;
         p.ringKeep = 1u; p.allocatorCap = 8u;
         break;
       case MtlMemoryTier::Medium:
         p.budget = 5120u * MiB; p.reportedVramMB = 3072u;
-        p.evictManagedTex = p.evictBufferStaging = p.residencyLru = true; p.coldFrames = 600u;
         p.stagingBlocks = 4u; p.stagingInFlightMB = 60u;
         p.recycledPerBuffer = 2u; p.recycledCapBytes = 64u * MiB;
         p.ringKeep = 2u; p.allocatorCap = 12u;
         break;
       case MtlMemoryTier::High:
         p.budget = 8192u * MiB; p.reportedVramMB = 4096u;
-        p.evictManagedTex = p.evictBufferStaging = true;
         p.stagingBlocks = 6u; p.stagingInFlightMB = 90u;
         p.recycledPerBuffer = 4u; p.recycledCapBytes = 128u * MiB;
         p.ringKeep = 4u; p.allocatorCap = 16u;
         break;
       case MtlMemoryTier::Ultra:
         p.budget = 16384u * MiB;
-        p.evictManagedTex = true;
         break;
       case MtlMemoryTier::Unlimited:
         p.legacy = true;

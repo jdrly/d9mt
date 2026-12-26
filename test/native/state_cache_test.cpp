@@ -262,7 +262,7 @@ static void testDatabase() {
   CHECK(db.merge(d));
   CHECK(db.size() == 4u);
 
-  CHECK(db.erase(c) && db.size() == 3u && !db.erase(c));
+  CHECK(db.eraseUnlessUsedIn(c, c.lastSession + 1u) && db.size() == 3u && !db.eraseUnlessUsedIn(c, c.lastSession + 1u));
 
   // A failure doesn't erase what a draw used in this session.
   Entry u = makeEntry(99u);

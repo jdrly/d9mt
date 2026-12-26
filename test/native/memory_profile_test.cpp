@@ -47,7 +47,6 @@ int main() {
   MtlMemoryProfile u = memoryProfileForTier(MtlMemoryTier::Unlimited);
   CHECK(u.reportedVramMB == 4096u && u.budget == 0u);
   CHECK(u.legacy && !u.writeOnlyDirect && u.stagingBlocks == 0u);
-  CHECK(!u.evictManagedTex && !u.evictBufferStaging && !u.residencyLru);
   CHECK(u.stagingInFlightMB == 90u && u.recycledPerBuffer == 4u && u.recycledCapBytes == 0u);
   CHECK(u.ringKeep == 0u && u.allocatorCap == 32u);
   CHECK(u.statsInterval == 0u && !u.labels);

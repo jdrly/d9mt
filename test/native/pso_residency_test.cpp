@@ -2,9 +2,8 @@
 // committed before the submit that can first use it (#63). Drives the production
 // RenderPsoCache (driver/backend/mtl_pso_cache.cpp) and MtlResidencyTracker
 // (driver/backend/mtl_residency.cpp), compiled as is, with a stub Metal 4 compiler and a model
-// of the residency set behind the bridge calls. It only watches existing bridge calls
-// (MTLResidencySet_addAllocation/commit), never the tracker's API, so the same file builds
-// against the base commit, where it must fail: there, no PSO ever joins the set.
+// of the residency set behind the bridge calls. It only watches bridge calls
+// (MTLResidencySet_addAllocation/commit), never the tracker's state.
 //  - draws (get): a successful build's handle is in the set the moment isDone() says so (a draw
 //    encodes it only then), and committed by the next beforeSubmit (before the queue commit);
 //  - internal pipelines (getSync): the same;
@@ -29,8 +28,6 @@
 #include <set>
 #include <string>
 #include <thread>
-#include <type_traits>
-#include <utility>
 
 using namespace dxvk;
 using namespace dxvk::backend;
@@ -109,10 +106,7 @@ namespace dxvk {
   bool MtlDevice::supportsFormat(MtlFormat, MtlUsage) const { return false; }
   const MtlDeviceInfo& MtlDevice::deviceInfo() const { static MtlDeviceInfo info = {}; return info; }
   Rc<MtlAllocation> MtlDevice::renameBuffer(MtlBuffer*, bool) { return nullptr; }
-  MtlStageMask MtlDevice::getShaderStages() const { return MtlStageMask(0); }
   void MtlDevice::waitForResource(const MtlResource&) { }
-  Rc<MtlStagingBuffer> MtlDevice::createStagingBuffer(MtlDeviceSize) { return nullptr; }
-  MtlStagingBufferStats MtlDevice::getStagingMemoryStatistics() { return {}; }
   Rc<MtlQuery> MtlDevice::createGpuQuery(MtlQueryType) { return nullptr; }
   Rc<MtlEvent> MtlDevice::createGpuEvent() { return nullptr; }
   uint64_t MtlDevice::getTimestampFrequency() const { return 1u; }
@@ -146,29 +140,9 @@ struct NullBackend : public MtlStateCacheBackend {
   uint32_t urgentCompilesQueued() override { return 0u; }
 };
 
-// ---- the base commit's and this branch's signatures, both -------------------------------
-
-template<typename C = RenderPsoCache>
-static std::unique_ptr<C> makeCache(MtlDevice* dev, RenderPsoCache::Registry* reg, MtlResidencyTracker* res) {
-  if constexpr (std::is_constructible_v<C, obj_handle_t, MtlDevice*, RenderPsoCache::Registry*, MtlResidencyTracker*>)
-    return std::make_unique<C>(kCompiler, dev, reg, res);
-  else
-    return std::make_unique<C>(kCompiler, dev, reg);
-}
-
-template<typename C, typename = void>
-struct PrewarmTakesResidency : std::false_type { };
-template<typename C>
-struct PrewarmTakesResidency<C, std::void_t<decltype(C::createPrewarmEntry(obj_handle_t(), (MtlResidencyTracker*)nullptr,
-  std::declval<const RenderPsoKey&>(), obj_handle_t(), obj_handle_t(), "", ""))>> : std::true_type { };
-
-template<typename C = RenderPsoCache>
 static Rc<RenderPsoCache::Entry> makePrewarm(MtlResidencyTracker* res, const RenderPsoKey& key) {
-  const obj_handle_t vs = obj_handle_t(key.vsCookie), fs = obj_handle_t(key.fsCookie);
-  if constexpr (PrewarmTakesResidency<C>::value)
-    return C::createPrewarmEntry(kCompiler, res, key, vs, fs, "main", "main");
-  else
-    return C::createPrewarmEntry(kCompiler, key, vs, fs, "main", "main");
+  return RenderPsoCache::createPrewarmEntry(kCompiler, res, key, obj_handle_t(key.vsCookie),
+    obj_handle_t(key.fsCookie), "main", "main");
 }
 
 static RenderPsoKey keyFor(uint64_t vsLibrary) {
@@ -207,7 +181,7 @@ int main() {
 
     MtlResidencyTracker res(0xde5u, kQueue);
     RenderPsoCache::Registry registry;
-    auto cache = makeCache(&dev, &registry, &res);
+    auto cache = std::make_unique<RenderPsoCache>(kCompiler, &dev, &registry, &res);
 
     // A draw's miss.
     RenderPsoCache::Entry* draw = cache->get(keyFor(0x100u), 0x100u, 0x101u);

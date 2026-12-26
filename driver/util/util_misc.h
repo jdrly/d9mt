@@ -10,37 +10,4 @@ namespace dxvk {
     rgba[1] = (float)((color & 0x0000ff00) >> 8)  / 255.0f;
     rgba[2] = (float)((color & 0x000000ff))       / 255.0f;
   }
-
-  inline auto computeRefreshPeriod(uint64_t numerator, uint64_t denominator) {
-    using unit = std::chrono::nanoseconds;
-
-    unit::rep ns = 0u;
-
-    if (numerator && denominator) {
-      ns = unit::rep(unit::period::den * denominator)
-         / unit::rep(unit::period::num * numerator);
-    }
-
-    return unit(ns);
-  }
-
-  template<typename TimePoint, typename Duration>
-  uint64_t computeRefreshCount(TimePoint t0, TimePoint t1, Duration refreshPeriod) {
-    if (t1 < t0 || !refreshPeriod.count())
-      return 0;
-
-    auto duration = std::chrono::duration_cast<Duration>(t1 - t0);
-    return duration.count() / refreshPeriod.count();
-  }
-
-  struct scoped_bool {
-    scoped_bool(bool &v) : m_val(v) {
-      m_val = true;
-    }
-    ~scoped_bool() {
-      m_val = false;
-    }
-
-    bool& m_val;
-  };
 }

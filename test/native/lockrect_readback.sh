@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 {
 cat <<'CPP'
-#include "mtl/mtl_format.h"
+#include "mtl/mtl_types.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>

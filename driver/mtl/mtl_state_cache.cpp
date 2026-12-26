@@ -663,17 +663,6 @@ namespace dxvk {
 
 #endif
 
-    /// One append under the journal lock (see lockJournal).
-    statecache::JournalAppend appendFile(const std::string& path, const std::vector<uint8_t>& data) {
-      JournalFd fd = NoJournalFd;
-      const statecache::JournalAppend a = lockJournal(path, fd);
-      if (a != statecache::JournalAppend::Ok)
-        return a;
-      const bool ok = writeLocked(fd, data);
-      unlockJournal(fd);
-      return ok ? statecache::JournalAppend::Ok : statecache::JournalAppend::Failed;
-    }
-
     ShaderRef shaderRef(MtlShaderStage stage, const MtlShaderStateId& id) {
       ShaderRef ref;
       ref.stage  = stage == MtlShaderStage::Vertex ? 0u : 1u;
@@ -868,11 +857,11 @@ namespace dxvk {
       if (m_stopped.load(std::memory_order_relaxed))
         return;
 
-      ShaderSlot& slot = m_shaders[ref];
-      if (slot.shader)
+      MtlStateCacheShader*& shader = m_shaders[ref];
+      if (shader)
         return;
 
-      slot.shader = pShader;
+      shader = pShader;
 
       if (m_indexBuilt)
         ready = m_index.announce(ref);
@@ -980,8 +969,7 @@ namespace dxvk {
       m_stop.store(true);
       for (auto& t : m_prewarmThreads)
         t.detach();
-      if (m_writer.joinable())
-        m_writer.detach();
+      m_writer.detach();
       return;
     }
 
@@ -1009,8 +997,7 @@ namespace dxvk {
     }
     m_writerCond.notify_all();
 
-    if (m_writer.joinable())
-      m_writer.join();
+    m_writer.join();
 
     // Drop every shader pointer and pipeline reference while the device
     // and its compiler are still alive.
@@ -1772,7 +1759,13 @@ namespace dxvk {
 
 
   statecache::JournalAppend MtlStateCache::appendJournalRecords(const std::string& path, const std::vector<uint8_t>& bytes) {
-    return appendFile(path, bytes);
+    JournalFd fd = NoJournalFd;
+    const statecache::JournalAppend a = lockJournal(path, fd);
+    if (a != statecache::JournalAppend::Ok)
+      return a;
+    const bool ok = writeLocked(fd, bytes);
+    unlockJournal(fd);
+    return ok ? statecache::JournalAppend::Ok : statecache::JournalAppend::Failed;
   }
 
 
@@ -1823,7 +1816,7 @@ namespace dxvk {
   }
 
 
-  bool MtlStateCache::write() {
+  void MtlStateCache::write() {
     const auto t0 = Clock::now();
     uint32_t session = m_session;
 
@@ -1839,7 +1832,7 @@ namespace dxvk {
         if (m_config.shaderStore)
           stopShaderStore();   // never written again: keep no more bytecode
         Logger::info("STATECACHE write skipped: the file was written by a newer d9mt");
-        return false;
+        return;
       }
 
       if (r.status == ParseStatus::Ok) {
@@ -1885,7 +1878,7 @@ namespace dxvk {
         unlockJournal(journalFd);
       if (++m_writeFailures <= 3u)
         Logger::warn(str::format("STATECACHE write failed: ", m_config.displayPath));
-      return false;
+      return;
     }
 
     m_dirty = false;
@@ -1905,7 +1898,6 @@ namespace dxvk {
 
     if (storesShaders())
       writeShaderStore();
-    return true;
   }
 
 
@@ -1949,7 +1941,8 @@ namespace dxvk {
 
     while (true) {
       Entry e;
-      ShaderSlot vs, ps;
+      MtlStateCacheShader* vs = nullptr;
+      MtlStateCacheShader* ps = nullptr;
 
       { std::unique_lock lock(m_mutex);
         m_prewarmCond.wait(lock, [this, minReady] {
@@ -1979,7 +1972,7 @@ namespace dxvk {
       writeMarker();
 
       bool ok = true;
-      if (vs.shader && (!e.psOrigin || ps.shader))
+      if (vs && (!e.psOrigin || ps))
         ok = prewarmOne(index, e, vs, ps);
       else
         m_skipped.fetch_add(1u, std::memory_order_relaxed);
@@ -2012,13 +2005,13 @@ namespace dxvk {
   }
 
 
-  bool MtlStateCache::prewarmOne(uint32_t index, const Entry& e, const ShaderSlot& vs, const ShaderSlot& ps) {
+  bool MtlStateCache::prewarmOne(uint32_t index, const Entry& e, MtlStateCacheShader* vs, MtlStateCacheShader* ps) {
     if (!yieldToRenderThread(index))
       return true;
 
-    Rc<MtlShaderFunction> vsFn = vs.shader->prewarmFunction(nullptr);
+    Rc<MtlShaderFunction> vsFn = vs->prewarmFunction(nullptr);
     Rc<MtlShaderFunction> psFn = e.psOrigin
-      ? ps.shader->prewarmFunction(e.psLinked ? vs.shader : nullptr)
+      ? ps->prewarmFunction(e.psLinked ? vs : nullptr)
       : nullptr;
 
     if (vsFn == nullptr || (e.psOrigin && psFn == nullptr)) {

@@ -25,8 +25,6 @@ namespace dxvk {
 
     void setCapacity(size_t capacity) {
       m_capacity = capacity;
-      while (m_items.size() > m_capacity)
-        m_items.pop_back();
     }
 
     bool retire(T&& item, uint64_t readyAt) {
