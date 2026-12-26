@@ -76,9 +76,7 @@ change has to start from a cause.
 
 ## Open questions
 
-- What limits SWGL, and so which fix `swg` turns on first. This record turns on none.
-  `inpassClear` is the first field it turned on (see the update of 2026-12-25). What else limits
-  SWGL is open.
+- What else limits SWGL, beyond the clears `inpassClear` fixed (see the update of 2026-12-25).
 - `appswg` and SWGL on M1 to M4 hardware: not run yet.
 - What `inpassClear` changes in SWGL's GPU time: not measured yet.
 

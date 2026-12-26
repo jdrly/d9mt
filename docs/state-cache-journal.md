@@ -6,15 +6,15 @@ tests of §7 in `test/native/state_cache_test.cpp` (`testJournalFormat`,
 `testJournalTwoProcesses`); `scripts/test-state-cache.sh` passes plain and under
 ThreadSanitizer. No file-format change to the main file and no key-signature bump.
 Where the implementation differs from the design below:
-- Compaction **removes** the journal after a successful write (§5 step 3 said "truncate to
-  its header"). The next append creates it again with a fresh header. A session that never
-  appends leaves no journal at all, so a load with no journal costs one failed open.
+- Compaction **removes** the journal after a successful write (§5). The next append creates it
+  again with a fresh header. A session that never appends leaves no journal at all, so a load with
+  no journal costs one failed open.
 - A failed append is retried once, after re-preparing the file (another process's write may
   have removed it). If that fails too, the journal is off for the rest of the session, with
   one log line. The main file is still written as before.
-- The `load` line reads `journal=<status>/<records>/<replayed>`, plus ` corrupt=`,
-  ` torn=` and ` invalid=` when they aren't 0. `Stats` gets `journaled` and
-  `journalReplayed`; forged journal records count in `invalid`.
+- The `load` line reads `journal=<status>/<records>/<replayed>`, plus ` corrupt=`
+  and ` torn=` whenever a journal exists, and ` invalid=` when it isn't 0. `Stats` gets
+  `journaled` and `journalReplayed`; forged journal records count in `invalid`.
 - The session number after a killed session: `max(file's session, journal's newest
   lastSession) + 1`. Otherwise the killed session's records would count as used in this one.
 - A journal from a newer d9mt (same magic, newer version) is left alone, and this session
@@ -108,15 +108,12 @@ Records: StateCacheEntry, exactly the main file's entry encoding, with its own `
 - **No `FlushFileBuffers`**: the journal only has to outlive the *process*. After a kill or
   `ExitProcess`, the data is in the OS page cache. Power loss is out of scope, as it is for the
   marker file.
-- ~~**Alignment after a torn tail**: on open, if `(size - 32) % 384 != 0` (a kill in the middle
-  of an append), truncate to the last whole record (`SetEndOfFile`) before appending.~~
-  Replaced: the file is never cut and the parser resyncs (see the status above).
-- A failed append is logged once (like `write failed`, `:1078`) and changes nothing else;
+- A failed append is logged once (like `write failed`) and changes nothing else;
   the main file still gets written as today.
 
-## 4. Load (`load()`, `:835`)
+## 4. Load (`load()`)
 
-After the main file is parsed and merged (`:886-910`):
+After the main file is parsed and merged:
 1. Read `<file>.journal`. A bad magic, `headerCheck`, `entrySize` or `keySignature`, or a
    newer `formatVersion`: ignore it and delete it (newer: leave it alone, same rule as the
    main file).
@@ -129,24 +126,20 @@ After the main file is parsed and merged (`:886-910`):
    - `m_dropped`.
    Then `m_db.merge(e)`: union by key, max `lastSession`, min `firstUseMs`.
 3. A torn tail (a partial record) is ignored. A record with a bad `check` is skipped and
-   counted (`journalBad=`). (Implemented with resync: see the status above.)
+   counted (`corrupt=`). (Implemented with resync: see the status above.)
 4. If the journal added anything, mark the cache dirty: the next regular write folds it into
    the main file.
-5. The `load` line gets `journal=<records>/<merged>/<bad>`.
+5. The `load` line gets `journal=<status>/<records>/<replayed>` (see the status above).
 
-## 5. Compaction (`write()`, `:1043`)
+## 5. Compaction (`write()`)
 
 `write()` already re-reads and merges the main file. It now also:
 1. re-reads the journal *before* serializing and merges it the same way. That picks up other
    processes' appends since our load;
 2. writes the main file atomically (unchanged);
-3. **only if the write succeeded**: truncates the journal to its header.
+3. **only if the write succeeded**: removes the journal.
    - A crash between 2 and 3 leaves records that are already in the main file; replaying them
      is idempotent, since `merge` is a union.
-
-Race: another process appending between our step 1 and step 3 loses those records. They are
-re-recorded the next time they are used. This is the same class, and the same window of a
-few ms, as the existing main-file merge race (`docs/state-cache.md` §3, "Merge on write").
 
 ## 6. What it costs
 
@@ -165,16 +158,17 @@ Native (`test/native/state_cache_test.cpp`, the existing fake backend):
    without `write()`/`shutdown()` (simulates `ExitProcess`). A new cache on the same file
    loads all N.
 2. **Torn tail**: cut the journal at a random byte inside the last record. The others load,
-   the next append realigns (file size ≡ 32 mod 384), and those records load too.
-3. **Damaged record**: flip a byte in record k. Only k is skipped (`journalBad=1`).
+   and so do records appended after the torn one (the parser resyncs).
+3. **Damaged record**: flip a byte in record k. Only k is skipped (`corrupt=1`).
 4. **Key signature change**: a journal from another signature is ignored and deleted, and
    the main file's rules apply.
 5. **Crash-loop guard**: a suspect named by the marker that is only in the journal is dropped
    and not merged back.
 6. **Compaction**: after `write()`, the main file has the entries and the journal is
-   header-only. A write that fails (read-only dir) leaves the journal intact.
+   gone. A write that fails (read-only dir) leaves the journal intact.
 7. **Two processes**: two caches on one file, interleaved intakes and writes. The union ends up
-   in the main file, except within the documented race window.
+   in the main file, except within the main file's merge race window
+   (`docs/state-cache.md` §3).
 8. **Forged record** with a valid check but an invalid key: rejected by `psoStateValid`, never
    prewarmed.
 
@@ -191,5 +185,4 @@ again. The `load` line shows `journal=` with the new entries, and the zone's fir
   state-cache.md §3: after `ExitProcess` the other threads are dead, possibly holding Wine's
   heap or fd locks.
 - **sqlite** (as the AIR cache). Transactional, but it means a second sqlite database on
-  the PE side, or a bridge call. The bridge would change `winemetal.so` and its LC_UUID,
-  which is the AIR cache key.
+  the PE side, or a bridge call, which would change `winemetal.so`.

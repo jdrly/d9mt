@@ -1,9 +1,10 @@
 # d9mt's GPU cost at 4K (issue #7): analysis and measurement plan
 
-Phase 2 (candidates 1–3 implemented, the split counter for 4) is in §8, with the in-game A/B steps.
+Phase 2 (candidates 1–3 implemented, the split counter for 4) is in §8.
 
 The A/B switches named here (`D9MT_DEFERRED`, `D9MT_XFER_HOIST`, `D9MT_PASS_BARRIER`,
-`D9MT_CLEAR_DISCARD`) are gone since 2026-12-24; their defaults are the only path.
+`D9MT_CLEAR_DISCARD`) are gone since 2026-12-24; their defaults are the only path, except that the
+hoist is now always on (candidate 6).
 
 Phase 1 of #7: no code changes, no in-game run. Base: `main` 4b7ab26. Machine:
 M5 Max, macOS 27.0. Inputs:
@@ -70,7 +71,7 @@ Locations are relative to `driver/`. "Splits" means the trigger ends the open pa
 | Occlusion query Begin/End | visibility mode change inside the pass (`mtl_context_transfer.cpp:1769-1803`) | none | no | |
 | `LockRect` of an RT/DS or of a texture written by the GPU | `copyTextureToBuffer` + `WaitForResource` (`d3d9_device.cpp:4851-4887`) | pass end + submit + **GPU wait** | yes | no readbacks seen in world |
 | VB/IB `Lock` without NOOVERWRITE/DISCARD on a busy buffer | `WaitForResource` (`:5289-5316`) | submit + GPU wait | yes | |
-| DEFAULT VB/IB unlock, managed/sysmem buffers at draw | `FlushBuffer` → `copyBuffer` → `prepareDirectEncode` (`mtl_context_record.cpp:1634`) | pass end (compute encoder); `D9MT_XFER_HOIST=1` moves staging→VB/IB copies ahead of the command buffer | yes | `xfer` 1.0/frame says not in steady state |
+| DEFAULT VB/IB unlock, managed/sysmem buffers at draw | `FlushBuffer` → `copyBuffer` → `prepareDirectEncode` (`mtl_context_record.cpp:1634`) | an independent staged vertex or index copy is encoded ahead of the open pass; any other ends it (compute encoder) | yes | `xfer` 1.0/frame says not in steady state |
 | Managed texture upload at draw, mip generation | `UploadManagedTextures` / `GenerateTextureMips` at `PrepareDraw` (`d3d9_device.cpp:7046-7052`) | pass end | yes | not in steady state |
 | `StretchRect`, `UpdateSurface`, `UpdateTexture`, resolves | copy / blit / resolve encoder (`mtl_context_transfer.cpp`) | pass end | depends | |
 | **`Clear()` after draws** | `clearRenderTarget` closes the active pass, then folds the clear into the next load (`mtl_context_record.cpp:451-473`) | pass end | yes, if the next pass keeps the other attachments | **3.0–8.0/frame** (`passClose clear`) |
@@ -210,7 +211,6 @@ From DIAG MEM, RESTORE and the swapchain lines (`texRT` / `texDS` are MiB / live
 - Cube-face and mip views: the same format.
 - Depth sampling: the D32FS8 image's own format, depth aspect.
 - Only the ColorFill of block-compressed textures views BC data as `RG32Uint` / `RGBA32Float` (`d3d9_device.cpp:1438-1456`). BC formats never compress losslessly, so they keep the flag at no cost.
-- Still to verify: that view-type changes don't need the flag either. The Metal API validation layer settles it (§5.3).
 
 **Effect in the probe** (pixel results are bit-identical by definition; lossless):
 - `bar=all` 5.46 → 4.37 ms (−20%);
@@ -252,32 +252,13 @@ So the trace analysis tells the two apart, and the in-game A/B can be read the s
 - From the CLI, neither counter instrument records bandwidth. With `--instrument 'Metal GPU Counters'` the counter tables stayed empty. `'Metal Performance Overview'` recorded the default set, which on the M5 Max is a single counter ("RT Unit Active").
 - Bandwidth and limiter counters need a template saved from Instruments.app with a counter set selected. That's optional; §6 works without counters.
 
-### 5.3 Still to do without the game (phase 2, per candidate)
-
-**Rules for every run:**
-- Wine only in /tmp prefixes on APFS clones of the engine under /tmp;
-- `D9MT_AIR_CACHE` and `D9MT_PSO_ARCHIVE_DIR` set to /tmp;
-- every run under `exc_guard`;
-- nothing runs while SWTOR runs (`swtor-running.sh`), except builds under `taskpolicy -b` with ≤6 jobs.
-
-**Correctness:**
-- `run-hash-tests.sh` and the `test/harness` from `arm64ec` (port them, or point them at this branch's `build/driver-x64`).
-- Every test's last-frame hash must equal `main`'s. Run once more with `MTL_DEBUG_LAYER=1` (Metal API validation) to catch a missing usage flag or a bad barrier.
-
-**New D3D9 test programs** (each with a readback hash):
-- `code_vtf_rt`: vertex texture fetch of a texture rendered by the previous pass. This is the hazard that candidate 1 has to keep correct.
-- `code_clear_split`: draw, then Clear depth and/or colour, then draw on the same targets (candidate 3).
-- `code_srgb_view`: sRGB and linear views of the same RT and texture, StretchRect into a 2D array view, cube faces (candidate 2).
-- `code_4kpasses`: a 4K multi-pass D3D9 workload (shadow-like depth-only passes, a main pass, post passes, ~2,500 draws). It runs under Wine with `D9MT_PROFILE`, and with an `xctrace --launch` of the /tmp engine as a d9mt-level A/B of candidates 1–4. It gives GPU ms once §6.1 exists, and overlap from the trace already now.
-
-**Base-Mac reasoning:** we have no base chip, so the M5 Max numbers are scaled by bandwidth (§1.1). Candidates 2–4 save bandwidth, and their share of the saving grows on base chips. Candidate 1 hides vertex time, and that share stays about the same.
+### 5.3 Base-Mac reasoning
+We have no base chip, so the M5 Max numbers are scaled by bandwidth (§1.1). Candidates 2–4 save bandwidth, and their share of the saving grows on base chips. Candidate 1 hides vertex time, and that share stays about the same.
 
 ## 6. Measurement plan for Jan's in-game session
 
-### 6.1 What d9mt can't report yet (phase 2, before the A/B builds)
+### 6.1 What d9mt can't report
 
-- **Pass-split counter** (d3d9.dll). In STATS: `rpResume`, a pass that opens on exactly the attachments of the pass that just closed (same views, no clear) with nothing in between that changes their contents. Plus `rpResumeMiB`, the bytes reloaded, and the reason the previous pass closed (submit / clear / xfer / view change). That prices §1.2 directly in SWTOR.
-- **Flush reasons** (d3d9.dll): submits per frame by `GpuFlushType` and caller (chunk full, RT/DS change, EndScene, upload, throttle, query, WaitForResource, Present).
 - **GPU time per frame** (bridge, `winemetal.so`): `MTL4CommitOptions addFeedbackHandler:` → `GPUStartTime` / `GPUEndTime` into STATS (`d3d9_stats.h:38-39` notes the gap). The probe shows the API works. This changes `winemetal.so` and goes into the #11 bundle; until then, GPU time comes from the trace.
 
 ### 6.2 Session with today's build (no new code needed)
@@ -320,23 +301,6 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 - `/tmp/gpu21/analyze.py` for performance state, cb/encoders and present interval;
 - `session-report.sh --compare` on the wine.logs.
 
-### 6.3 A/B of the phase-2 build
-
-**Toggles:** each candidate has an env toggle, so one build A/Bs all of them in one session (implemented, §8):
-- `D9MT_PASS_BARRIER=all` restores today's barrier;
-- `D9MT_TEX_PFV=1` restores the flag;
-- `D9MT_CLEAR_DISCARD=0`;
-- candidate 4 has no toggle yet: only its counter exists (`split=` in STATS).
-
-**Procedure:**
-- Same spot, same runs A/C/E, each with all candidates on, then with one switched off at a time.
-- Accept a candidate only if:
-  - GPU ms drops or stays the same in every run;
-  - the HUD still shows Direct;
-  - the logs show no new hitches;
-  - the hash tests (§5.3) are identical.
-- **Tester (M2 Pro 16 GB):** if they're willing, a 20 s trace of runs A and E with the build and with all toggles off, plus a HUD screenshot. That's the only real base-bandwidth number we can get.
-
 ## 7. Ranked candidates
 
 | # | Candidate | Expected GPU saving at 4K | Correctness risk | `winemetal.so` |
@@ -344,9 +308,9 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 | 1 | Narrow the end-of-pass barrier, plus a fence for vertex-stage reads of rendered images | probe −16% (−12% with per-pass sampling); in SWG's trace, up to the vertex share of 28% (3.6 of 12.6 ms) | low–medium: VTF of render targets needs the fence | no (a consumer barrier later would: #11) |
 | 2 | No `PixelFormatView` on non-block-compressed textures (lossless compression) | probe −20% (bandwidth-bound); SWTOR's content ratio unknown; largest on base chips | low: lossless; a missing usage flag shows up in API validation | no |
 | 3 | A Clear that ends a pass doesn't store the cleared aspects | one 4K depth/stencil store per hit (0.41 ms at 100 GB/s); SWTOR 3–8 clear pass ends/frame, upper bound ~1–3 ms on a base M2 | low: exact, no look-ahead | no |
-| 4 | TBDR-aware implicit flush: implicit hints flush at the next pass boundary, not mid-pass | one split (149 MB, ~1.5 ms at 100 GB/s) per avoided mid-pass submit; count unknown (≤9/frame), measure first | medium: fence/serial bookkeeping, query latency, staging throttle | no |
+| 4 | TBDR-aware implicit flush: shipped as G1, below | one split (149 MB, ~1.5 ms at 100 GB/s) per avoided mid-pass submit; count unknown (≤9/frame), measure first | medium: fence/serial bookkeeping, query latency, staging throttle | no |
 | 5 | Present copy as a render pass + `framebufferOnly = true` | 0–0.3 ms (not measurable in the probe) | medium for Direct presentation (check the HUD); pixels exact | no |
-| 6 | Hoist VB/IB uploads by default (`D9MT_XFER_HOIST`) | ~0 for SWTOR (`xfer` = present only); SWG maybe | low–medium | no |
+| 6 | Hoist VB/IB uploads (built in, below) | ~0 for SWTOR (`xfer` = present only); SWG maybe | low–medium | no |
 | — | Depth stores at frame end with look-ahead, render into the drawable, memoryless targets, Metal 4 suspend/resume across command buffers | rejected (below) | | |
 
 ### 1. Narrow the end-of-pass barrier
@@ -376,7 +340,7 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 
 ### 2. No `PixelFormatView` on non-block-compressed textures
 
-**Change:** `textureUsage()` sets the flag only for block-compressed formats (BC1–BC5), whose ColorFill uses RG32Uint / RGBA32Float views. Nothing else changes.
+**Change:** `textureUsage()` sets the flag only for block-compressed formats (BC1–BC5), whose ColorFill uses RG32Uint / RGBA32Float views. GPUs before Apple10 (M1-M4) also keep it for multisampled images and the images their resolves write (`driver/mtl/mtl_pfv.h`).
 
 **Why it saves:** Apple GPUs keep private render targets and textures losslessly compressed in memory. Every load, store, sample and copy of them then moves fewer bytes.
 
@@ -403,19 +367,8 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 
 ### 4. TBDR-aware implicit flush
 
-**Change:**
-- `flushCommandList` gets the flush type: today `reason` is ignored, and the CS command doesn't know whether the flush was implicit.
-- On the CS thread, an implicit hint (Weak or Strong) that arrives while a pass with draws is open on targets that stay bound is deferred. It's taken at the next `closePass` caused by a target change, a clear, a transfer or EndFrame, or at a cap of N draws or bytes.
-- Synchronisation flushes are never deferred: `ImplicitSynchronization`, `ExplicitFlush`, `WaitForResource`, stalling queries, Present and the staging throttle.
-- The frontend's submission fence and the `MtlSubmitStatus` serial must then refer to the command buffer that actually carries the work. The fence signal already rides in the same CS command, so it moves with it.
-
-**Why it saves:** a mid-pass submit forces a store and a load of every attachment (§1.1).
-
-**Risk:**
-- A deferred hint delays the GPU's start on that work by up to one pass. That's harmless when GPU-bound; when CPU-bound, the cap limits it.
-- Query results may arrive one pass later. `GetData(FLUSH)` still forces a flush.
-- First measure `rpResume` and the flush reasons (§6.1). If SWTOR's ~9 submit pass ends mostly sit at target changes already, this candidate is worth little.
-- #7's run B (cb 5 → 3, no GPU change) was at minimum clocks on an M5 Max, where bandwidth isn't the limit. So it doesn't predict base chips.
+Postponing implicit flushes to the next pass boundary hung and starved the GPU (+35-64%). What
+shipped instead is G1, in [g1-early-commit.md](g1-early-commit.md).
 
 ### 5. Present copy as a render pass
 
@@ -427,9 +380,9 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 - Direct presentation: compare the HUD before and after.
 - The compute copy needs `framebufferOnly = false`. Keep the compute copy as the fallback and switch the layer property only when the render path is in use.
 
-### 6. Hoist VB/IB uploads by default
+### 6. Hoist VB/IB uploads
 
-`D9MT_XFER_HOIST=1` exists (`mtl_context_transfer.cpp:708-758`). SWTOR shows no upload pass ends in steady state, so it's low priority. Measure it for SWG first.
+Built in: `MtlContextImpl::copyBuffer` encodes an independent staged vertex or index copy ahead of the open pass. A copy that depends on the pass still ends it.
 
 ### Rejected
 
@@ -440,14 +393,8 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 
 ### Bundling
 
-- Candidates 1–6 and the `rpResume` / flush-reason counters change only `d3d9.dll`. The users' AIR cache (keyed by `winemetal.so`'s LC_UUID 2BBB585C-5076-3157-9A6A-BAE494B00ACC) stays valid.
+- Candidates 1–6 and the split (`split=`) and flush-reason counters change only `d3d9.dll`. The users' AIR cache (keyed by `winemetal.so`'s LC_UUID 2BBB585C-5076-3157-9A6A-BAE494B00ACC) stays valid.
 - The GPU-time counter (§6.1) is the only `winemetal.so` change. It goes into the #11 bundle with the PSO-flush fix, the exit-crash fix and the QoS thunk.
-- **Suggested order:**
-  1. counters (§6.1);
-  2. candidates 1 and 2, each behind its toggle;
-  3. Jan's A/B;
-  4. candidate 3, then 4 if `rpResume` shows enough splits;
-  5. candidate 5 only with a Direct check.
 
 ## 8. Phase 2: candidates 1–3 and the split counter (2026-10-18)
 
@@ -460,8 +407,6 @@ Branch `perf/gpu-4k`, one commit each. All of them change only `d3d9.dll`. `brid
 | 1 | End-of-pass barrier before Fragment\|Blit\|Dispatch, vertex fences for vertex textures | `D9MT_PASS_BARRIER=all` |
 | 3 | A clear that ends a pass skips the pass's store of what it clears | `D9MT_CLEAR_DISCARD=0` |
 | 4 (counter) | `split= splitSubmit= splitXfer= splitClear= splitMiB=` in STATS (`D9MT_PROFILE`) | — |
-
-At startup each switch logs one line at info level: "PixelFormatView only on block-compressed textures", "end-of-pass barrier before Fragment|Blit|Dispatch", "a clear that ends a pass skips the pass's store". All three are read once, so restart the game between runs.
 
 ### 8.1 How each was checked
 
@@ -516,45 +461,6 @@ After the merge of main 1440584 (#8, #10), with another agent's Wine tests runni
 - **Candidates 2 and 3 save bandwidth.** On the M5 Max that buys little. At a base chip's 100 GB/s the same bytes are 5–6× the time.
 - **Candidate 3's bytes:** one 4K depth store is 31.6 MiB, i.e. 0.33 ms at 100 GB/s, and SWTOR ends 3–8 passes a frame with a clear.
 - **Candidate 1 hides vertex time** behind fragment work, so its share stays about the same on any chip.
-
-### 8.3 In-game A/B for Jan
-
-This needs a SWTOR on Mac build with this `d3d9.dll`. `winemetal.so` is unchanged, so the shader cache stays warm.
-
-**Setup:**
-- One fixed spot on the Fleet, camera still, 30 s settle per run, 3840×2160 and the usual settings. If possible, repeat in an operation or warzone.
-- Environment for every run: `D9MT_PROFILE=1 MTL_HUD_ENABLED=1`. Add the run's switches below.
-- Restart the game between runs.
-- Note the HUD's GPU ms, fps, and "Direct" vs "Composited" for each run. Presentation must stay Direct: nothing in these changes touches the present path.
-
-| Run | Switches | Answers |
-|---|---|---|
-| 1 | none (all on) | the build |
-| 2 | `D9MT_TEX_PFV=1` | what lossless compression gives |
-| 3 | `D9MT_PASS_BARRIER=all` | what the barrier gives |
-| 4 | `D9MT_CLEAR_DISCARD=0` | what the Clear store-skip gives |
-| 5 | `D9MT_TEX_PFV=1 D9MT_PASS_BARRIER=all D9MT_CLEAR_DISCARD=0` | `main`'s behaviour |
-| 6 | run 1 + `DXVK_CONFIG="d3d9.presentInterval=0"` | GPU-bound fps: vsync keeps the M5 Max at minimum clocks (#7) |
-| 7 | run 5 + `DXVK_CONFIG="d3d9.presentInterval=0"` | the same for `main`'s behaviour |
-| 8 | run 1 + `DXVK_CONFIG="d3d9.reproducibleCommandStream=True"` | splits without implicit flushes (STATS `split=` / `splitSubmit=`): is candidate 4 worth doing |
-
-**One 20 s trace per run** (§6.2 command, `--time-limit 20s`, at most 60 s). Read it with `python3 -I test/perf/mst_overlap.py <trace>`:
-- runs 1, 2, 4 and 6 should show vertex/fragment overlap at most pass boundaries;
-- runs 3, 5 and 7 should show 0%.
-
-**What the logs should show:**
-- PROF `vtxFence` near 0, and no "pass split for a vertex fence" line, unless SWTOR uses vertex textures. If it does, those lines show where.
-- STATS `split=` / `splitSubmit=` / `splitMiB=` in run 1 against run 8 price SWTOR's mid-pass submits. That decides candidate 4.
-
-**Compare** with `session-report.sh --compare` on the wine.logs (STATS frame times, hitches).
-
-**Tester (M2 Pro 16 GB):**
-- runs 1 and 5, and 6 and 7 if possible, each with a HUD screenshot, plus a trace if they're willing;
-- also `code_vtf_rt` and `code_vtf_alias` with this `d3d9.dll`. Their hashes must match `main`'s: the vertex fence on a GPU with a different schedule than the M5 Max (D2).
-
-### 8.4 Found on the way
-
-On `main`, StretchRect with a filter between two render-target textures of different sizes (`blitTextureView`) leaves the destination black (`code_srgb_view`, bottom-left pair). This branch doesn't change it. It is #14, fixed on `fix/blit-views`: texture views were always null.
 
 ### MetalFX present
 

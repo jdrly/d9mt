@@ -1,72 +1,19 @@
 # Draft: upstream report for dxbc-spirv (not sent)
 
-**Status at the 76236b82 pin (0.1.8):** upstream 26f0221 fixed the write
-mask applied twice in crs and setp (§1), so `0001` keeps only the crs `.w`
-guard: a `.w` mask still asserts upstream. `0002` (§2) has no upstream
-equivalent. New `0003`: 8654bc6 made `if pN`/`breakp pN` loadable but drops
-the NOT of `if !pN` and aborts on `breakp pN`; worth its own short report.
-`0004` is upstream's own f528e1e, one commit after the pin: at 76236b82
-ConditionPass folds `a && b` to true when `a` and `b` are the same condition.
-The text below describes the old pin.
-
-Two bugs in dxbc-spirv's `sm3` front end, found in d9mt (GitHub issue #8),
-present at the pin d9mt uses (c5c1a5b9) and at upstream HEAD (64f078d,
-2026-10-16). Patches: `patches/dxbc-spirv/0001-*.patch` and `0002-*.patch`;
-both apply to 64f078d with `git am`.
+State of the patches in `patches/dxbc-spirv/` at the 76236b82 pin:
+- `0001`: upstream 26f0221 fixed the write mask applied twice in `crs` and `setp`, so the patch
+  keeps only the `crs` `.w` guard: a `.w` mask still asserts upstream.
+- `0002`: the report below. Upstream has no equivalent.
+- `0003`: 8654bc6 made `if pN`/`breakp pN` loadable but drops the NOT of `if !pN` and aborts on
+  `breakp pN`; worth its own short report.
+- `0004`: upstream's own f528e1e, one commit after the pin: at 76236b82 ConditionPass folds
+  `a && b` to true when `a` and `b` are the same condition.
 
 ---
 
-**Title:** sm3: crs/setp with partial write masks read uninitialized
-memory; packed I/O declarations assert in dclIoVar
+**Title:** sm3: packed I/O declarations assert in dclIoVar
 
-### 1. `crs` and `setp` with a write mask that isn't a prefix of .xyzw
-
-```
-ps_3_0
-dcl_texcoord0 v0
-mov r0, v0
-mov r1, v0.yzxw
-mov r2, v0
-crs r2.xz, r0, r1        ; also .y, .z, .yz (legal SM3 masks)
-mov oC0, r2
-```
-
-`Converter::handleCrs` and `Converter::handleSetP` push one value per
-written component (packed, in write mask order) into a
-`util::small_vector<ir::SsaDef, 4>`, then call
-`composite(builder, type, components.data(), Swizzle::identity(), writeMask)`,
-which indexes the array **by component**. For `.y` it reads `components[1]`
-of a one-element list; for `.xz` it reads `components[2]` of a
-two-element list. `small_vector`'s inline storage is `aligned_storage` and
-uninitialized, except that the constructor's `u.m_ptr = nullptr` happens
-to zero the first 8 bytes (elements 0 and 1). So, depending on stack
-contents:
-
-- `.y`: a null def: `Assertion failed: (scalar), function composite`
-- `.z`, `.xz`, `.yz`: a stale def, often of a non-arithmetic op:
-  `Assertion failed: (false), function normalizeTypeForConsume`, or
-  **silently** any other SSA value. In one case the store of `r1.z` used
-  the entry point function's def (`CompositeConstruct %364 %main`).
-- `setp` the same for masks such as `.y`, `.xz`, `.yw`; with `.w` in a
-  non-prefix mask element 3 is read uninitialized.
-
-In a generated corpus of 3000 shaders, 820 use `crs r.yz`: 204 abort, 37
-compile to wrong code that reaches an output, and in 579 the final shader
-comes out the same as with the fix: the wrong value is dead code (removed
-by legalization) or coincidentally equal to the right one (gen00745:
-`crs r5.yz, r5, r5` reads the wrong slot, but both are 0). Which of these a
-shader hits depends on stack contents: built with mingw (d9mt's d3d9.dll),
-all 37 of those compiling to wrong code abort instead. With asserts
-compiled out (DXVK release builds), the aborting cases also turn into
-undefined behaviour.
-
-**Fix (0001):** build the result with `buildVector()` from the packed list,
-as `handleDst`, `handleLit`, `handleSinCos` etc. already do. For the masks
-that worked (.x, .xy, .xyz and .xyzw for setp) the emitted IR is identical.
-`crs` has no `.w` result; a mask containing `.w` is invalid D3D9, the patch
-leaves `.w` unwritten instead of reading past the list.
-
-### 2. Several semantics in one I/O register
+### Several semantics in one I/O register
 
 ```
 ps_3_0
@@ -127,21 +74,3 @@ Note for whoever sends it: the d9mt side (vertex input signature: one
 attribute per semantic) is in `driver/d3d9/d3d9_shader_analysis.cpp`. d9mt's front end is extracted
 from DXVK's d3d9 (3.0), so DXVK most likely needs the same one-line change
 if it adopts 0002: check its D3D9ShaderAnalysis::HandleDcl first.
-
----
-
-## Merge notes (d9mt)
-
-- `scripts/sm3_corpus.py` is a copy of the arm64ec branch's file as of its
-  `1d2fdc1^`; arm64ec's `1d2fdc1` ("no crs masks that hit the upstream
-  dxbc-spirv bug") changed it since, so merging arm64ec after this branch
-  conflicts there. With the fix in, the generator can emit every crs mask
-  again (`sm3_ref_test.py --corpus` covers them).
-- arm64ec also edits `scripts/build-driver.sh`, which this branch extends
-  with the `scripts/check-deps.sh` call: expect a textual conflict there.
-- Existing `third_party/dxbc-spirv` checkouts need `scripts/fetch-deps.sh`
-  once (it recognizes checkouts patched by its earlier version); plain
-  copies without `.git` (e.g. a copied tree) need the patches applied by
-  hand (`for p in patches/dxbc-spirv/*.patch; do patch -p1 -d
-  third_party/dxbc-spirv < "$p"; done`); `build-driver.sh` refuses them
-  otherwise.

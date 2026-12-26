@@ -157,8 +157,6 @@ D9MT_FPS_CAP=0 ENGINE=<Wine engine root> WORK=<scratch dir> scripts/perf-abba.sh
   errors, 2 for invalid CLI usage and 3 for an incomplete or invalid comparison, including
   DIRTY, missing/invalid metrics or unpaired results. Failed runs take precedence over 3.
   `perf-abba.sh` passes the comparison status through. Exit 0 is never a guard pass.
-  Unlike the older script, a DIRTY sample now makes the comparison nonzero even when the
-  remaining samples can be described. Callers must explicitly adopt this status contract.
 - For a virtual display, build the benches with `BENCH_INCLUDE=<header>` and wrap the whole
   `perf-abba.sh` call in the display tool (`scripts/build-benches.sh`, `scripts/perf-abba.sh`).
   A virtual display can vanish when the physical display is forced to sleep during a run (#43).
@@ -262,8 +260,7 @@ Alignment pairs, identical-size placebos and randomized layouts can help explain
 microbenchmark effects. They are optional investigations, not certification
 requirements. Alignment does not control data layout; one disappearing gap does not
 prove that a change is free. Within-mode filtering is diagnostic and must accompany the
-unfiltered result because it can remove part of the effect. The former +0.25% flag and
-approximately ±1% microbenchmark merge rules do not apply under this policy.
+unfiltered result because it can remove part of the effect.
 
 ### 2.5 Bimodal benchmarks
 
@@ -356,7 +353,6 @@ parentheses.
 | state cache record cost | The render thread's cost of recording a pipeline (`RESULT state_cache_bench rounds= median_ns= mean_ns=`) | Changes to recording | `test/native/state_cache_test.cpp`: `BENCH_ROUNDS=<n> scripts/test-state-cache.sh`; to compare trees, `perf-abba.sh --native` with one `state_cache_test` per tree |
 | state cache session | A synthetic SWTOR-like session with many pipelines (200 pixel shaders, 400 pipelines): world-phase frame times, compile waits, `STATECACHE` counters | Cold start, prewarm, the pipeline state cache | `test/code_statecache.c` via `scripts/run-statecache-bench.sh` |
 | Representative game workload | A validated game-shaped replay or equivalent supported workload, with separate CPU/GPU-sensitive, tail and cache metrics | Regression guard and speed-only evidence under §2.4; candidate checks under §6 | Open: workload implementation, measurement validity, calibration and accepted guards are pending. No numerical pass is available yet. |
-| `archfirst` | Native Metal 4, no Wine: `check` for correctness, `time` for the hit cost through an `MTL4Archive` vs a compiler with `lookupArchives`, and the miss cost with 1, 8 and 64 archives | Bridge PSO-archive changes | _Open:_ only on the branch `bundle/bridge-s1-pso` |
 
 The guards a change to the submission path runs are listed in
 [docs/g1-early-commit.md](docs/g1-early-commit.md); its `bench_4kw` is `bench_4k` with the 4th
@@ -369,143 +365,29 @@ argument.
 predictable branches on the paths that wait (WaitForResource, the CS sync), none per draw. Set `DXVK_LOG_PATH=<dir>` to get
 them in `<game>_d3d9.log`.
 
-**`STATS`**, once a second (fields in `driver/d3d9/d3d9_stats.h`):
-- `fps`, `ms=avg/p99/max` (Present to Present), `slow33`/`slow50` (frames over 33.4 and 50 ms);
-- per frame: `rp` render encoders, `skip` passes that needed none, `cb` command buffers (G1 prefix
-  commits included), `draws`;
-- attachments: `ld`/`clr`/`ldDc` loads, `st`/`stDc` stores, `rsv` resolves folded into a store,
-  `restore`, `savedMiB` (traffic avoided), `clrFold`/`clrPass`, `attMs` (render-thread time in the
-  attachment optimization, ms per second);
-- compiles: `sh`, `pso`, `wait=count/ms` (render-thread compile waits);
-- `split`, `splitSubmit`, `splitXfer`, `splitClear`, `splitMiB`: pass splits
-  ([docs/gpu-4k.md](docs/gpu-4k.md)); `carried`, `carryRefused`, `carryCap`: G1;
-- `allocMiB` (Metal's allocated size), `att` (`on`, `off`, `live-off`);
-- the front end's flush requests per Present, as `flushed/refused` by why it asked:
-  `flushChunk` (a CS chunk filled up), `flushRt`, `flushDs` (render target and depth-stencil
-  changes), `flushEndScene`, `flushTex` (texture uploads: unlock, managed at draw, UpdateSurface,
-  UpdateTexture), `flushBuf` (buffer uploads: unlock, managed at draw), `flushThrottle` (staging memory), `flushWait` (WaitForResource),
-  `flushQuery`, `flushPresent`, `flushOther` (reset, creation, destruction); `flushCapped`: refused
-  requests above the app profile's `flushCap` or `d3d9.reproducibleCommandStream`'s cap (#127);
-- shader constants per Present and stage (#127): `constVs`/`constPs` as `writes/changed`
-  (SetShaderConstantF/I/B calls applied, and those that changed a value), `upVs`/`upPs` uploads into
-  the constant buffers at draw, `upVsKiB`/`upPsKiB` their bytes, `upVsPadKiB`/`upPsPadKiB` the
-  padding in them; `upSpec`/`upSpecKiB` the spec data's uploads and bytes, and `upWrap` the wraps
-  of those rings (the app profile's `constUploadAlign16` packs them at 16 bytes instead of 256);
-- `splitMiBSubmit`, `splitMiBXfer`, `splitMiBClear`, `splitMiBOther`: `splitMiB` by the reason the
-  split's previous pass ended, as `split=` is classified (the four add up to `splitMiB`; #80);
-- the clear paths per frame (#127): `clrOpen` (full-surface clears that ended an open pass, the
-  target's or not), `clrPending` (folded clears that got a pass of their own because nothing drew there; also in
-  `clrPass`), `clrViewFull` (color clears through the part-surface path whose rect covers the whole mip
-  level: a pass of their own), `clrRect` (part-surface color clears: a scissored draw), `clrRectDs`
-  (part-surface depth/stencil clears: a draw), `clrRectDsIn` (of them, those drawn inside the open
-  pass under the app profile's `inpassClear`, #129; the rest end the pass), `visitKept` (visits to other
-  targets that only cleared them, across which the open pass stayed open, `keepPassOverClearVisit`),
-  `dsDrop` (passes that left their unused depth-stencil out, `dropUnusedDepthAttachment`);
-- the lock waits, as the second's totals: `lockCs` and `lockGpu` as `count/ms` (buffer Locks that
-  found the CS thread behind the buffer's last use, and those that found the GPU still had it
-  after the flush and the sync; what the Lock found when it checked, with the whole call's time), `lockStatic` (of those, static buffers: DEFAULT pool, WRITEONLY without DYNAMIC),
-  `demoted` (static buffers that went from direct mapping to staging), `readWait` as `count/ms`
-  (readbacks that found the CS thread or the GPU not done). The first line also holds the waits before the first Present. A buffer
-  on the staging path waits at Lock only for a pending readback (`ProcessVertices`): its cost is
-  the upload at Unlock (`flushBuf`) and the pass that upload ends (`splitXfer`).
+**`STATS`**, once a second: frame rate and times, and per frame the render encoders, command buffers,
+draws, attachment loads and stores, pass splits ([docs/gpu-4k.md](docs/gpu-4k.md)), flush requests by
+origin, constant uploads and clear paths, plus the second's compile and lock waits. **`ELIG`** follows
+it with the draw and vertex stream call counts. `driver/d3d9/d3d9_stats.h` is the field reference for
+these two and for the lines up to `HINT` below.
 - **No GPU time**: MTL4 command buffers don't report it. Use the **Metal HUD**
   (`MTL_HUD_ENABLED=1`) for GPU time and for *Direct* vs *Composited* presentation, the check for
   every present-path change.
 
-**`CAUSE`**, after `STATS` with the same `t=` (fields in `driver/d3d9/d3d9_stats.h`): what the pass
-splits come from. Exact totals of the second, not per frame: divide by `frames=`, the render
-thread's frames, as `STATS` does. Fields that are zero are left out, and a long line goes on in
-another `CAUSE` line of the same `t=`.
-- `<cause>=seen/closed/splits/bytes`: how often it happened, the passes with an encoder it ended, the
-  splits whose only cause it was, and the bytes those load.
-  - `sub…`: submits, `seen` being the serials they advanced. By the front end's origins (`subChunk`,
-    `subRt`, `subDs`, `subEndScene`, `subTex`, `subBuf`, `subThrottle`, `subWait`, `subQuery`,
-    `subPresent`, `subOther`), then `subInit` (the initializer), `subDrawable` (Present's own submit,
-    also when the present is skipped) and `subCarried` (a carried flush completing at its pass's end);
-  - `xfer…`: direct encodes: `xferBuf` and `xferTex` (uploads), `xferCopy`, `xferBlit`, `xferResolve`,
-    `xferReadback`, `xferMips`, `xferInitBuf`, `xferRestore`, `xferScale`;
-  - `clr…`: `clrColor` and `clrDs` (full-surface), `clrRectColor` and `clrRectDs` (part-surface, with a
-    pass of their own);
-  - `initTex` (a new attachment's first clear), `clrView` (`clrViewFull`), `foldResolve` (a resolve
-    folded into the pass it ends) and `none` (a view or target change, a vertex fence, the end of a
-    clear's own pass);
-  - `mixSubmit`, `mixXfer`, `mixClear`, `mixOther`: splits with several causes, under the first class
-    that is among them. So `sub…` plus `mixSubmit` is `splitSubmit`, `xfer…` plus `mixXfer` is
-    `splitXfer`, `clr…` without `clrView` plus `mixClear` is `splitClear`, and all of them are `split`;
-    the bytes add up to `splitMiBSubmit` and the others in the same way.
-- `carryPrefix`: command buffers committed before a carried pass, which advance no serial.
-- `shape<Color|Ds><Full|Rect>[Tex]<Open|Pend>`: every clear, by aspect, whole surface or a rect,
-  whether the image can be sampled (`Tex`), and whether a pass was open (`Pend`: pending targets, or
-  none).
-- `inpass[Tex]<Open|Pend>`: part-surface depth/stencil clears drawn inside their pass
-  (`clrRectDsIn`). `reject<Why>`: the others, by the first reason that held (`Disabled`, `Sealed`,
-  `Query`, `NoPass`, `Feedback`, `OtherTarget`, `Format`, `View`, `Sampled`, `Pipeline`). Both
-  together, like the `shapeDsRect…` fields together, are `STATS`'s `clrRectDs` (there per frame), not
-  this line's cause `clrRectDs`. `inpassThenSampled` and `rejectThenSampled`: of each, those whose
-  image a later draw samples before the targets change or the frame ends.
-
-A split is never counted across Present: a pass that closed before the frame's end isn't matched with
-the next frame's first one.
-
-**`COPY`**, after `CAUSE` with the same `t=` and in the same form (fields in `driver/d3d9/d3d9_stats.h`), in
-seconds with buffer copies: which of them ran before the open pass instead of ending it, and why the others
-couldn't.
-- `independent=copies/bytes/splits/reload`: the copy comes from a sealed staging slice, and neither a draw of
-  the pass nor another command since it began uses the destination's backing. `splits` and `reload` (the bytes
-  they load) are those of `xferBuf` with only such copies.
-- `hoisted=copies/bytes`: of those, the vertex and index uploads encoded before the open pass, which has no
-  encoder yet and goes on. They are no `xferBuf`. The splits and reloads left are those of the other fields.
-- `held<Why>`: the others, by the first reason that holds: `Visit` (a pending visit), `Clear` (pending clears),
-  `Closed` (no pass was open), `Sealed` (a folded resolve or an in-pass clear), `Encoder` (the pass already has
-  its encoder), `Source` (not a sealed staging slice), `Read` and `Written` (the destination), `Query`, `Sync`
-  (a fence, an event or a barrier), `Carry` (a carried flush), and for splits `Targets` (the targets changed after
-  the copies). `Written`, `Query`, `Sync` and `Carry` are cautious: the copy had no other reason to wait.
-- `independent` and `held…` together are `hoisted` plus `xferBuf`'s `seen`, and `xferBuf`'s `splits` and bytes. So is each of these groups:
-  `managed`/`poolOther`, `vb`/`ib`/`kindOther`, `first`/`update`, `full`/`partial`, `srcStaged`/`srcOther`,
-  `encoder`/`deferred`; with `Ind` appended, the independent part. A split counts as its first copy.
-- `mixSubmit` and `mixXfer` as `splits/reload/heldSplits/heldReload`: the splits of `CAUSE`'s fields of that name
-  with a buffer copy among their causes, by whether all their copies were independent. Something else ends
-  those passes too, and they are in none of the fields above.
-
-**`CSPACK`**, **`CARRY`** and **`HINT`** follow with the same `t=` and in the same form (exact totals, zero
-fields left out; fields in `driver/d3d9/d3d9_stats.h`). Together they say what fills the CS chunks, why a full
-chunk's hint flushes, and what that flush does to the open pass.
-
-`CSPACK`, from the chunks the CS thread ran:
-- `<family>=commands/bytes`: `draw`, `geometry` (vertex and index buffers, vertex layout, topology),
-  `constants` (constant buffer ranges, push data), `shader`, `texture` (and samplers), `state` (viewport,
-  scissor, blend, depth-stencil, rasterizer), `target` (render targets, clears, discards), `resource` (uploads,
-  copies, resolves, initialization), `control` (flushes, queries, frame markers, Present), `other` (debug
-  labels, and the API tags only `D9MT_PROFILE` records). A command's bytes include the alignment before it and
-  the data appended to it; a draw appended to an open draw command adds bytes, not a command.
-- `<reason>=chunks/unused bytes`, by why the chunk left: `full`, `flush`, `sync` (a wait for the CS thread),
-  `present`, `inject` (the high-priority queue).
-- All bytes, used and unused, are 16384 per chunk. Commands and used bytes are `PROF`'s `csCmds` and `csKiB`;
-  chunks are its `csChunks` plus `csInject` (`inject`). `PROF`'s window is 256 frames, not a second.
-
-`CARRY`, from the back end: `<origin><outcome>=flushes/with a prefix`, a prefix being work recorded before the
-open pass. The origins are those of `CAUSE`'s `sub…`.
-- `Carried` kept the pass open. The others submitted, by the first reason that holds: `NotDeferrable`,
-  `NoCmdBuf` (nothing to submit), `Off` (early commit or the attachment optimization), `Visit` (a pending visit),
-  `NoPass`, `Encoder` (the pass already has its encoder), `Small` (attachments under 8 MiB), `Cap` (the carries
-  of one serial), `FrameDone` (the GPU had finished the earlier frame). So `Carried` also means that the earlier
-  frame was still running, except with `D9MT_EARLY_COMMIT=always`, which doesn't look.
-- `Carried`, `Cap` and `FrameDone` are `STATS`'s `carried`, `carryCap` and `carryRefused` (there per frame), and
-  the prefixes of `Carried` are `carryPrefix`. An origin's other outcomes, without `NoCmdBuf`, are the `seen` of
-  its `sub…`, except for submits the back end makes itself: `subCarried`, and Present's in `subDrawable`.
-
-`HINT`, from the front end, with `presents=` instead of `frames=`: `<origin><verdict>=requests/promoted/chunks/pending`,
-the origins of `flush<Origin>`. `promoted` counts weak hints evaluated as the strong one refused before them;
-`chunks` (CS chunks since the last flush) and `pending` (submissions not completed) are sums, so divide them by
-the requests.
-- Flushed: `AcceptStrong` (enough chunks for a strong hint), `AcceptLowPending` (fewer than two submissions
-  pending), `AcceptChunkDelta` (more pending, enough chunks for them), `Forced` (not a hint). `AcceptExplicit`
-  and `AcceptCost` don't occur: d9mt sends no such hint and no cost.
-- Refused: `RefuseNoChunk`, `RefuseCap` (the type is above the flush cap), `RefuseHeld` (`frameFlushPacing`),
-  `RefuseStrongDelta` and `RefuseWeakDelta` (too few chunks for the hint), `RefuseBacklog` (too few for the
-  submissions pending).
-- Per origin, the first group is `flush<Origin>`'s `flushed` and the second its `refused`; `RefuseCap` is
-  `flushCapped`.
+The lines below follow `STATS` with the same `t=`. They hold exact totals of the second, not per
+frame, and leave out fields that are zero:
+- **`CAUSE`**: what each pass split comes from (submits, transfers, clears, view changes), how often each
+  cause happened and the bytes the splits load, every clear by shape, and why part-surface depth/stencil
+  clears weren't drawn inside their pass. Splits are never matched across Present: a pass that closed
+  before the frame's end isn't compared with the next frame's first one.
+- **`COPY`**, in seconds with buffer copies: which of them ran before the open pass instead of ending it,
+  and why the others couldn't. The verdicts `Written`, `Query`, `Sync` and `Carry` are cautious: the copy
+  had no other reason to wait.
+- **`CSPACK`**: what fills the CS chunks, by command family, and why each chunk left.
+- **`CARRY`**: what became of each flush in the back end, by origin. `Small` means attachments under 8 MiB.
+  `Carried` also means that the earlier frame was still running, except with
+  `D9MT_EARLY_COMMIT=always`, which doesn't look.
+- **`HINT`**: why each flush hint of the front end was accepted or refused.
 
 **`STAGING`**, after `STATS` with the same `t=`, in seconds that charged the staging window
 (`driver/d3d9/d3d9_staging_stats.h`): what the staging throttle (`flushThrottle`, HITCH's `throttle`)
@@ -585,7 +467,8 @@ plus `D9MT_PROFILE_INSTRUMENT=1`).
 **Lifetime and GPU faults**: `D9MT_LIFETIME_CHECK=1` aborts at the first texture released before
 the GPU is past the command buffer that uses it (`D9MT-LIFETIME`), `=log` only logs; drawables are
 logged as `D9MT-LIFETIME drawable` and never abort (`driver/backend/mtl_lifetime.h`). The GPU
-canary (on by default) marks the present copy and every fourth other command buffer, logs
+canary (on by default) marks every command buffer that presents, scaled and MetalFX presents
+included, and of the others every fourth, only after 250 ms without a canary. It logs
 `D9MT-GPU-CANARY: on` once it works, and `D9MT-GPU-LOST` for a marked command buffer the GPU
 discarded after a page fault (the first 20, then a summary at most every 10 s), so it samples
 rather than sees every loss; macOS itself only logs `IOGPUMetalError` in its unified log. Use both
@@ -620,9 +503,8 @@ doesn't apply.
    prewarm take the registry's mutex; `getSync` waits for its build without a limit; a draw
    waits for a pending compile as long as it takes unless `d9mt.pipelineWaitBudgetMs` is set
    (off by default, ignored without compile workers) (`driver/backend/mtl_pso_cache.h`;
-   `docs/configuration.md`, *Pipeline wait budget*). _Open:_ when a pipeline-archive flush holds the archive lock, a
-   build on the bridge bundle (`bundle/bridge-s1-pso`) falls back to a compiler without the
-   serializer instead of waiting; that is not on `main` yet.
+   `docs/configuration.md`, *Pipeline wait budget*). A build that starts while a pipeline-archive
+   flush holds the archive lock waits for the flush.
 5. **Hash word by word, not byte by byte.** The PSO key hash went from a byte-wise FNV-1a over the
    whole key (about 314 ns a lookup) to xxHash64's round over 8-byte words in four lanes (49 ns):
    psobench blend −47 %, with the a64 control at −47 % too (#34; [docs/pso-key-hash.md](docs/pso-key-hash.md)).

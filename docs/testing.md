@@ -12,7 +12,7 @@ exceptions:
 
 - `code_sm3_ref` and `code_statecache` aren't part of the suite. Their own runners are
   `scripts/sm3_ref_test.py` and `scripts/run-statecache-bench.sh`.
-- `code_readback` ends after one frame and `code_updatetex` after two, on every side.
+- `code_readback` ends after one frame, on every side.
 - `code_frontbuffer` reads the presented frame back with `GetFrontBufferData` and prints a `FAIL`
   line per wrong pixel.
 - `code_mtlock` isn't deterministic. Its frames differ between two runs of the same commit
@@ -117,7 +117,7 @@ only when a step doesn't run, never on a difference or a timing). Every set buil
 No Wine or GPU needed, from the repo root:
 
 ```bash
-scripts/run-native-tests.sh   # the 15 host clang++ tests in test/native/; never starts Wine
+scripts/run-native-tests.sh   # the host tests in test/native/; never starts Wine
 scripts/test-upload-copy.sh   # UploadPerDrawData's own clamp and copy, under ASan/UBSan
 scripts/test-query-getdata.sh # a TIMESTAMPFREQ query answers GetData with S_OK at once, under ASan/UBSan
 scripts/test-sampler-lod-bias.sh # the sampler LOD bias and createSampler's own fill, under ASan/UBSan
@@ -126,17 +126,12 @@ scripts/test-arm64ec-parity.sh # the NEON paths of ARM64EC builds give the SSE p
 ```
 
 `scripts/run-native-tests.sh` builds and runs every `test/native/*_test.cpp` that
-needs only the host's clang++ (each source's first lines give its own command) and the tests that
-build themselves (`test/native/*.sh`, `test/native/*/run.sh`), and
-names the runner of each test it skips, among them `state_cache_test`
-(`scripts/test-state-cache.sh`), `arm64ec_parity_test` (`scripts/test-arm64ec-parity.sh`), `pso_key_hash_test` (`scripts/test-pso-key-hash.sh`),
-`upload_copy_test` (`scripts/test-upload-copy.sh`), `query_getdata_test` (`scripts/test-query-getdata.sh`), `sampler_lod_bias_test` (`scripts/test-sampler-lod-bias.sh`),
-`wait_resource_test` (`scripts/test-wait-resource.sh`), `fatal_log_test`
-(`scripts/test-fatal-log.sh`, a mingw program it builds and runs under Wine), `rt_sample_wine_test`
-(`scripts/test-rt-sample.sh`, the same, on an Apple Silicon Mac), and `lifetime_check_test`,
-`submission_retire_test` and `submission_tracker_test`, which are mingw programs run
-by hand under Wine (the build line is in each source). A test in neither list fails
-the run, and so does any failing or unbuildable test (exit status 1).
+needs only the host's compiler (each source's first lines give its own command) and the
+tests that build themselves (`test/native/*.sh`, `test/native/*/run.sh`), and names the
+runner of each test it skips. Three of those, `lifetime_check_test`,
+`submission_retire_test` and `submission_tracker_test`, are mingw programs run by hand
+under Wine (the build line is in each source). A test in neither list fails the run,
+and so does any failing or unbuildable test (exit status 1).
 
 `copy_split_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the driver's own draws, buffer
 copies and pass ends against a fake encoder, with `D9MT_PROFILE` off and on: which copies are encoded before the
@@ -178,33 +173,17 @@ directory.
 
 `scripts/test-air-versions.sh` (after `scripts/build-bridge.sh`; needs Xcode's
 metal toolchain and an LLVM 15 `llvm-dis`: `LLVM_DIS`, or
-`ninja -C toolchains/llvm-build llvm-dis`) compiles the AIR corpus through
-d9mtair for each AIR target (`D9MT_AIR_MACOS`, `D9MT_AIR_LEGACY`). Targets 26
-and 27: the metallib container (file version, header OS, every VERS) and the
-bitcode (triple, `air.version`, `air.language_version`, datalayout) must equal
-what Apple's toolchain writes for that macOS (`xcrun metal
--mmacosx-version-min=<os>.0` and `metallib` on a probe shader; a newer VERS
-makes Metal reject every game shader). Legacy 26 and 27: the fields 0.1.7
-wrote, VERS 2.9 on 27 included. Unset gives this Mac's mode. With
-`OLD_LOOPBACK=<build/airlib of a d9mt 73511be tree>` it also requires legacy
-output byte-identical to that build's (the AIR target PR's acceptance check;
-later codegen changes legacy bitcode on purpose).
+`ninja -C toolchains/llvm-build llvm-dis`) checks that the metallibs and bitcode
+d9mt writes for each AIR target carry the versions Apple's toolchain writes for that
+macOS. Its header lists the targets and fields.
 
-`scripts/test-air-forms.sh` (same needs) checks the AIR built-in forms
-contract: `air/tests/forms/inventory.txt` lists every intrinsic declaration
-AirBuilder can emit and every `"air.…` literal in its source (a new emitter
-without an entry fails); each form's fixture (`air/tests/forms/gen_ir.cpp`
-IR through `airlib_loopback --ir`, or an SM3 corpus shader) must declare it,
-with the same normalized signature Apple's compiler gives the
-`forms.metal` group for it, for targets 26 and 27.
+`scripts/test-air-forms.sh` (same needs) checks the AIR built-in forms contract:
+every intrinsic declaration AirBuilder can emit is in `air/tests/forms/inventory.txt`
+and equals Apple's. A new emitter without an entry fails.
 
-`scripts/test-air-invariance.sh` (same needs) checks position invariance:
-every vertex shader of the AIR corpus carries exactly the form Apple's
-compiler writes for `[[position, invariant]]` with `-fpreserve-invariance`
-(the floating-point function attributes, the instructions' fast-math flags,
-`air.invariant`, `fast_math_disable` even under `D9MT_AIR_FASTMATH=1`), and
-with `D9MT_AIR_INVARIANT=0` Apple's form without it; pixel shaders keep the
-form without invariance in every mode. `test/code_invariant.c` draws one
+`scripts/test-air-invariance.sh` (same needs) checks position invariance: every
+vertex shader has the form Apple's compiler writes for `[[position, invariant]]`, and
+pixel shaders don't change. Its header lists the modes. `test/code_invariant.c` draws one
 mesh twice with two vertex shaders that share the position expression (the
 second with unrelated outputs and scheduling), the second pass with
 `D3DCMP_EQUAL`, and counts the pixels that fail it (must be 0).
@@ -212,21 +191,8 @@ second with unrelated outputs and scheduling), the second pass with
 vertices a frame through a 4-bone skinning vertex shader into 640x360.
 
 `scripts/test-air-cache-lineage.sh` (after `scripts/build-bridge.sh`) checks the
-AIR cache's identity (ADR-0006) on scratch caches, without Wine: the AIR codegen
-id ignores an object's SDK version stamp but not a byte of its code, a warm run
-hits every entry, a foreign table is dropped, and, when the build's id has a
-lineage that adopts a predecessor table, that table is adopted on macOS 27 with
-every row kept and every compile a hit (also next to a stray table), merged into
-a new table that already holds rows, left whole while another process holds the
-write lock (that session runs without the cache) and adopted by the next start,
-and dropped under `D9MT_AIR_MACOS=26`. The four AIR targets (26, 27, legacy
-26, legacy 27) get four distinct cache terms and four tables, and 0.1.5.1's
-table is dropped, not adopted. Position invariance off is in the key: on one
-cache, the driver's flags with invariance on, then off, then on give a forced
-compile's outputs each time, the third run hits every entry, and invariance
-off changes every vertex shader's metallib and no pixel shader's.
-`OLD_BRIDGE=<the predecessor's winemetal.so>` makes the predecessor table with
-that bridge itself and compares it row by row first.
+AIR cache's identity, tables and lineage ([ADR-0006](adr/0006-air-cache-keyed-on-codegen.md))
+on scratch caches, without Wine. Its header lists the cases and `OLD_BRIDGE`.
 
 For the portable PSO archive health checks, run
 `cc -std=gnu11 bridge/tests/pso_health_test.c -o build/pso_health_test && build/pso_health_test`
@@ -234,17 +200,8 @@ after creating `build/`. On a Mac, run `D9MT_PSO_HEALTH=1 scripts/test-compile-m
 and compare the cold and warm [archive reports](configuration.md#pso-archive-diagnostics).
 
 `scripts/test-pso-partition.sh` (after `scripts/build-bridge.sh`; no Wine) checks the
-PSO archives' partition, `os-<build>-<gpu>-c<identity>-t<T>`: this build's
-identity and AIR target, 0.1.7's and other identities' directories removed,
-two starts keeping the directory, the same directory with `D9MT_AIR_CACHE=0`,
-four targets in four directories, two live processes on one base keeping each
-other's partitions (leases in `<base>/.locks`), a lineaged codegen id (a copy
-of the bridge carrying 0.1.5.1's) keeping its predecessor's directory, a
-malformed id removing nothing, and links (a linked partition refused, a linked
-stale one unlinked itself, nothing behind a link touched), a session killed
-at exit after the call of the bridge's `DLL_PROCESS_DETACH` keeping its
-archive, and Metal's own temporaries (`<UUID>.metallib`) removed once older
-than 600 s (#191). Every start's harness must exit 0.
+PSO archives' partition, `os-<build>-<gpu>-c<identity>-t<T>`: which directory a start
+uses, which ones it removes, its leases, links and FIFOs. Its header lists the cases.
 
 `scripts/run-air-diff.sh` follows `D9MT_AIR_MACOS`, `D9MT_AIR_LEGACY` and
 `D9MT_AIR_INVARIANT` (`0`: `air_compiler --no-invariance`): its
@@ -318,29 +275,10 @@ t's flat values from vertex t+1, Metal would take the hub of the expanded
 `(0, t+1, t+2)`; non-indexed fans follow once the fan index rotation lands,
 #170), and points have nothing to interpolate.
 
-`test/code_depth_bias.c` checks `D9MT_DEPTH_BIAS_VS` (the constant depth bias in
-the vertex shader, #163): one frame renders about 150 cells into a 2048x1536
-target, 1x and then 4x MSAA, and prints a `D9MT-DEPTHBIAS` line per checked
-pixel and a summary per pass. The cells cover:
-- the bias at several depths, both signs, mixed w, slope plus constant;
-- reduced and degenerate viewports, the k guard;
-- the depth range contract: the biased depth isn't clamped to a reduced viewport
-  range, before or after the slope term, per sample or per vertex;
-- coverage at the near and far planes, the six user clip planes, wireframe,
-  the guard band, negative and near-zero w;
-- the shader's arithmetic domain;
-- lines and points, pixel shaders writing depth, fixed function, transitions.
-
-The file's header explains the expected values and the runs: switch on, every gating
-line ok; switch off, equal to the base build; `D9MT_DEPTH_BIAS_TEST_UNHOOK=1`;
-and the `no_depthbias` run. Every line carries the raw resolved pixel (`px=`), so
-the cross-run comparisons compare bytes, not only the colour class. Fixture checks
-(the 4x depth margin, asserted at start-up, and the automatic coverage samples)
-report `fixture-FAIL`, never a driver result. The domain rows (Q, J) draw triangles
-with a vertex at w = 2^126 or 2^127, which the M5 Max doesn't rasterize at all: each
-has a witness cell, the same geometry without a bias, and where the witness stays
-empty its lines read `norast` and count as neither ok nor FAIL (red in such a cell
-is still a FAIL: the bias added coverage).
+`test/code_depth_bias.c` checks `D9MT_DEPTH_BIAS_VS` (the constant depth bias in the vertex
+shader, #163): one frame renders its cells at 1x and then 4x MSAA and prints a
+`D9MT-DEPTHBIAS` line per checked pixel and a summary per pass. The file's header explains the
+runs, the expected values, the `px=` column and what `fixture-FAIL` and `norast` mean.
 
 `scripts/test-compile-mt.sh` runs the compile-path concurrency tests (with
 ThreadSanitizer) against the built bridge.
@@ -352,8 +290,8 @@ the Phase A runs and libraries the `COMPILE` lines count (only the drawn pixel s
 also runs in the hash suite like any other.
 `scripts/test-present-ring.sh` runs `present_ring_test` (the bridge's presented-time ring
 behind the `SCREEN` line, `bridge/unix/present_ring.h`) under ThreadSanitizer; its plain build
-runs in `scripts/run-native-tests.sh`. The scripts under `scripts/run-*`
-and `scripts/dump-verify.sh` drive the D3D9 test programs in `test/` under a
+runs in `scripts/run-native-tests.sh`. `scripts/run-apitrace.sh` and
+`scripts/dump-verify.sh` drive the D3D9 test programs in `test/` under a
 CrossOver bottle (`CX` and `BOTTLE` must be set).
 
 ## Hang test
@@ -379,9 +317,9 @@ and `metal-probe (macos-26)`: their NoMac VMs cost money, and every other run re
 skipped, which `main`'s ruleset accepts. A pull request keeps one run per branch; every commit on `main` gets a run of
 its own that a later push doesn't cancel. Its jobs:
 
-- `lint` runs actionlint over the workflows, Depot's included, and classifies pull requests for
-  docs-only changes (`*.md`, `docs/`, `LICENSE*`, `THIRD_PARTY_NOTICES*`,
-  `.gitignore`). `shellcheck` over `scripts/` isn't part of it yet: the tree
+- `lint` runs actionlint over the workflows, Depot's included, `scripts/check-switches.py` and its
+  test, and classifies pull requests for docs-only changes (`*.md`, `docs/`, `LICENSE*`,
+  `THIRD_PARTY_NOTICES*`, `.gitignore`). `shellcheck` over `scripts/` isn't part of it yet: the tree
   has 17 warnings under `shellcheck -S warning`.
 - `linux-tests` runs on `ubuntu-24.04` everything that needs no Apple tool, no Wine and no GPU,
   with clang: `scripts/run-native-tests.sh`, then `scripts/run-test-scripts.sh portable` and
@@ -427,10 +365,8 @@ its own that a later push doesn't cancel. Its jobs:
     runner's prefix; no program runs. `ci/gpu/run.sh probe` must end with exit status 3 there:
     the hosted runner has no Metal 4.
   - `test-perf-abba.sh` runs on `main`, by hand, and on a pull request that changes it,
-    `perf-abba.sh` or `perf-compare.py`, as a step that doesn't block yet: its cases depend on the
-    caller's environment, and 5 fail on a hosted runner. Two are the "two callers" cases (the
-    caller's `OLDPWD` or `SHLVL` reaches the run). Three are the `RUN_WRAPPER` cases with
-    `nice -n 3`: the runner's shell runs at nice -10, and the test expects a caller at nice 0.
+    `perf-abba.sh` or `perf-compare.py`, as a step that doesn't block: its cases depend on the
+    caller's environment.
   - `test-build-deps.sh` with `BUILD=1` (five x64 driver builds) runs only in a run
     by hand with `full=true`.
 - `metallib-load` (by hand only) runs on `nomac`, an ephemeral NoMac VM with macOS 26 and Xcode 27. It takes the
@@ -477,12 +413,9 @@ it. What the hosted device does show is whether a macOS version loads a metallib
 pipeline from it.
 
 The job summary shows the build's AIR codegen id. The runner builds its own LLVM with
-`scripts/build-llvm-unixside.sh`. The id hashes `CODEGEN_OBJS` in the array's order, and
-`scripts/build-bridge.sh` lists the array's globs in byte order, whatever the locale of the shell
-that starts it. (A plain glob sorts by the locale's collation: under macOS 27's `en_US.UTF-8`,
-the runner's default, the same files in the glob's order gave `ea71911c…`.) The runner's id of
-`83abcf1`'s code is `25fc2491…`, the id the 0.1.8 release build recorded on another Mac with
-another Xcode. No step compares the id with a recorded one.
+`scripts/build-llvm-unixside.sh`. The id hashes the files of `CODEGEN_OBJS` in byte order,
+whatever the locale of the shell that starts the build. No step compares the id with a
+recorded one.
 
 The summary and the `codegen-digests` artifact also list the id's parts: the digest
 `scripts/air-codegen-id.py` gives each object and each LLVM archive of `CODEGEN_OBJS`
@@ -493,7 +426,5 @@ in the workflow has to follow.
 
 ## Benchmarks
 
-The benchmarks are in `test/perf/` (bindbench, perdrawbench, churnbench,
-psobench, bench_draws, bench_upload, bench_getdata, bench_fps_cap) and
-`test/bench_4k.c`; `scripts/build-benches.sh` builds them, and
-[PERFORMANCE.md](../PERFORMANCE.md) §3 describes each.
+The benchmarks are in `test/perf/` and `test/bench_4k.c`. `scripts/build-benches.sh` builds
+them and lists them in its header; [PERFORMANCE.md](../PERFORMANCE.md) §3 says how to use them.

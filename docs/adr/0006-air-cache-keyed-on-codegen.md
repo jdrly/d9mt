@@ -40,8 +40,9 @@ Jan's requirement for 0.1.6: players keep their shader caches; a release must no
   any file `air-codegen-id.py` doesn't recognize.
 - **Table and key.** The cache identity is the id's first 16 bytes, or the lineage the id is mapped
   to (below). The table is `cache_<(identity's first 8 bytes) ^ (D9MT_AIR_ABI_VERSION << 56) ^
-  (VERS AIR version << 24)>`, the entry key SHA-256(identity, ABI, flags, spec data, entry, IR),
-  as before with the identity in the LC_UUID's place. On open, every other `cache_<n>` table is
+  (T << 24)>`, masked to 63 bits, where T is the whole AIR target term (the bitcode's AIR version,
+  the VERS version and the legacy switch). The entry key is SHA-256(identity, ABI, flags, spec data,
+  entry, IR), as before with the identity in the LC_UUID's place. On open, every other `cache_<n>` table is
   dropped.
 - **Lineages.** `bridge/unix/air_cache_lineage.c` maps an exact codegen id to an earlier build's
   cache identity, so that build's entries keep hitting under their keys. An entry needs evidence
@@ -92,11 +93,6 @@ Jan's requirement for 0.1.6: players keep their shader caches; a release must no
 - **Migrate 0.1.5.1's entries lazily** (look up a miss in the old table under the old key, copy it
   over). It costs a second lookup on every miss, writes every entry again and keeps two tables;
   a rename does it once, in one transaction.
-
-## Open questions
-
-- The app's release build (swtor-on-mac `scripts/build-d9mt.sh`) doesn't check
-  `air-codegen-id.txt` yet.
 
 ## Implementation status as of 2026-10-30
 

@@ -75,13 +75,6 @@ target other GPUs and other games than SWTOR on Apple's GPUs.
 - **Match the exe by hash or version.** Rejected: every game patch would drop SWTOR's tuning until
   d9mt learned the new hash.
 
-## Open questions
-
-- Which tuning goes behind the `swtor` app profile first. This record adds none: today both app
-  profiles hold the same values, so no game behaves differently.
-- Whether SWGL gets an app profile of its own: answered by [ADR-0010](0010-swg-app-profile.md),
-  it does.
-
 ## Implementation status as of 2026-12-03
 
 `driver/mtl/mtl_app_profile.h` (the struct, the exe match, the override), read once by
@@ -107,6 +100,7 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   discard point, since the game resolves the surface after `EndScene`;
 - `dropUnusedDepthAttachment` (C8): a pass none of whose draws uses depth or stencil leaves its
   depth-stencil out (createPassEncoder, decided at the pass's end);
+- `sceneScale`: allows [scene scaling](../gpu-4k.md#scene-scaling), which `D9MT_SCENE_SCALE` turns on;
 - `foldDepthResolve`: an MSAA depth-stencil resolve of the open pass's depth-stencil becomes that
   pass's store action (`attachDepthResolve`), so the colour resolve that follows still folds too and
   no sample is loaded again. Metal wants the same store action on depth and stencil when both
