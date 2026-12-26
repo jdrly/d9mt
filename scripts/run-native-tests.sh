@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-native-tests.sh — the native unit tests (test/native/*_test.cpp, and the scripts
+# run-native-tests.sh: the native unit tests (test/native/*_test.cpp, and the scripts
 # test/native/*.sh and test/native/*/run.sh that build their own) that build and run with the
 # host C++ compiler (clang++ on macOS; clang++ or g++ on Linux): no Wine, no GPU, no game. Every
 # other test there gets a named skip with the script or environment that runs it; a test in neither
@@ -298,6 +298,8 @@ python3 -I test/native/up_texmap_oom_extract.py driver "$OUT/up_texmap_oom_test.
 host up_texmap_oom_test -I "$OUT/up_texmap_oom_test.src" test/native/up_texmap_oom_test.cpp
 host up_texmap_oom_test_asan -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/up_texmap_oom_test.src" test/native/up_texmap_oom_test.cpp
 python3 -I test/native/presenter_handoff_extract.py driver/backend/mtl_presenter_impl.cpp driver/d3d9/d3d9_swapchain.cpp "$OUT/presenter_handoff_test.src" || exit 1
+python3 -I test/native/format_caps_extract.py driver "$OUT/format_caps_test.src" || exit 1
+host format_caps_test -g -Wno-missing-braces -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/format_caps_test.src" test/native/format_caps_test.cpp driver/mtl/mtl_format.cpp
 host presenter_handoff_test -g -O1 -fsanitize=thread -I "$OUT/presenter_handoff_test.src" test/native/presenter_handoff_test.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp
 host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp

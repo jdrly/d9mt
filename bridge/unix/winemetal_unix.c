@@ -4612,8 +4612,9 @@ d9mt_vis_of(NSView *view) {
 }
 
 /* Clears the slot, so a view that is handed out again registers anew. The block
- * runs after the one that registered the observers, and the view stays until they are gone. Not a dispatch_sync: the main thread can be
- * waiting for the thread that releases the view. */
+ * runs after the one that registered the observers, and the view stays until
+ * they are gone. Not a dispatch_sync: the main thread can be waiting for the
+ * thread that releases the view. */
 static void
 d9mt_vis_release(NSView *view) {
   D9mtVisibility *vis = objc_getAssociatedObject(view, &g_vis_key);

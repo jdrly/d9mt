@@ -142,6 +142,8 @@ namespace dxvk {
   }
 
   inline MtlSamplerMipFilter DecodeMipFilter(D3DTEXTUREFILTERTYPE Filter) {
+    if (Filter == D3DTEXF_NONE)
+      return MtlSamplerMipFilter::NotMipmapped;
     return Filter > D3DTEXF_POINT ? MtlSamplerMipFilter::Linear : MtlSamplerMipFilter::Nearest;
   }
 
@@ -154,6 +156,26 @@ namespace dxvk {
       case D3DTADDRESS_MIRRORONCE: return MtlSamplerAddressMode::MirrorClampToEdge;
       default:                     return MtlSamplerAddressMode::Repeat;
     }
+  }
+
+  // Metal has three border colours: the nearest one.
+  inline MtlBorderColor DecodeBorderColor(D3DCOLOR Color) {
+    auto distance = [Color] (int32_t rgb, int32_t a) {
+      int32_t sum = 0;
+      for (uint32_t shift = 0; shift < 32; shift += 8) {
+        const int32_t d = int32_t((Color >> shift) & 0xffu) - (shift == 24 ? a : rgb);
+        sum += d * d;
+      }
+      return sum;
+    };
+
+    const int32_t transparent = distance(0, 0);
+    const int32_t black       = distance(0, 255);
+    const int32_t white       = distance(255, 255);
+
+    if (transparent <= black && transparent <= white)
+      return MtlBorderColor::TransparentBlack;
+    return black <= white ? MtlBorderColor::OpaqueBlack : MtlBorderColor::OpaqueWhite;
   }
 
   MtlCompareFunction DecodeCompareOp(D3DCMPFUNC Func);

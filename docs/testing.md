@@ -13,6 +13,8 @@ exceptions:
 - `code_sm3_ref` and `code_statecache` aren't part of the suite. Their own runners are
   `scripts/sm3_ref_test.py` and `scripts/run-statecache-bench.sh`.
 - `code_readback` ends after one frame and `code_updatetex` after two, on every side.
+- `code_frontbuffer` reads the presented frame back with `GetFrontBufferData` and prints a `FAIL`
+  line per wrong pixel.
 - `code_mtlock` isn't deterministic. Its frames differ between two runs of the same commit
   because of thread timing, so a pull request compares it with an A/A run of base instead of
   requiring identical frames (#117, [gpu-4k.md](gpu-4k.md) §8). Its own runner is

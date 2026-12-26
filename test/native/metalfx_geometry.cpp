@@ -94,10 +94,21 @@ static void testFit() {
         0, 1, UINT32_MAX, UINT32_MAX - 2, false);
   for (auto width : {1920u, 3240u}) {
     dxvk::MtlOffset3D dst[2], src[2];
-    fx::blitBoxes({300, 0, 3240, 2160}, width, width * 2 / 3, dst, src);
+    fx::blitBoxes({300, 0, 3240, 2160}, {0, 0, width, width * 2 / 3}, dst, src);
     assert(dst[0].x == 300 && dst[0].y == 0 && dst[1].x == 3540 && dst[1].y == 2160);
     assert(src[0].x == 0 && src[1].x == int32_t(width));
   }
+
+  auto checkClamp = [](int32_t l, int32_t t, int32_t r, int32_t b, dxvk::MtlRect want) {
+    const auto got = fx::clampRect(l, t, r, b, 800, 600);
+    assert(got.x == want.x && got.y == want.y && got.width == want.width && got.height == want.height);
+  };
+  checkClamp(0, 0, 800, 600, {0, 0, 800, 600});
+  checkClamp(100, 50, 500, 350, {100, 50, 400, 300});
+  checkClamp(-10, -10, 900, 700, {0, 0, 800, 600});
+  checkClamp(700, 500, 900, 700, {700, 500, 100, 100});
+  checkClamp(800, 0, 900, 600, {0, 0, 800, 600});  // nothing of the image: all of it
+  checkClamp(500, 0, 100, 600, {0, 0, 800, 600});
 }
 
 static void testPool() {

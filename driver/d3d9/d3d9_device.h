@@ -4,6 +4,7 @@
 #include "../cs/dxvk_cs.h"
 
 #include "d3d9_ds_discard.h"
+#include "d3d9_fan_indices.h"
 #include "d3d9_flush_pacing.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
@@ -961,8 +962,6 @@ namespace dxvk {
     void MarkTextureBindingDirty(IDirect3DBaseTexture9* texture);
 
     void MarkTextureWritten(D3D9CommonTexture* pResource);
-
-    bool SamplerUsesBorderColor(DWORD Sampler) const;
 
     HRESULT STDMETHODCALLTYPE SetRenderTargetInternal(
             DWORD              RenderTargetIndex,

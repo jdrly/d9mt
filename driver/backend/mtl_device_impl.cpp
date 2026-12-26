@@ -832,6 +832,9 @@ namespace dxvk::backend {
   }
 
   bool MtlDeviceImpl::supportsFormat(MtlFormat format, MtlUsage usage) const {
+    if ((usage & MtlUsage::RenderTarget) && (lookupFormatInfo(format)->flags & MtlFormatFlagCompressed))
+      return false;
+
     return format != MtlFormat::Invalid;
   }
 

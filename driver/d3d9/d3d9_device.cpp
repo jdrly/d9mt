@@ -16,7 +16,6 @@
 #include "d3d9_monitor.h"
 #include "d3d9_names.h"
 #include "d3d9_format_helpers.h"
-#include "d3d9_fan_indices.h"
 
 #include "../mtl/mtl_device.h"
 #include "../mtl/mtl_pfv.h"
@@ -4822,10 +4821,6 @@ namespace dxvk {
     m_textureSlotTracking.textureDirty |= 1u << StateSampler;
     UpdateTextureBitmasks(StateSampler, combinedUsage);
 
-    if ((!oldTexture || !newTexture || oldTexture->Desc()->Format != newTexture->Desc()->Format)
-      && SamplerUsesBorderColor(StateSampler))
-        m_textureSlotTracking.samplerStateDirty |= 1u << StateSampler;
-
     return D3D_OK;
   }
 
@@ -7798,12 +7793,6 @@ namespace dxvk {
     m_samplerBindCount++;
 
     const D3D9CommonTexture* tex = GetCommonTexture(m_state.textures[Sampler]);
-    const bool srgb = m_state.samplerStates[Sampler][D3DSAMP_SRGBTEXTURE] & 0x1;
-
-    Rc<MtlTextureView> imageView;
-
-    if (tex && SamplerUsesBorderColor(Sampler))
-      imageView = tex->GetSampleView(srgb);
 
     EmitCs<CsFamily::Texture>([this,
       cSlot       = Sampler,
@@ -7811,7 +7800,6 @@ namespace dxvk {
       cIsCube     = tex && tex->IsCube(),
       cIsMultiMip = tex && (tex->Desc()->MipLevels > 1u),
       cIsDepth    = bool(m_textureSlotTracking.depth & (1u << Sampler)),
-      cView       = std::move(imageView),
       cBindId     = m_samplerBindCount
     ] (MtlContext* ctx) {
       MtlSamplerKey key = { };
@@ -7826,6 +7814,11 @@ namespace dxvk {
         key.addressU = DecodeAddressMode(cState.addressU);
         key.addressV = DecodeAddressMode(cState.addressV);
         key.addressW = DecodeAddressMode(cState.addressW);
+
+        if (key.addressU == MtlSamplerAddressMode::ClampToBorderColor
+         || key.addressV == MtlSamplerAddressMode::ClampToBorderColor
+         || key.addressW == MtlSamplerAddressMode::ClampToBorderColor)
+          key.borderColor = DecodeBorderColor(cState.borderColor);
       }
 
       key.compareEnable = cIsDepth;
@@ -7950,15 +7943,6 @@ namespace dxvk {
       if (GetCommonTexture(m_state.textures[i]) == pResource)
         m_textureSlotTracking.textureDirty |= 1u << i;
     }
-  }
-
-
-  bool D3D9DeviceEx::SamplerUsesBorderColor(DWORD Sampler) const {
-    const auto& sampler = m_state.samplerStates[Sampler];
-
-    return sampler[D3DSAMP_ADDRESSU] == D3DTADDRESS_BORDER
-        || sampler[D3DSAMP_ADDRESSV] == D3DTADDRESS_BORDER
-        || sampler[D3DSAMP_ADDRESSW] == D3DTADDRESS_BORDER;
   }
 
 
