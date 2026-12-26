@@ -37,6 +37,7 @@ namespace dxvk {
       return m_align;
     }
 
+    /// Null, with nothing changed, when there is no memory the CPU can write.
     void* Alloc(MtlDeviceSize size);
 
     template<typename T>
@@ -75,7 +76,7 @@ namespace dxvk {
 
     StreamCommand*        m_streamCmd = nullptr;
 
-    Rc<MtlAllocation> CreateBuffer();
+    bool CreateBuffer();
 
     void SetupStreamCommand(
             MtlDeviceSize       Offset,

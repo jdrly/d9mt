@@ -3222,7 +3222,7 @@ namespace dxvk {
     uint32_t vertexCount    = GetVertexCount(PrimitiveType, PrimitiveCount);
 
     HRESULT hr = UploadPerDrawData(StartVertex, vertexCount, firstIndex, 0,
-      baseVertexIndex, &dynamicSysmemVBOs, nullptr);
+      baseVertexIndex, &dynamicSysmemVBOs, nullptr, nullptr);
     if (unlikely(FAILED(hr)))
       return hr;
 
@@ -3280,20 +3280,27 @@ namespace dxvk {
     bool dynamicSysmemIBO = false;
 
     uint32_t indexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
-    const UINT apiStartIndex = StartIndex;
-
-    HRESULT hr = UploadPerDrawData(MinVertexIndex, NumVertices, StartIndex, indexCount,
-      BaseVertexIndex, &dynamicSysmemVBOs, &dynamicSysmemIBO);
-    if (unlikely(FAILED(hr)))
-      return hr;
 
     // Metal has no fan: the draw reads the expanded list, the bound index buffer
     // comes back with the next draw (#187).
     const bool isFan = PrimitiveType == D3DPT_TRIANGLEFAN;
+    fan::Source fan;
     if (unlikely(isFan)) {
-      hr = BindIndexedFanAsList(apiStartIndex, PrimitiveCount, indexCount);
-      if (unlikely(FAILED(hr)) || !indexCount)
+      fan = GetIndexedFan(StartIndex, PrimitiveCount);
+      if (unlikely(!fan.count))
+        return D3D_OK;
+    }
+
+    HRESULT hr = UploadPerDrawData(MinVertexIndex, NumVertices, StartIndex, indexCount,
+      BaseVertexIndex, &dynamicSysmemVBOs, &dynamicSysmemIBO, isFan ? &fan : nullptr);
+    if (unlikely(FAILED(hr)))
+      return hr;
+
+    if (unlikely(isFan)) {
+      hr = BindIndexedFanAsList(fan);
+      if (unlikely(FAILED(hr)))
         return hr;
+      indexCount = 3u * fan.count;
       StartIndex = 0u;
     }
 
@@ -3530,6 +3537,7 @@ namespace dxvk {
       0,
       baseVertexIndex,
       &dynamicSysmemVBOs,
+      nullptr,
       nullptr
     );
     if (unlikely(FAILED(hr)))
@@ -5941,13 +5949,15 @@ namespace dxvk {
           UINT                    NumIndices,
           INT&                    BaseVertexIndex,
           bool*                   pDynamicVBOs,
-          bool*                   pDynamicIBO
+          bool*                   pDynamicIBO,
+          fan::Source*            pFan
   ) {
     const uint32_t usedBuffersMask = (m_state.vertexDecl != nullptr ? m_state.vertexDecl->GetStreamMask() : ~0u) & static_cast<uint32_t>(m_vbSlotTracking.bound);
     bool dynamicSysmemVBOs = usedBuffersMask == m_vbSlotTracking.uploadPerDraw;
 
     D3D9CommonBuffer* ibo = GetCommonBuffer(m_state.indices);
-    bool dynamicSysmemIBO = NumIndices != 0 && ibo != nullptr && (ibo->DoPerDrawUpload() || CanOnlySWVP());
+    // A fan's draw reads its list, never the bound indices.
+    bool dynamicSysmemIBO = NumIndices != 0 && pFan == nullptr && ibo != nullptr && (ibo->DoPerDrawUpload() || CanOnlySWVP());
 
     *pDynamicVBOs = dynamicSysmemVBOs;
 
@@ -6044,7 +6054,14 @@ namespace dxvk {
       return D3D_OK;
     }
 
-    auto upSlice = AllocUPBuffer(totalUpBufferSize);
+    MtlDeviceSize upBufferSize = totalUpBufferSize;
+    MtlDeviceSize fanOffset = 0;
+    if (unlikely(pFan != nullptr)) {
+      fanOffset = align(upBufferSize, CACHE_LINE_SIZE);
+      upBufferSize = fanOffset + pFan->listSize();
+    }
+
+    auto upSlice = AllocUPBuffer(upBufferSize);
     if (unlikely(upSlice.mapPtr == nullptr))
       return D3DERR_OUTOFVIDEOMEMORY;
 
@@ -6118,48 +6135,66 @@ namespace dxvk {
       FirstIndex = 0;
     }
 
+    if (unlikely(pFan != nullptr))
+      BindFanList(*pFan, upSlice.slice.subSlice(fanOffset, pFan->listSize()),
+        reinterpret_cast<uint8_t*>(upSlice.mapPtr) + fanOffset);
+
     return D3D_OK;
   }
 
 
-  HRESULT D3D9DeviceEx::BindIndexedFanAsList(
+  fan::Source D3D9DeviceEx::GetIndexedFan(
           UINT                    StartIndex,
-          UINT                    PrimitiveCount,
-          uint32_t&               IndexCount) {
-    IndexCount = 0u;
+          UINT                    PrimitiveCount) const {
+    fan::Source fan = { };
 
     D3D9CommonBuffer* ibo = GetCommonBuffer(m_state.indices);
     if (unlikely(ibo == nullptr))
-      return D3D_OK;
+      return fan;
 
     // The CPU copy holds what the app wrote by now; index buffers have no GPU writes.
     const Rc<MtlAllocation> mapped = ibo->GetMappedSlice();
     if (unlikely(mapped == nullptr || mapped->mapPtr == nullptr))
-      return D3D_OK;
+      return fan;
 
-    const uint32_t indexSize = ibo->Desc()->Format == D3D9Format::INDEX16 ? 2u : 4u;
-    const uint64_t offset    = uint64_t(StartIndex) * indexSize;
-    const uint64_t size      = ibo->Desc()->Size;
-    const uint32_t count     = fan::triangles(PrimitiveCount,
-      offset < size ? (size - offset) / indexSize : 0u);
-    if (unlikely(!count))
-      return D3D_OK;
+    fan.indexSize = ibo->Desc()->Format == D3D9Format::INDEX16 ? 2u : 4u;
+    const uint64_t offset = uint64_t(StartIndex) * fan.indexSize;
+    const uint64_t size   = ibo->Desc()->Size;
+    fan.count = fan::triangles(PrimitiveCount,
+      offset < size ? (size - offset) / fan.indexSize : 0u);
+    if (likely(fan.count))
+      fan.src = reinterpret_cast<const uint8_t*>(mapped->mapPtr) + offset;
+    return fan;
+  }
 
-    auto upSlice = AllocUPBuffer(MtlDeviceSize(count) * 3u * indexSize);
-    if (unlikely(upSlice.mapPtr == nullptr))
-      return D3DERR_OUTOFVIDEOMEMORY;
 
-    fan::expand(upSlice.mapPtr,
-      reinterpret_cast<const uint8_t*>(mapped->mapPtr) + offset, count, indexSize);
+  void D3D9DeviceEx::BindFanList(
+          fan::Source&            Fan,
+          MtlBufferSlice&&        Slice,
+          void*                   pMapped) {
+    fan::expand(pMapped, Fan.src, Fan.count, Fan.indexSize);
 
     EmitCs<CsFamily::Geometry>([
-      cBufferSlice = std::move(upSlice.slice),
-      cIndexType   = DecodeIndexType(ibo->Desc()->Format)
+      cBufferSlice = std::move(Slice),
+      cIndexType   = Fan.indexSize == 2u ? MtlIndexType::Uint16 : MtlIndexType::Uint32
     ](MtlContext* ctx) mutable {
       ctx->bindIndexBuffer(std::move(cBufferSlice), cIndexType);
     });
     m_dirty.set(D3D9DeviceDirtyFlag::IndexBuffer);
-    IndexCount = 3u * count;
+    Fan.bound = true;
+  }
+
+
+  HRESULT D3D9DeviceEx::BindIndexedFanAsList(
+          fan::Source&            Fan) {
+    if (Fan.bound)
+      return D3D_OK;
+
+    auto upSlice = AllocUPBuffer(Fan.listSize());
+    if (unlikely(upSlice.mapPtr == nullptr))
+      return D3DERR_OUTOFVIDEOMEMORY;
+
+    BindFanList(Fan, std::move(upSlice.slice), upSlice.mapPtr);
     return D3D_OK;
   }
 
@@ -6472,11 +6507,11 @@ namespace dxvk {
 
 
   template<D3D9ShaderType ShaderType>
-  void D3D9DeviceEx::UpdateShaderConstants() {
+  bool D3D9DeviceEx::UpdateShaderConstants() {
     auto& constants = m_consts[uint32_t(ShaderType)];
 
     if (!constants.dirty)
-      return;
+      return true;
 
     auto shader = ShaderType == D3D9ShaderType::VertexShader
       ? GetCommonShader(m_state.vertexShader)
@@ -6518,6 +6553,9 @@ namespace dxvk {
         m_constCounts.noteUpload(uint32_t(ShaderType), staticBytes, staticSize);
 
       auto staticData = buffer.Alloc(staticSize);
+      if (unlikely(staticData == nullptr))
+        return false;
+
       auto staticOffset = 0u;
 
       if (!dynamicSize) {
@@ -6559,6 +6597,9 @@ namespace dxvk {
         m_constCounts.noteUpload(uint32_t(ShaderType), dynamicBytes, dynamicSize);
 
       copyArgs.floatBuffer = buffer.Alloc(dynamicSize);
+      if (unlikely(copyArgs.floatBuffer == nullptr))
+        return false;
+
       copyArgs.floatBufferSize = dynamicSize;
       copyArgs.constFloatApi = m_state.vsConsts->fConsts;
 
@@ -6571,13 +6612,16 @@ namespace dxvk {
     }
 
     constants.dirty = false;
+    return true;
   }
 
 
-  void D3D9DeviceEx::UpdateClipPlanes() {
-    m_dirty.clr(D3D9DeviceDirtyFlag::ClipPlanes);
-
+  bool D3D9DeviceEx::UpdateClipPlanes() {
     auto dst = GetConstantBuffer(CbvIndex::VSClipPlanes).AllocTyped<D3D9ClipPlane>(caps::MaxClipPlanes);
+    if (unlikely(dst == nullptr))
+      return false;
+
+    m_dirty.clr(D3D9DeviceDirtyFlag::ClipPlanes);
 
     uint32_t clipPlaneCount = 0u;
     for (uint32_t i = 0; i < caps::MaxClipPlanes; i++) {
@@ -6595,6 +6639,7 @@ namespace dxvk {
 
     if (m_specData.setClipPlaneCount(clipPlaneCount))
       m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
+    return true;
   }
 
 
@@ -8075,13 +8120,15 @@ namespace dxvk {
     if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::AlphaTestState)))
       BindAlphaTestState();
 
-    if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::ClipPlanes)))
-      UpdateClipPlanes();
+    // A failed constant upload keeps its dirty state, so the next draw tries it again.
+    if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::ClipPlanes)) && unlikely(!UpdateClipPlanes()))
+      return D3DERR_OUTOFVIDEOMEMORY;
 
     UpdatePointMode(PrimitiveType == D3DPT_POINTLIST);
 
     if (likely(UseProgrammableVS())) {
-      UpdateShaderConstants<D3D9ShaderType::VertexShader>();
+      if (unlikely(!UpdateShaderConstants<D3D9ShaderType::VertexShader>()))
+        return D3DERR_OUTOFVIDEOMEMORY;
 
       if (likely(!CanSWVP())) {
         uint32_t boolConstants = m_state.vsConsts->bConsts[0]
@@ -8093,15 +8140,16 @@ namespace dxvk {
         if (m_specData.setVsBoolConstants(boolConstants))
           m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
       }
-    } else {
-      UpdateFixedFunctionVS();
+    } else if (unlikely(!UpdateFixedFunctionVS())) {
+      return D3DERR_OUTOFVIDEOMEMORY;
     }
 
     if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::InputLayout)))
       BindInputLayout();
 
     if (likely(UseProgrammablePS())) {
-      UpdateShaderConstants<D3D9ShaderType::PixelShader>();
+      if (unlikely(!UpdateShaderConstants<D3D9ShaderType::PixelShader>()))
+        return D3DERR_OUTOFVIDEOMEMORY;
 
       uint32_t boolConstants = m_state.psConsts->bConsts[0]
         & m_consts[uint32_t(D3D9ShaderType::PixelShader)].shaderConstantsInfo.boolMask;
@@ -8131,9 +8179,11 @@ namespace dxvk {
       m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
 
     if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::SharedPixelShaderData))) {
-      m_dirty.clr(D3D9DeviceDirtyFlag::SharedPixelShaderData);
-
       auto data = GetConstantBuffer(CbvIndex::PSShared).AllocTyped<D3D9SharedPS>(1u);
+      if (unlikely(data == nullptr))
+        return D3DERR_OUTOFVIDEOMEMORY;
+
+      m_dirty.clr(D3D9DeviceDirtyFlag::SharedPixelShaderData);
 
       for (uint32_t i = 0; i < caps::TextureStageCount; i++) {
         data->Stages[i].Constant = m_state.textureStages[i][DXVK_TSS_CONSTANT];
@@ -8173,8 +8223,8 @@ namespace dxvk {
       });
     }
 
-    if (m_dirty.test(D3D9DeviceDirtyFlag::SpecializationEntries))
-      BindSpecConstants();
+    if (m_dirty.test(D3D9DeviceDirtyFlag::SpecializationEntries) && unlikely(!BindSpecConstants()))
+      return D3DERR_OUTOFVIDEOMEMORY;
 
     if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::VertexBuffers) && UploadVBOs)) {
       for (uint32_t i = 0; i < caps::MaxStreams; i++) {
@@ -8795,7 +8845,7 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::UpdateFixedFunctionVS() {
+  bool D3D9DeviceEx::UpdateFixedFunctionVS() {
     bool hasPositionT    = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT);
     bool hasBlendWeight  = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasBlendWeight);
     bool hasBlendIndices = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasBlendIndices);
@@ -8840,13 +8890,15 @@ namespace dxvk {
     }
 
     if (m_dirty.test(D3D9DeviceDirtyFlag::FFVertexData)) {
-      m_dirty.clr(D3D9DeviceDirtyFlag::FFVertexData);
-
       auto WorldView    = m_state.transforms[GetTransformIndex(D3DTS_VIEW)] * m_state.transforms[GetTransformIndex(D3DTS_WORLD)];
       auto NormalMatrix = tryInverse(WorldView).value_or(Matrix4(1.0f));
       auto Projection   = m_state.transforms[GetTransformIndex(D3DTS_PROJECTION)];
 
       auto data = GetConstantBuffer(CbvIndex::VSFixedFunction).AllocTyped<D3D9FixedFunctionVS>(1u);
+      if (unlikely(data == nullptr))
+        return false;
+
+      m_dirty.clr(D3D9DeviceDirtyFlag::FFVertexData);
       data->WorldView    = WorldView;
       data->NormalMatrix = NormalMatrix;
       data->InverseView  = transpose(inverse(m_state.transforms[GetTransformIndex(D3DTS_VIEW)]));
@@ -8931,19 +8983,23 @@ namespace dxvk {
     }
 
     if (m_dirty.test(D3D9DeviceDirtyFlag::FFVertexBlend) && vertexBlendMode == D3D9FF_VertexBlendMode_Normal) {
-      m_dirty.clr(D3D9DeviceDirtyFlag::FFVertexBlend);
-
       uint32_t matrixCount = m_isSWVP && indexedVertexBlend
         ? D3D9MaxVertexBlendTransformsSw
         : D3D9MaxVertexBlendTransformsHw;
 
       auto data = GetConstantBuffer(CbvIndex::VSVertexBlendData).AllocTyped<Matrix4>(matrixCount);
+      if (unlikely(data == nullptr))
+        return false;
+
+      m_dirty.clr(D3D9DeviceDirtyFlag::FFVertexBlend);
 
       for (uint32_t i = 0; i < matrixCount; i++) {
         data[i] = m_state.transforms[GetTransformIndex(D3DTS_VIEW)] *
           m_state.transforms[GetTransformIndex(D3DTS_WORLDMATRIX(i))];
       }
     }
+
+    return true;
   }
 
 
@@ -9852,14 +9908,17 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::BindSpecConstants() {
-    m_dirty.clr(D3D9DeviceDirtyFlag::SpecializationEntries);
-
+  bool D3D9DeviceEx::BindSpecConstants() {
     auto& buffer = GetConstantBuffer(CbvIndex::SpecData);
     auto specCbv = buffer.AllocTyped<D3D9SpecData>(1u);
+    if (unlikely(specCbv == nullptr))
+      return false;
+
+    m_dirty.clr(D3D9DeviceDirtyFlag::SpecializationEntries);
     *specCbv = m_specData;
     if (unlikely(hitch::g_enabled))
       m_constCounts.noteSpecUpload(align(sizeof(D3D9SpecData), buffer.GetAlignment()));
+    return true;
   }
 
 

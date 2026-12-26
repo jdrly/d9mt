@@ -16,10 +16,11 @@ Writes the driver's own definitions, unchanged, each with a #line back to its so
   init_texture.inc   InitTexture (d3d9/d3d9_initializer.cpp)
   up_fill.inc        GetUPDataSize, GetUPBufferSize and FillUPVertexBuffer (d3d9/d3d9_device.h)
   bind_dirty.inc     PrepareDraw's rebinding of the vertex and index buffers (d3d9/d3d9_device.cpp)
-  device.inc         the four draws, UploadPerDrawData, BindIndexedFanAsList, AllocUPBuffer, LockImage and
-                     GetRenderTargetData (d3d9/d3d9_device.cpp)
+  device.inc         the four draws, UploadPerDrawData, the indexed fan's three functions, AllocUPBuffer, LockImage
+                     and GetRenderTargetData (d3d9/d3d9_device.cpp)
+  constants.inc      D3D9ConstantBuffer (d3d9/d3d9_constant_buffer.h and .cpp)
 Each anchor must occur exactly once, or nothing is compiled and it exits 2. It also fails when a caller of
-AllocUPBuffer, UploadPerDrawData or BindIndexedFanAsList goes on after a failure.
+AllocUPBuffer, UploadPerDrawData, BindIndexedFanAsList or a constant buffer's Alloc goes on after a failure.
 """
 import pathlib
 import re
@@ -80,10 +81,11 @@ def main():
         "Rc<MtlBuffer> MtlDeviceImpl::createBuffer(", "Rc<MtlAllocation> MtlDeviceImpl::renameBuffer("))
 
     # Without the includes: the test has no Windows headers.
-    allocator = [Source(drv / f"dxvk/dxvk_allocator.{e}") for e in ("h", "cpp")]
-    for a in allocator:
-        a.lines = ["" if l.startswith(("#include", "#pragma")) else l for l in a.lines]
-    write("allocator.inc", *(a.text(0, len(a.lines) - 1) for a in allocator))
+    for name, path in (("allocator.inc", "dxvk/dxvk_allocator"), ("constants.inc", "d3d9/d3d9_constant_buffer")):
+        both = [Source(drv / f"{path}.{e}") for e in ("h", "cpp")]
+        for s in both:
+            s.lines = ["" if l.startswith(("#include", "#pragma")) else l for l in s.lines]
+        write(name, *(s.text(0, len(s.lines) - 1) for s in both))
     header, pool = Source(drv / "util/util_unmap.h"), Source(drv / "util/util_unmap.cpp")
     write("memory_file.inc",
           header.block("struct DxvkMemoryFileStats {"),
@@ -111,14 +113,15 @@ def main():
     write("device.inc", device.blocks(
         *(f"{api}{f}(" for f in ("DrawPrimitive", "DrawIndexedPrimitive", "DrawPrimitiveUP", "DrawIndexedPrimitiveUP",
                                  "GetRenderTargetData")),
-        "HRESULT D3D9DeviceEx::UploadPerDrawData(", "HRESULT D3D9DeviceEx::BindIndexedFanAsList(",
+        "HRESULT D3D9DeviceEx::UploadPerDrawData(", "fan::Source D3D9DeviceEx::GetIndexedFan(",
+        "void D3D9DeviceEx::BindFanList(", "HRESULT D3D9DeviceEx::BindIndexedFanAsList(",
         "D3D9BufferSlice D3D9DeviceEx::AllocUPBuffer(", "HRESULT D3D9DeviceEx::LockImage("))
 
     text = "\n".join(device.lines)
     for call, count, check in (
             (r"= AllocUPBuffer\(", 4, r"\s*if \(unlikely\(upSlice\.mapPtr == nullptr\)\)\s*return D3DERR_OUTOFVIDEOMEMORY;"),
             (r"= UploadPerDrawData\(", 3, r"\s*if \(unlikely\(FAILED\(hr\)\)\)\s*return hr;"),
-            (r"= BindIndexedFanAsList\(", 1, r"\s*if \(unlikely\(FAILED\(hr\)\) \|\| !indexCount\)\s*return hr;")):
+            (r"= BindIndexedFanAsList\(", 1, r"\s*if \(unlikely\(FAILED\(hr\)\)\)\s*return hr;")):
         name = call[2:-2]
         calls = list(re.finditer(call, text))
         if len(calls) != count or len(re.findall(rf"(?<!::)\b{name}\(", text)) != count:
@@ -126,6 +129,12 @@ def main():
         for m in calls:
             if not re.match(check, text[text.index(";\n", m.end()) + 2:]):
                 fail(f"the {name} caller at line {text.count(chr(10), 0, m.start()) + 1} goes on after a failure")
+    constants = list(re.finditer(r"([\w.]+) = [^;\n]*\.Alloc(?:Typed<\w+>)?\([^;]*;\n", text))
+    if len(constants) != 7:
+        fail(f"{len(constants)} callers of a constant buffer's Alloc, expected 7")
+    for m in constants:
+        if not re.match(rf"\s*if \(unlikely\({re.escape(m[1])} == nullptr\)\)\s*return (false|D3DERR_OUTOFVIDEOMEMORY);", text[m.end():]):
+            fail(f"the constant buffer caller at line {text.count(chr(10), 0, m.start()) + 1} goes on after a failure")
 
 
 main()

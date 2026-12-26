@@ -652,7 +652,7 @@ namespace dxvk::backend {
     Rc<MtlAllocationImpl> storage = new MtlAllocationImpl();
     storage->owned = WmtBuffer::adopt(handle);
     storage->handle.buf = MtlObjectHandle(handle);
-    storage->mapPtr = bufferInfo.memory.get();
+    storage->mapPtr = bufferInfo.memory.get_accessible_or_null();
     storage->hostMem = hostMem;
     storage->gpuAddress = bufferInfo.gpu_address;
     storage->size = impl->size;
