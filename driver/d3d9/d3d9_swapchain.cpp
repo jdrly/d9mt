@@ -586,9 +586,11 @@ namespace dxvk {
     if (unlikely(m_backBuffers.empty()))
       return D3DERR_INVALIDCALL;
 
-    // The front buffer the game sees: after a swapping Present the last image of
-    // the chain, or the extra front buffer. Without one, the back buffer.
-    D3D9Surface* src = GetFrontBuffer().ptr();
+    // Present always shows back buffer 0 and never rotates the chain, so that is
+    // the presented image. Only extraFrontbuffer keeps a copy of it, without swapping.
+    D3D9Surface* src = !SwapWithFrontBuffer() && m_parent->GetOptions()->extraFrontbuffer
+      ? GetFrontBuffer().ptr()
+      : m_backBuffers[0].ptr();
 
     const D3DSURFACE_DESC srcDesc = surfaceDesc(src);
     const D3DSURFACE_DESC dstDesc = surfaceDesc(dst);

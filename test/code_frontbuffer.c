@@ -1,8 +1,9 @@
 /* GetFrontBufferData: the presented frame reaches a SYSTEMMEM surface. The frame is four quarters of
  * different colours; it is read into a surface like the back buffer, into A8R8G8B8, and into a larger
- * one, where it stays unscaled in the top left corner with black around it. Each surface is filled
- * with MAGENTA first, so a call that writes nothing shows. Prints a FAIL line for each pixel that
- * differs. */
+ * one, where it stays unscaled in the top left corner with black around it; and from a swapchain with
+ * two back buffers, which has a front buffer of its own (its window stays hidden). Each surface is
+ * filled with MAGENTA first, so a call that writes nothing shows. Prints a FAIL line for each pixel
+ * that differs. */
 #include "t_common.h"
 
 #define W 640
@@ -23,7 +24,7 @@ static void draw(void) {
   }
 }
 
-static void readFront(const char *what, int w, int h, D3DFORMAT format) {
+static void readFront(const char *what, IDirect3DSwapChain9 *chain, int w, int h, D3DFORMAT format) {
   IDirect3DSurface9 *sys;
   D3DLOCKED_RECT lr;
   T_CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(t_dev, w, h, format, D3DPOOL_SYSTEMMEM, &sys, NULL));
@@ -33,7 +34,8 @@ static void readFront(const char *what, int w, int h, D3DFORMAT format) {
       ((DWORD *)((char *)lr.pBits + (size_t)y * lr.Pitch))[x] = MAGENTA;
   T_CHECK(IDirect3DSurface9_UnlockRect(sys));
 
-  T_CHECK(IDirect3DDevice9_GetFrontBufferData(t_dev, 0, sys));
+  T_CHECK(chain ? IDirect3DSwapChain9_GetFrontBufferData(chain, sys)
+                : IDirect3DDevice9_GetFrontBufferData(t_dev, 0, sys));
 
   T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
   for (int y = 20; y < h; y += 40) {
@@ -50,13 +52,41 @@ static void readFront(const char *what, int w, int h, D3DFORMAT format) {
   IDirect3DSurface9_Release(sys);
 }
 
+static void readTwoBackBuffers(void) {
+  IDirect3DSwapChain9 *chain;
+  IDirect3DSurface9 *back, *old;
+  D3DPRESENT_PARAMETERS pp = { 0 };
+  HWND hidden = CreateWindowA("STATIC", "d9mt_frontbuffer 2", WS_OVERLAPPEDWINDOW, 0, 0, W, H,
+                              NULL, NULL, GetModuleHandleA(NULL), NULL);
+  pp.BackBufferWidth = W;
+  pp.BackBufferHeight = H;
+  pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+  pp.BackBufferCount = 2;
+  pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+  pp.hDeviceWindow = hidden;
+  pp.Windowed = TRUE;
+  T_CHECK(IDirect3DDevice9_CreateAdditionalSwapChain(t_dev, &pp, &chain));
+  T_CHECK(IDirect3DSwapChain9_GetBackBuffer(chain, 0, D3DBACKBUFFER_TYPE_MONO, &back));
+  T_CHECK(IDirect3DDevice9_GetRenderTarget(t_dev, 0, &old));
+  T_CHECK(IDirect3DDevice9_SetRenderTarget(t_dev, 0, back));
+  draw();
+  T_CHECK(IDirect3DDevice9_SetRenderTarget(t_dev, 0, old));
+  T_CHECK(IDirect3DSwapChain9_Present(chain, NULL, NULL, NULL, NULL, 0));
+  readFront("two back buffers", chain, W, H, D3DFMT_A8R8G8B8);
+  IDirect3DSurface9_Release(old);
+  IDirect3DSurface9_Release(back);
+  IDirect3DSwapChain9_Release(chain);
+  DestroyWindow(hidden);
+}
+
 static void frame(int n) {
   draw();
   if (n == 1) {
     t_dev->lpVtbl->Present(t_dev, NULL, NULL, NULL, NULL);   /* not hashed */
-    readFront("X8R8G8B8", W, H, D3DFMT_X8R8G8B8);
-    readFront("A8R8G8B8", W, H, D3DFMT_A8R8G8B8);
-    readFront("larger", BIG_W, BIG_H, D3DFMT_A8R8G8B8);
+    readFront("X8R8G8B8", NULL, W, H, D3DFMT_X8R8G8B8);
+    readFront("A8R8G8B8", NULL, W, H, D3DFMT_A8R8G8B8);
+    readFront("larger", NULL, BIG_W, BIG_H, D3DFMT_A8R8G8B8);
+    readTwoBackBuffers();
     printf("d9mt_frontbuffer: %d failed\n", failed);
     fflush(stdout);
     draw();
