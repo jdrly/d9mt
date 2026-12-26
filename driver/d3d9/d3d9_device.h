@@ -4,6 +4,7 @@
 #include "../cs/dxvk_cs.h"
 
 #include "d3d9_ds_discard.h"
+#include "d3d9_fan_indices.h"
 #include "d3d9_flush_pacing.h"
 #include "d3d9_include.h"
 #include "d3d9_cursor.h"
@@ -809,7 +810,9 @@ namespace dxvk {
     void MarkBufferNeedsUpload(
             D3D9CommonBuffer*       pResource);
 
-    // Fails before it binds anything.
+    // Fails before it binds anything. If it copies vertices for an indexed fan (pFan), it takes the
+    // fan's list from the same allocation and binds it: a second allocation could rename the UP
+    // buffer, and the streams just bound would then read the new backing.
     HRESULT UploadPerDrawData(
             UINT&                   FirstVertexIndex,
             UINT                    NumVertices,
@@ -817,14 +820,24 @@ namespace dxvk {
             UINT                    NumIndices,
             INT&                    BaseVertexIndex,
             bool*                   pDynamicVBOs,
-            bool*                   pDynamicIBO);
+            bool*                   pDynamicIBO,
+            fan::Source*            pFan);
+
+    // The bound index buffer's fan. Its count is 0 when nothing draws.
+    fan::Source GetIndexedFan(
+            UINT                    StartIndex,
+            UINT                    PrimitiveCount) const;
 
     // An indexed fan's triangle list in an UP buffer, bound as the index buffer
-    // (d3d9_fan_indices.h, #187). Its index count is 0 when nothing draws.
+    // (d3d9_fan_indices.h, #187).
+    void BindFanList(
+            fan::Source&            Fan,
+            MtlBufferSlice&&        Slice,
+            void*                   pMapped);
+
+    // BindFanList with an allocation of its own, unless UploadPerDrawData did it.
     HRESULT BindIndexedFanAsList(
-            UINT                    StartIndex,
-            UINT                    PrimitiveCount,
-            uint32_t&               IndexCount);
+            fan::Source&            Fan);
 
 
     void SetupFPU();
@@ -925,10 +938,11 @@ namespace dxvk {
 
     uint8_t DepthBiasDrawBits(D3DPRIMITIVETYPE PrimitiveType);
 
+    // The constant uploads return false, with their state still dirty, when there is no memory.
     template<D3D9ShaderType ShaderType>
-    void UpdateShaderConstants();
+    bool UpdateShaderConstants();
 
-    void UpdateClipPlanes();
+    bool UpdateClipPlanes();
 
     template<typename T>
     void UpdatePushDataBlock(const T& Block);
@@ -948,8 +962,6 @@ namespace dxvk {
     void MarkTextureBindingDirty(IDirect3DBaseTexture9* texture);
 
     void MarkTextureWritten(D3D9CommonTexture* pResource);
-
-    bool SamplerUsesBorderColor(DWORD Sampler) const;
 
     HRESULT STDMETHODCALLTYPE SetRenderTargetInternal(
             DWORD              RenderTargetIndex,
@@ -1446,7 +1458,7 @@ namespace dxvk {
         : GetHelper(m_state.psConsts);
     }
 
-    void UpdateFixedFunctionVS();
+    bool UpdateFixedFunctionVS();
 
     void UpdateFixedFunctionPS();
 
@@ -1460,7 +1472,7 @@ namespace dxvk {
 
     void BindAlphaTestState();
 
-    void BindSpecConstants();
+    bool BindSpecConstants();
 
     // Stamps the DIRECT (use-tracked) buffers the draw just emitted reads:
     // the bound vertex streams and, for indexed draws, the index buffer.

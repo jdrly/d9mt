@@ -29,12 +29,24 @@ namespace dxvk::backend::fx {
     return { 0, (dh - height) / 2, dw, height };
   }
 
-  inline void blitBoxes(MtlRect fit, uint32_t w, uint32_t h,
+  // The part of a w x h image inside a rectangle; the whole image if none is
+  inline MtlRect clampRect(int32_t left, int32_t top, int32_t right, int32_t bottom,
+                           uint32_t w, uint32_t h) {
+    left   = std::max(left, 0);
+    top    = std::max(top, 0);
+    right  = int32_t(std::min(int64_t(right), int64_t(w)));
+    bottom = int32_t(std::min(int64_t(bottom), int64_t(h)));
+    if (left >= right || top >= bottom)
+      return { 0, 0, w, h };
+    return { uint32_t(left), uint32_t(top), uint32_t(right - left), uint32_t(bottom - top) };
+  }
+
+  inline void blitBoxes(MtlRect fit, MtlRect source,
                         MtlOffset3D dst[2], MtlOffset3D src[2]) {
     dst[0] = { int32_t(fit.x), int32_t(fit.y), 0 };
     dst[1] = { int32_t(fit.x + fit.width), int32_t(fit.y + fit.height), 1 };
-    src[0] = {};
-    src[1] = { int32_t(w), int32_t(h), 1 };
+    src[0] = { int32_t(source.x), int32_t(source.y), 0 };
+    src[1] = { int32_t(source.x + source.width), int32_t(source.y + source.height), 1 };
   }
 
   inline float parseSceneScale(const char* value) {

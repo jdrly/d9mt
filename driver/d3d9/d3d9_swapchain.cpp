@@ -26,6 +26,12 @@ namespace dxvk {
           && uint32_t(rect.right) == extent.width && uint32_t(rect.bottom) == extent.height;
     }
 
+    D3DSURFACE_DESC surfaceDesc(D3D9Surface* surface) {
+      D3DSURFACE_DESC desc = { };
+      surface->GetDesc(&desc);
+      return desc;
+    }
+
     // D9MT_FPS_CAP, D9MT_FPS_CAP_ALIGN, D9MT_FPS_CAP_SPIN_US (d3d9_frame_cap.h), read once
     struct FrameCapEnv {
       uint32_t    fps;
@@ -577,11 +583,43 @@ namespace dxvk {
     if (unlikely(m_parent->IsDeviceLost()))
       return D3DERR_DEVICELOST;
 
-    static bool s_errorShown = false;
-    if (!std::exchange(s_errorShown, true))
-      Logger::warn("D3D9SwapChainEx::GetFrontBufferData: PHASE-E stub (no readback)");
+    if (unlikely(m_backBuffers.empty()))
+      return D3DERR_INVALIDCALL;
 
-    return D3D_OK;
+    // Present always shows back buffer 0 and never rotates the chain, so that is
+    // the presented image. Only extraFrontbuffer keeps a copy of it, without swapping.
+    D3D9Surface* src = !SwapWithFrontBuffer() && m_parent->GetOptions()->extraFrontbuffer
+      ? GetFrontBuffer().ptr()
+      : m_backBuffers[0].ptr();
+
+    const D3DSURFACE_DESC srcDesc = surfaceDesc(src);
+    const D3DSURFACE_DESC dstDesc = surfaceDesc(dst);
+
+    if (srcDesc.Format == dstDesc.Format && srcDesc.MultiSampleType == D3DMULTISAMPLE_NONE
+     && srcDesc.Width == dstDesc.Width && srcDesc.Height == dstDesc.Height)
+      return m_parent->GetRenderTargetData(src, dst);
+
+    // Another format, another size or samples to resolve: through a temporary
+    // render target like the destination. The image isn't scaled: it keeps its
+    // size in the top left corner, black around it (as in DXVK).
+    Com<IDirect3DSurface9> temp;
+    HRESULT hr = m_parent->CreateRenderTarget(dstDesc.Width, dstDesc.Height, dstDesc.Format,
+      D3DMULTISAMPLE_NONE, 0, FALSE, &temp, nullptr);
+    if (FAILED(hr))
+      return hr;
+
+    const RECT rect = { 0, 0,
+      LONG(std::min(srcDesc.Width,  dstDesc.Width)),
+      LONG(std::min(srcDesc.Height, dstDesc.Height)) };
+
+    if (UINT(rect.right) != dstDesc.Width || UINT(rect.bottom) != dstDesc.Height) {
+      hr = m_parent->ColorFill(temp.ptr(), nullptr, 0);
+      if (FAILED(hr))
+        return hr;
+    }
+
+    hr = m_parent->StretchRect(src, &rect, temp.ptr(), &rect, D3DTEXF_NONE);
+    return FAILED(hr) ? hr : m_parent->GetRenderTargetData(temp.ptr(), dst);
   }
 
 
@@ -1028,6 +1066,7 @@ namespace dxvk {
       cResolveImage = resolveImage,
       cManaged      = m_wctx->presenter->managedHost(),
       cTarget       = m_wctx->presenter->traceTarget(),
+      cSrcRect      = m_srcRect,
       cFullFrame    = !m_partialCopy && swapImage && coversExtent(m_srcRect, swapImage->info().extent),
       cDevice       = m_device,
       cFrameId      = m_wctx->frameId,
@@ -1096,17 +1135,20 @@ namespace dxvk {
       if (cPresentView != nullptr && cPresentView->image != nullptr && cDrawable.texture != nullptr) {
         const MtlSize src = cPresentView->image->extent;
         const MtlSize dst = cDrawable.texture->extent;
-        const bool sameSize = src.width == dst.width && src.height == dst.height;
+        const MtlRect source = backend::fx::clampRect(cSrcRect.left, cSrcRect.top,
+          cSrcRect.right, cSrcRect.bottom, src.width, src.height);
+        const MtlOrigin from = { int32_t(source.x), int32_t(source.y), 0 };
+        const bool sameSize = source.width == dst.width && source.height == dst.height;
         const bool copy = backend::fx::copyAllowed(cDrawable.framebufferOnly,
           cPresentView->image->format, cDrawable.texture->format);
         MtlRect fit = { 0, 0, dst.width, dst.height };
         WMTFXStatus status = WMTFXInvalid;
         if (sameSize && copy) {
-          written = src.width && src.height;
-          MtlSize extent = { src.width, src.height, 1u };
+          written = source.width && source.height;
+          MtlSize extent = { source.width, source.height, 1u };
           ctx->copyTexture(
             cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
-            cPresentView->image,   MtlSubresourceLayers{ }, MtlOrigin{ }, extent);
+            cPresentView->image,   MtlSubresourceLayers{ }, from, extent);
         } else if (cDrawable.view != nullptr) {
           if (!sameSize && cFullFrame) {
             if (cManaged)
@@ -1116,21 +1158,21 @@ namespace dxvk {
           written = status == WMTFXSuccess;
           if (!written) {
             MtlOffset3D dstBox[2], srcBox[2];
-            backend::fx::blitBoxes(fit, src.width, src.height, dstBox, srcBox);
+            backend::fx::blitBoxes(fit, source, dstBox, srcBox);
             written = ctx->blitTextureView(cDrawable.view, dstBox, cPresentView, srcBox,
               sameSize ? MtlSamplerFilter::Nearest : MtlSamplerFilter::Linear,
               fit.width != dst.width || fit.height != dst.height);
           }
         } else if (copy) {
           MtlSize extent = {
-            std::min(src.width,  dst.width  ? dst.width  : src.width),
-            std::min(src.height, dst.height ? dst.height : src.height),
+            std::min(source.width,  dst.width  ? dst.width  : source.width),
+            std::min(source.height, dst.height ? dst.height : source.height),
             1u };
           if (extent.width && extent.height) {
             written = true;
             ctx->copyTexture(
               cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
-              cPresentView->image,   MtlSubresourceLayers{ }, MtlOrigin{ }, extent);
+              cPresentView->image,   MtlSubresourceLayers{ }, from, extent);
           }
         }
         if (unlikely(cTarget && written))
@@ -1451,7 +1493,7 @@ namespace dxvk {
 
 
   void D3D9SwapChainEx::UpdateWindowedRefreshRate() {
-    if (!m_displayRefreshRateDirty || m_monitor)
+    if (!m_displayRefreshRateDirty)
       return;
 
     m_displayRefreshRate = 0.0;
@@ -1514,6 +1556,7 @@ namespace dxvk {
       return D3DERR_INVALIDCALL;
 
     m_monitor = nullptr;
+    m_displayRefreshRateDirty = true;
 
     if (m_fullscreenWindow == m_window) {
       LONG curStyle   = ::GetWindowLongW(m_window, GWL_STYLE)   & WS_VISIBLE;

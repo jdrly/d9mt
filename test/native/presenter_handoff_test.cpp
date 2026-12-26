@@ -214,10 +214,25 @@ namespace dxvk {
       NSObject_release(sync.drawable);
     }
 
-    template<typename... Args> void copyTexture(Args&&...) { }
+    // How the present task last read the back buffer: the copy's origin and extent, or the blit's
+    // source box ("copy 0,0 100x100").
+    std::string read;
+
+    template<typename Texture, typename Image>
+    void copyTexture(const Texture&, MtlSubresourceLayers, MtlOrigin, const Image&, MtlSubresourceLayers,
+                     MtlOrigin from, MtlSize size) {
+      read = str::format("copy ", from.x, ",", from.y, " ", size.width, "x", size.height);
+    }
     template<typename... Args> void resolveTexture(Args&&...) { }
-    template<typename... Args> bool blitTextureView(Args&&...) { return true; }
-    template<typename... Args> WMTFXStatus presentUpscale(Args&&...) { return WMTFXInvalid; }
+    template<typename Dst, typename Src>
+    bool blitTextureView(const Dst&, const MtlOffset3D[2], const Src&, const MtlOffset3D from[2],
+                         MtlSamplerFilter filter, bool) {
+      read = str::format("blit ", from[0].x, ",", from[0].y, " ", from[1].x - from[0].x, "x", from[1].y - from[0].y,
+        filter == MtlSamplerFilter::Linear ? " linear" : " nearest");
+      return true;
+    }
+    template<typename... Args> WMTFXStatus presentUpscale(Args&&...) { upscales++; return WMTFXInvalid; }
+    uint32_t upscales = 0u;
     template<typename... Args> void drawOverlay(Args&&...) { }
   };
 
@@ -233,6 +248,8 @@ namespace dxvk {
     Context   context;
     Signal    signal;
     uint64_t  frameId = 0u;
+    Rc<MtlTextureView> srcView;          // the back buffer, and the part of it to present
+    struct { int32_t left, top, right, bottom; } cSrcRect = { 0, 0, 100, 100 };
 
     explicit Run(int64_t timeoutUs) : presenter(timeoutUs) { }
 
@@ -244,10 +261,13 @@ namespace dxvk {
       const std::shared_ptr<Overlay> cOverlay;
       const std::shared_ptr<const MtlPresentTarget> cTarget;
       const Rc<MtlTexture> cSrcImage, cResolveImage;
-      const Rc<MtlTextureView> cSrcView, cResolveView;
+      const Rc<MtlTextureView> cSrcView = srcView, cResolveView;
       const int cDevice = 0;
       const uint32_t cParamsW = 100u, cParamsH = 100u;
-      const bool cManaged = false, cFullFrame = true, cBreak = false, cScreenBreak = false;
+      const bool cManaged = false, cBreak = false, cScreenBreak = false;
+      const bool cFullFrame = !srcView || (!cSrcRect.left && !cSrcRect.top
+        && uint32_t(cSrcRect.right) == srcView->image->extent.width
+        && uint32_t(cSrcRect.bottom) == srcView->image->extent.height);
       const double cMinDuration = 0.0;
       const size_t before = context.frames.size();
       auto task = [&] (Context* ctx) {
@@ -428,6 +448,33 @@ static void testHiddenAndFailed() {
   checkSums(l);
 }
 
+// Present's source rectangle: only that part of the back buffer reaches the drawable (100x100),
+// and MetalFX and the whole-image copy are for a whole image.
+static void testSourceRect() {
+  layer::reset();
+  Run run(2000000);
+  Rc<MtlTextureImpl> image = new MtlTextureImpl();
+  image->format = MtlFormat::BGRA8Unorm;
+  Rc<MtlTextureViewImpl> view = new MtlTextureViewImpl();
+  view->image = image;
+  run.srcView = view;
+
+  auto present = [&] (uint32_t w, uint32_t h, int32_t l, int32_t t, int32_t r, int32_t b) {
+    image->extent = { w, h, 1u };
+    run.cSrcRect = { l, t, r, b };
+    run.context.read.clear();
+    run.context.upscales = 0u;
+    layer::answer(true);
+    CHECK(run.frame());
+    return run.context.read;
+  };
+  CHECK(present(100u, 100u, 0, 0, 100, 100) == "copy 0,0 100x100");
+  CHECK(present(200u, 200u, 0, 0, 200, 200) == "blit 0,0 200x200 linear" && run.context.upscales == 1u);
+  CHECK(present(100u, 100u, 10, 20, 60, 70) == "blit 10,20 50x50 linear" && run.context.upscales == 0u);
+  CHECK(present(200u, 200u, 50, 60, 150, 160) == "copy 50,60 100x100");
+  CHECK(present(200u, 200u, 150, 150, 300, 300) == "blit 150,150 50x50 linear");
+}
+
 // Far more stalls than the log limiter lets through: the lines stop, the counts don't.
 static void testSuppressedLogs() {
   layer::reset();
@@ -492,6 +539,7 @@ int main() {
   testRecreateParked();
   testRecreateHidden();
   testHiddenAndFailed();
+  testSourceRect();
   testSuppressedLogs();
   testRaces();
   std::printf("%s (%d failures)\n", g_fail ? "FAILED" : "ok", g_fail);

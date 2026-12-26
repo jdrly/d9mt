@@ -652,7 +652,7 @@ namespace dxvk::backend {
     Rc<MtlAllocationImpl> storage = new MtlAllocationImpl();
     storage->owned = WmtBuffer::adopt(handle);
     storage->handle.buf = MtlObjectHandle(handle);
-    storage->mapPtr = bufferInfo.memory.get();
+    storage->mapPtr = bufferInfo.memory.get_accessible_or_null();
     storage->hostMem = hostMem;
     storage->gpuAddress = bufferInfo.gpu_address;
     storage->size = impl->size;
@@ -832,6 +832,9 @@ namespace dxvk::backend {
   }
 
   bool MtlDeviceImpl::supportsFormat(MtlFormat format, MtlUsage usage) const {
+    if ((usage & MtlUsage::RenderTarget) && (lookupFormatInfo(format)->flags & MtlFormatFlagCompressed))
+      return false;
+
     return format != MtlFormat::Invalid;
   }
 

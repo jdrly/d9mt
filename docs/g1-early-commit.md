@@ -240,8 +240,8 @@ What a carry does:
   is compared with the base's own debug run (the FF ubershader's validation failures in
   `code`/`code_ff` predate this).
 - **(b)** `code_g1_hang` 1–6 pass in all modes. No run may log "still not submitted yet"
-  (a wait on a serial still unsubmitted after a whole 2 s slice): suite.sh, runexe.sh and
-  bench-multi.sh treat it as FAIL.
+  (a wait on a serial still unsubmitted after a whole 2 s slice): `scripts/run-hash-tests.sh`
+  and `scripts/perf-abba.sh` treat it as FAIL.
 - **(c)** Waits on unsubmitted serials (`PROF-UNSUB` lines and PROF `unsubWait=`, with
   D9MT_PROFILE): over the hash suite, G1 default and forced count no more than G1 off, and
   the longest is at base's level (G1 off), never near 2 s. Without a carry they come from the

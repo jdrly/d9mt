@@ -12,6 +12,16 @@
 
 namespace dxvk::fan {
 
+  /// An indexed fan to draw: `count` triangles from the indices at `src`.
+  struct Source {
+    const uint8_t* src;
+    uint32_t       count;
+    uint32_t       indexSize;
+    bool           bound;     ///< its list is in an UP buffer and bound
+
+    uint64_t listSize() const { return uint64_t(count) * 3u * indexSize; }
+  };
+
   /// The triangles an indexed fan draws: `primitives` asked for, `available` indices readable
   /// from its first index. A fan of N triangles reads N + 2 indices; fewer than 3 draw nothing.
   inline uint32_t triangles(uint32_t primitives, uint64_t available) {

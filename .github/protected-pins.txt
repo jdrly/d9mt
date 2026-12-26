@@ -1,0 +1,6 @@
+# Commits whose archive on the pre-release arm64-builds is never pruned (scripts/arm64-prune-list.py):
+# a SWTOR on Mac or SWGL on Mac build downloads it by commit. One full or abbreviated SHA per line.
+# Add a commit before an app pins it and remove it once no app or rollback needs it.
+bb1072f1ecef9f9f9b6543d3c48afadeb8f2c493
+f92d2a0e4d140d4ede56ae59081a0934dfec175c
+d032085b5eeb1c9f60eff4b6b86c2c1b891629f5

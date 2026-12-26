@@ -310,7 +310,8 @@ run_scripts_check() {
   fi
 
   local all_sh=(scripts/*.sh)
-  run_cmd "bash -n" bash -n "${all_sh[@]}"
+  # shellcheck disable=SC2016 # expands in the inner shell; bash -n checks only its first argument
+  run_cmd "bash -n" bash -c 'rc=0; for f; do bash -n "$f" || rc=1; done; exit "$rc"' _ "${all_sh[@]}"
 
   local all_py=(scripts/*.py .github/*.py)
   if [ "${#all_py[@]}" -gt 0 ]; then

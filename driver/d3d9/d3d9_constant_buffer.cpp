@@ -4,6 +4,11 @@
 
 namespace dxvk {
 
+  static bool isUsable(const Rc<MtlAllocation>& storage) {
+    return storage != nullptr && storage->handle && storage->mapPtr != nullptr;
+  }
+
+
   D3D9ConstantBuffer::D3D9ConstantBuffer() {
 
   }
@@ -30,14 +35,18 @@ namespace dxvk {
 
 
   void* D3D9ConstantBuffer::Alloc(MtlDeviceSize size) {
-    if (unlikely(!m_cpuBuffer))
-      m_cpuSlice = CreateBuffer();
+    if (unlikely(!m_cpuBuffer) && !CreateBuffer())
+      return nullptr;
 
     size = align(size, m_align);
 
     if (m_offset + size > m_size) {
+      auto slice = m_cpuBuffer->tryAllocateStorage();
+      if (unlikely(!isUsable(slice)))
+        return nullptr;
+
       m_wraps++;
-      m_cpuSlice = m_cpuBuffer->allocateStorage();
+      m_cpuSlice = std::move(slice);
 
       m_device->EmitCs<CsFamily::Constants>([
         cBinding    = uint32_t(m_kind),
@@ -75,7 +84,7 @@ namespace dxvk {
   }
 
 
-  Rc<MtlAllocation> D3D9ConstantBuffer::CreateBuffer() {
+  bool D3D9ConstantBuffer::CreateBuffer() {
     auto dxvkDevice = m_device->GetDXVKDevice();
 
     MtlBufferCreateInfo bufferInfo;
@@ -83,22 +92,32 @@ namespace dxvk {
     bufferInfo.usage     = m_usage;
     bufferInfo.cpuAccess = m_memType;
     bufferInfo.category  = MtlMemCategory::ConstBuf;
+    bufferInfo.requireHostMemory = true;
+
+    Rc<MtlBuffer> cpuBuffer, gpuBuffer;
 
     if (m_useDma) {
       auto cpuInfo = bufferInfo;
       cpuInfo.usage     = MtlUsage::Staging;
       cpuInfo.cpuAccess = m_memType;
 
-      m_cpuBuffer = dxvkDevice->createBuffer(cpuInfo);
+      cpuBuffer = dxvkDevice->createBuffer(cpuInfo);
 
       auto gpuInfo = bufferInfo;
       gpuInfo.cpuAccess = MtlCpuAccess::None;
 
-      m_gpuBuffer = dxvkDevice->createBuffer(gpuInfo);
+      gpuBuffer = dxvkDevice->createBuffer(gpuInfo);
     } else {
-      m_cpuBuffer = dxvkDevice->createBuffer(bufferInfo);
-      m_gpuBuffer = m_cpuBuffer;
+      cpuBuffer = dxvkDevice->createBuffer(bufferInfo);
+      gpuBuffer = cpuBuffer;
     }
+
+    if (unlikely(cpuBuffer == nullptr || gpuBuffer == nullptr || !isUsable(cpuBuffer->storage())))
+      return false;
+
+    m_cpuBuffer = std::move(cpuBuffer);
+    m_gpuBuffer = std::move(gpuBuffer);
+    m_cpuSlice  = m_cpuBuffer->storage();
 
     m_device->EmitCs<CsFamily::Constants>([
       cBinding  = uint32_t(m_kind),
@@ -108,7 +127,7 @@ namespace dxvk {
       ctx->bindUniformBuffer(cStages, cBinding, std::move(cSlice));
     });
 
-    return m_cpuBuffer->storage();
+    return true;
   }
 
 

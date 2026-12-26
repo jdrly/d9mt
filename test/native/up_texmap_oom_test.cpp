@@ -8,6 +8,8 @@
 //    draw, the UP draws before it read their own bytes, and it works once there is memory;
 //  - a texture that gets no map buffer, or whose data can't be mapped, fails the Lock or the readback with a
 //    null pointer and keeps its data, its readback and its state; the next one works;
+//  - a constant buffer that gets no memory, for its first backing or a wrap, returns null and records nothing;
+//    what it handed out before keeps its bytes, and it works once there is memory;
 //  - without host memory the bridge is never asked for memory Metal would own, and nothing leaks.
 //
 //   scripts/run-native-tests.sh
@@ -260,6 +262,16 @@ namespace dxvk {
   struct Image : MtlTexture { std::vector<std::vector<uint32_t>> mips; };
 
   struct MtlContext {
+    MtlBufferSlice                       constants;   // and what each upload bound, read when the GPU gets to it
+    std::vector<std::vector<uint32_t>>   constantReads;
+    void bindUniformBuffer(MtlStageMask, uint32_t, MtlBufferSlice&& slice) { constants = std::move(slice); }
+    void bindUniformBufferRange(MtlStageMask, uint32_t, MtlDeviceSize offset, MtlDeviceSize size) {
+      auto& r = constantReads.emplace_back(size / 4u);
+      for (size_t i = 0u; i < r.size(); i++)
+        r[i] = read(constants, offset + 4u * i, 4u);
+    }
+    void uploadBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize) { }
+
     struct Stream { MtlBufferSlice slice; uint32_t stride = 0u; };
     std::array<Stream, caps::MaxStreams> streams;
     MtlBufferSlice        indices;
@@ -295,6 +307,12 @@ namespace dxvk {
     }
     void invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& old) {
       CHECK(buffer->storage() != nullptr && old != nullptr);
+      for (auto& s : streams)        // as the backend does: what is bound now reads the new backing
+        if (s.slice.buffer() == buffer)
+          s.slice.refreshStorage();
+      for (auto* s : { &indices, &constants })
+        if (s->buffer() == buffer)
+          s->refreshStorage();
     }
     void resolveTexture(const Rc<MtlTexture>&, const Rc<MtlTexture>&, const MtlResolveRegion&, MtlFormat,
                         MtlResolveMode, MtlResolveMode) { }
@@ -363,6 +381,13 @@ namespace dxvk {
     D3D9Format Format;
     bool IsLockable = true;
     bool isSceneScaled() const { return false; }
+  };
+
+  enum class Tristate : int32_t { Auto = -1, False = 0, True = 1 };
+  struct D3D9SpecData { uint32_t data[16]; };
+  struct D3D9ShaderResourceMapping {
+    enum class CbvIndex : uint32_t { VSClipPlanes, VSFixedFunction, VSVertexBlendData, VSStaticConstants, VSDynamicConstants,
+                                     PSShared, PSStaticConstants, SpecData, Count };
   };
 
   class D3D9DeviceEx;
@@ -462,8 +487,10 @@ namespace dxvk {
     HRESULT DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT);
     HRESULT GetRenderTargetData(IDirect3DSurface9*, IDirect3DSurface9*);
     HRESULT LockImage(D3D9CommonTexture*, UINT, UINT, D3DLOCKED_BOX*, const D3DBOX*, DWORD);
-    HRESULT UploadPerDrawData(UINT&, UINT, UINT&, UINT, INT&, bool*, bool*);
-    HRESULT BindIndexedFanAsList(UINT, UINT, uint32_t&);
+    HRESULT UploadPerDrawData(UINT&, UINT, UINT&, UINT, INT&, bool*, bool*, fan::Source*);
+    fan::Source GetIndexedFan(UINT, UINT) const;
+    void BindFanList(fan::Source&, MtlBufferSlice&&, void*);
+    HRESULT BindIndexedFanAsList(fan::Source&);
     D3D9BufferSlice AllocUPBuffer(MtlDeviceSize size);
 
     const Rc<MtlDevice>& GetDXVKDevice() const { return m_dxvkDevice; }
@@ -517,20 +544,24 @@ namespace dxvk {
     MtlContext context;
     unsigned   uploadsMarked = 0u;
 
-  private:
-    #include "up_fill.inc"
-
     template<CsFamily, typename Cmd> void EmitCs(Cmd&& command) {
       m_commands.push_back([c = std::make_shared<std::decay_t<Cmd>>(std::move(command))] (MtlContext* ctx) { (*c)(ctx); });
     }
     struct CsData { alignas(8) uint8_t args[32]; void* first() { return args; } };
-    template<CsFamily, typename M, typename Cmd> void EmitCsCmd(D3D9CmdType, size_t, Cmd&& command) {
+    template<CsFamily, typename M, typename Cmd> CsData* EmitCsCmd(D3D9CmdType, size_t, Cmd&& command) {
       auto data = std::make_shared<CsData>();
       m_csData = data.get();
       m_commands.push_back([data, c = std::move(command)] (MtlContext* ctx) mutable {
         c(ctx, reinterpret_cast<M*>(data->args), 1u);
       });
+      return m_csData;
     }
+    struct Options { bool constUploadAlign16 = false; Tristate deviceLocalConstantBuffers = Tristate::Auto; } options;
+    const Options* GetOptions() const { return &options; }
+
+  private:
+    #include "up_fill.inc"
+
     struct CsChunk { void* pushData(CsData*, uint32_t) { return nullptr; } void notePush(CsFamily, uint32_t) { } } m_chunk;
 
     D3D9DeviceLock LockDevice() { return { }; }
@@ -629,6 +660,11 @@ namespace dxvk {
     void SyncSharedTexture(D3D9CommonTexture*) { }
   };
 
+}
+
+#include "constants.inc"
+
+namespace dxvk {
   #include "texture.inc"
   #include "init_texture.inc"
   #include "device.inc"
@@ -704,7 +740,7 @@ struct Script {                      // the draws the GPU has to see
   }
 };
 
-static UINT bytesOf(Kind kind) {     // of the first UP allocation of a small draw
+static UINT bytesOf(Kind kind) {     // of a small draw's UP allocation; a per-draw fan's without its list
   switch (kind) {
     case ListUp:         return 12u * kFew;
     case IndexedUp:
@@ -712,12 +748,13 @@ static UINT bytesOf(Kind kind) {     // of the first UP allocation of a small dr
     case FanBound:       return 6u * kFew;
     case ListPerDraw:    return 24u * kFew;
     case IndexedPerDraw: return 8u * kIndexed + 6u * kFew;
-    default:             return 8u * kIndexed + 2u * (kFew + 2u);
+    default:             return 8u * kIndexed;
   }
 }
 
 enum Phase { First, Rollover, Oversized, FanRollover };
 
+// Fail::None: the draws alone, the first of which starts at the phase's boundary.
 static void failedDraw(Kind kind, Phase phase, Fail fail) {
   {
     D3D9DeviceEx dev;
@@ -726,8 +763,6 @@ static void failedDraw(Kind kind, Phase phase, Fail fail) {
     dev.bind(&app.v0, &app.v1, &app.ib);
     dev.setPerDraw(isPerDraw(kind));
     const UINT triangles = phase == Oversized ? kMany : kFew;
-    // An indexed fan of per-draw buffers takes its list after the buffers' copies: that one fails alone.
-    const bool second = kind == FanPerDraw && (phase == Oversized || phase == FanRollover);
 
     // The bound buffers' own draws, before and after the failures: they need no UP memory.
     auto drawBound = [&] {
@@ -740,7 +775,8 @@ static void failedDraw(Kind kind, Phase phase, Fail fail) {
     drawBound();
 
     if (phase != First) {
-      // UP draws that are still to run. A rollover starts with less left than the allocation that fails needs.
+      // UP draws that are still to run. A rollover starts with less left than the allocation that fails needs;
+      // FanRollover with room for the vertex copies alone, which must not stay behind in the old backing.
       const UINT leave = phase == Rollover ? 64u : phase == FanRollover ? align(bytesOf(kind), 64u) + 64u : (1u << 20) - 65536u;
       do {
         const UINT size = std::min<UINT>(65536u, UINT(dev.upLeft()) - leave) / 4u;
@@ -755,21 +791,13 @@ static void failedDraw(Kind kind, Phase phase, Fail fail) {
     }
 
     g_inject = fail;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; fail != Fail::None && i < 3; i++) {
       const auto before = dev.state();
       const unsigned refused = g_refused;
       CHECK(draw(dev, app, kind, triangles) == D3DERR_OUTOFVIDEOMEMORY);
       CHECK(g_refused > refused);
-      auto after = dev.state();
-      if (second) {                  // the copies are bound and took their part of the UP buffer
-        CHECK(after.commands > before.commands && after.upOffset > before.upOffset);
-        after.commands = before.commands;
-        after.upOffset = before.upOffset;
-      }
-      CHECK(after == before);
+      CHECK(dev.state() == before);
       drawBound();
-      if (second)
-        break;
     }
     g_inject = Fail::None;
 
@@ -780,6 +808,44 @@ static void failedDraw(Kind kind, Phase phase, Fail fail) {
       drawBound();
     }
     script.check();
+  }
+  CHECK(g_gpu.empty() && g_host.empty());
+}
+
+// ---- the constant buffers ----------------------------------------------------------------
+
+static void failedConstants(Fail fail, bool wrap) {
+  {
+    D3D9DeviceEx dev;
+    D3D9ConstantBuffer ring(&dev, D3D9ShaderResourceMapping::CbvIndex::VSStaticConstants);
+    std::vector<std::vector<uint32_t>> want;
+    auto upload = [&] {
+      auto* data = ring.AllocTyped<uint32_t>(16384u);
+      CHECK(data != nullptr);
+      if (!data)
+        return;
+      want.emplace_back();
+      for (uint32_t i = 0u; i < 16384u; i++)
+        want.back().push_back(data[i] = 1000000u * uint32_t(want.size()) + i);
+    };
+    if (wrap)
+      while (want.size() < 16u)      // 16 times 64 KiB: the next one has to rename
+        upload();
+
+    g_inject = fail;
+    for (int i = 0; i < 3; i++) {
+      const auto before = dev.state();
+      const unsigned refused = g_refused;
+      CHECK(ring.Alloc(65536u) == nullptr);
+      CHECK(g_refused > refused && dev.state() == before && ring.GetWrapCount() == 0u);
+    }
+    g_inject = Fail::None;
+    dev.run();                       // the recorded uploads still read their own bytes
+    for (int i = 0; i < 2; i++)
+      upload();
+    CHECK(ring.GetWrapCount() == uint64_t(wrap));
+    dev.run();
+    CHECK(dev.context.constantReads == want);
   }
   CHECK(g_gpu.empty() && g_host.empty());
 }
@@ -920,6 +986,8 @@ int main() {
       for (Phase phase : { First, Rollover, Oversized })
         failedDraw(kind, phase, fail);
     failedDraw(FanPerDraw, FanRollover, fail);
+    failedConstants(fail, false);
+    failedConstants(fail, true);
 
     for (DWORD flags : { DWORD(0u), D3DLOCK_READONLY })
       for (DWORD usage : { DWORD(0u), D3DUSAGE_RENDERTARGET })
@@ -929,6 +997,7 @@ int main() {
     failedCreate(fail, D3DPOOL_MANAGED);
     failedCreate(fail, D3DPOOL_SYSTEMMEM);
   }
+  failedDraw(FanPerDraw, FanRollover, Fail::None);
   for (UINT size : { 16u, kLarge }) {
     g_size = size;
     for (bool notFirst : { false, true })

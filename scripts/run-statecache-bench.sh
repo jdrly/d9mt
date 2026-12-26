@@ -75,8 +75,11 @@ if kill -0 "$pid" 2>/dev/null; then
   "$WINESERVER" -k >/dev/null 2>&1; wait "$pid" 2>/dev/null
   echo "$LABEL: TIMEOUT after ${TIMEOUT}s"; exit 1
 fi
-wait "$pid"
+wait "$pid"; rc=$?
 "$WINESERVER" -w >/dev/null 2>&1
+if [ "$rc" != 0 ]; then
+  echo "$LABEL: FAILED (exit $rc)"; tail -5 "$LOG"; exit 1
+fi
 
 if grep -q EXITEARLY "$LOG"; then
   echo "$LABEL: EXITEARLY (exitAfterMs reached: ExitProcess without releasing the device)"

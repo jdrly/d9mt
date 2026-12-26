@@ -473,9 +473,8 @@ namespace dxvk {
       const D3D9Options&     options)
     : m_isExtended (false) {
     (void)pParent;
-    (void)options;
-    m_dfSupport           = true;
-    m_x4r4g4b4Support     = true;
+    m_dfSupport           = options.supportDFFormats;
+    m_x4r4g4b4Support     = options.supportX4R4G4B4;
     m_w11v11u10Support    = false;
     m_d16lockableSupport  = true;
     m_d32flockableSupport = true;

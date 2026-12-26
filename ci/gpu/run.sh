@@ -357,8 +357,9 @@ abba_step() {
   fi
   # every run's log proves that d9mt drew it (the hash suite's proof): else the engine's own
   # driver may have run, and nothing here is about d9mt
+  # (grep -L's output, not its exit status, which GNU and BSD grep define differently)
   if [ "$rc" = 0 ] || [ "$rc" = 3 ]; then
-    if ! ls "$OUT/$label-logs"/*.err > /dev/null 2>&1 || grep -L 'D9MT: compile workers' "$OUT/$label-logs"/*.err | grep -q .; then
+    if ! ls "$OUT/$label-logs"/*.err > /dev/null 2>&1 || [ -n "$(grep -L 'D9MT: compile workers' "$OUT/$label-logs"/*.err)" ]; then
       note "FAILED: $label: a run's log is missing or has no 'D9MT: compile workers' line, so d9mt didn't draw it"
       return 1
     fi
@@ -439,7 +440,7 @@ bench_timings() {
         --env "base:WINE_COMPATDB=$COMPATDB" --env "basecopy:WINE_COMPATDB=$COMPATDB" --env "head:WINE_COMPATDB=$COMPATDB" \
         "$b" $(bench_args "$b") || r=$?
       case "$r" in 0) ;; 1) rc=1; continue ;; *) return "$r" ;; esac
-      if [ "$m" = on ] && grep -L 'D9MT: profiler clock:' "$OUT/$label-logs"/*.err | grep -q .; then
+      if [ "$m" = on ] && [ -n "$(grep -L 'D9MT: profiler clock:' "$OUT/$label-logs"/*.err)" ]; then
         note "FAILED: $label: D9MT_PROFILE=1, but a run's log has no 'D9MT: profiler clock:' line, so it wasn't profiled"
         rc=1; continue
       fi

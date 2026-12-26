@@ -4288,7 +4288,7 @@ static int d9mt_wsilog_enabled(void) {
       fprintf(stderr, "D9MT-WSI[unix] " fmt "\n", ##__VA_ARGS__); \
   } while (0)
 
-static uint64_t d9mt_vis_flags_now(void);
+static _Atomic uint64_t g_vis_last; /* the flags read last, of any view: for the line below */
 
 static NTSTATUS
 _MetalLayer_nextDrawable(void *obj) {
@@ -4301,7 +4301,7 @@ _MetalLayer_nextDrawable(void *obj) {
     D9MT_DIAG(&slow_log, "nextDrawable blocked %llu ms (got=%d) main-thread probe pending %llu ms, visibility 0x%llx",
               (unsigned long long)ms, params->ret != 0,
               (unsigned long long)d9mt_main_probe_age_ms(),
-              (unsigned long long)d9mt_vis_flags_now());
+              (unsigned long long)atomic_load(&g_vis_last));
   static _Atomic unsigned n_next;
   unsigned k = n_next++;
   if (k < 16 || (k % 100) == 0)
@@ -4519,19 +4519,33 @@ _CreateMetalViewFromHWND(void *obj) {
 }
 
 /* CoreAnimation stops retiring drawables once a layer is uncomposited (occluded/different Space), so nextDrawable then blocks ~1s/frame unless gated on visibility read via this main-thread-fed atomic. */
-static _Atomic(void *) g_vis_view;
-static _Atomic uint64_t g_vis_flags;
-static _Atomic int g_vis_observing;
-
-static uint64_t
-d9mt_vis_flags_now(void) {
-  return atomic_load(&g_vis_flags);
+@interface D9mtVisibility : NSObject {
+@public
+  _Atomic uint64_t flags;
+  /* main thread only: not retained, valid while the observers are registered */
+  NSView *view;
+  NSMutableArray *observers; /* @[ centre, token ] each */
 }
+@end
+
+@implementation D9mtVisibility
+- (void)dealloc {
+  [observers release];
+  [super dealloc];
+}
+@end
+
+/* Associated with its view, so a new view at a reused address starts afresh. */
+static char g_vis_key;
+static pthread_mutex_t g_vis_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void
-dxmt_vis_refresh(NSView *view, NSString *why) {
+dxmt_vis_refresh(D9mtVisibility *vis, NSString *why) {
   static struct d9mt_log_limit vis_log;
   uint64_t flags = 0;
+  NSView *view = vis->view;
+  if (!view) /* released: a notification that was already on its way */
+    return;
   NSWindow *win = view.window;
   if (win) {
     if (win.occlusionState & NSWindowOcclusionStateVisible)
@@ -4543,7 +4557,7 @@ dxmt_vis_refresh(NSView *view, NSString *why) {
   } else {
     flags = WMT_VISIBILITY_VISIBLE | WMT_VISIBILITY_ON_ACTIVE_SPACE;
   }
-  uint64_t old = atomic_exchange(&g_vis_flags, flags);
+  uint64_t old = atomic_exchange(&vis->flags, flags);
   if (old != flags)
     D9MT_DIAG(&vis_log, "visibility 0x%llx -> 0x%llx on %s (window %p visible=%d key=%d main=%d "
               "occlusionState=0x%lx level=%ld screen=%d)",
@@ -4552,6 +4566,69 @@ dxmt_vis_refresh(NSView *view, NSString *why) {
               win ? (int)win.isKeyWindow : -1, win ? (int)win.isMainWindow : -1,
               win ? (unsigned long)win.occlusionState : 0ul, win ? (long)win.level : 0l,
               win.screen != nil);
+}
+
+static void
+d9mt_vis_observe(D9mtVisibility *vis, NSNotificationCenter *center, NSNotificationName name, id object) {
+  id token = [center addObserverForName:name object:object queue:[NSOperationQueue mainQueue]
+                             usingBlock:^(NSNotification *n) {
+    dxmt_vis_refresh(vis, n.name);
+  }];
+  [vis->observers addObject:@[ center, token ]];
+}
+
+/* Two threads can ask first for the same view: one of them creates its state. */
+static D9mtVisibility *
+d9mt_vis_of(NSView *view) {
+  D9mtVisibility *vis = objc_getAssociatedObject(view, &g_vis_key);
+  if (vis)
+    return vis;
+
+  pthread_mutex_lock(&g_vis_lock);
+  vis = objc_getAssociatedObject(view, &g_vis_key);
+  if (!vis) {
+    vis = [[[D9mtVisibility alloc] init] autorelease];
+    atomic_store(&vis->flags, WMT_VISIBILITY_VISIBLE | WMT_VISIBILITY_ON_ACTIVE_SPACE);
+    vis->observers = [[NSMutableArray alloc] init];
+    objc_setAssociatedObject(view, &g_vis_key, vis, OBJC_ASSOCIATION_RETAIN);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSWindow *win = view.window;
+      NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+      vis->view = view;
+      if (win) {
+        d9mt_vis_observe(vis, nc, NSWindowDidChangeOcclusionStateNotification, win);
+        d9mt_vis_observe(vis, nc, NSWindowDidMiniaturizeNotification, win);
+        d9mt_vis_observe(vis, nc, NSWindowDidDeminiaturizeNotification, win);
+      }
+      d9mt_vis_observe(vis, [[NSWorkspace sharedWorkspace] notificationCenter],
+                       NSWorkspaceActiveSpaceDidChangeNotification, nil);
+
+      dxmt_vis_refresh(vis, nil);
+    });
+  }
+  pthread_mutex_unlock(&g_vis_lock);
+  return vis;
+}
+
+/* Clears the slot, so a view that is handed out again registers anew. The block
+ * runs after the one that registered the observers, and the view stays until
+ * they are gone. Not a dispatch_sync: the main thread can be waiting for the
+ * thread that releases the view. */
+static void
+d9mt_vis_release(NSView *view) {
+  D9mtVisibility *vis = objc_getAssociatedObject(view, &g_vis_key);
+  if (!vis)
+    return;
+  objc_setAssociatedObject(view, &g_vis_key, nil, OBJC_ASSOCIATION_RETAIN);
+  [view retain];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    for (NSArray *observer in vis->observers)
+      [(NSNotificationCenter *)observer[0] removeObserver:observer[1]];
+    [vis->observers removeAllObjects]; /* their blocks hold vis */
+    vis->view = nil;
+    [view release];
+  });
 }
 
 static NTSTATUS
@@ -4566,36 +4643,8 @@ _MetalView_visibility(void *obj) {
 
   d9mt_main_probe();
 
-  if (atomic_exchange(&g_vis_view, (void *)view) != (void *)view)
-    atomic_store(&g_vis_observing, 0);
-
-  if (atomic_exchange(&g_vis_observing, 1) == 0) {
-    atomic_store(&g_vis_flags,
-      WMT_VISIBILITY_VISIBLE | WMT_VISIBILITY_ON_ACTIVE_SPACE);
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-      NSWindow *win = view.window;
-      void (^update)(NSNotification *) = ^(NSNotification *n) {
-        dxmt_vis_refresh(view, n.name);
-      };
-      NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-      if (win) {
-        [nc addObserverForName:NSWindowDidChangeOcclusionStateNotification
-                        object:win queue:[NSOperationQueue mainQueue] usingBlock:update];
-        [nc addObserverForName:NSWindowDidMiniaturizeNotification
-                        object:win queue:[NSOperationQueue mainQueue] usingBlock:update];
-        [nc addObserverForName:NSWindowDidDeminiaturizeNotification
-                        object:win queue:[NSOperationQueue mainQueue] usingBlock:update];
-      }
-      [[[NSWorkspace sharedWorkspace] notificationCenter]
-        addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
-                    object:nil queue:[NSOperationQueue mainQueue] usingBlock:update];
-
-      dxmt_vis_refresh(view, nil);
-    });
-  }
-
-  params->ret = atomic_load(&g_vis_flags);
+  params->ret = atomic_load(&d9mt_vis_of(view)->flags);
+  atomic_store(&g_vis_last, params->ret);
   return STATUS_SUCCESS;
 }
 
@@ -4604,6 +4653,9 @@ _ReleaseMetalView(void *obj) {
   struct unixcall_generic_obj_noret *params = obj;
 
   void (*pfn_macdrv_view_release_metal_view)(macdrv_metal_view v) = NULL;
+
+  if (params->handle)
+    d9mt_vis_release((NSView *)params->handle);
 
   struct macdrv_functions_t *macdrv_functions;
   if ((macdrv_functions = dlsym(RTLD_DEFAULT, "macdrv_functions"))) {

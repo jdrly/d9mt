@@ -206,6 +206,20 @@ namespace dxvk {
      && !options.supportCubeDepthFormats)
       return D3DERR_NOTAVAILABLE;
 
+    // Metal renders colour into neither block-compressed nor depth-stencil
+    // formats, and it generates mips by rendering.
+    const MtlFormatInfo* formatInfo = lookupFormatInfo(
+      mapping.ConversionFormatInfo.FormatColor != MtlFormat::Invalid
+        ? mapping.ConversionFormatInfo.FormatColor
+        : mapping.FormatColor);
+
+    if (formatInfo->flags & (MtlFormatFlagCompressed | MtlFormatFlagDepth | MtlFormatFlagStencil)) {
+      if (rt)
+        return D3DERR_NOTAVAILABLE;
+      if (Usage & D3DUSAGE_AUTOGENMIPMAP)
+        return D3DOK_NOAUTOGEN;
+    }
+
     return D3D_OK;
   }
 

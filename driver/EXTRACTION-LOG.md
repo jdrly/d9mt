@@ -736,7 +736,7 @@ DXVK_UnRegisterAnnotation). Link step is now FATAL in build-driver.sh; the winem
   `Rc<Presenter>`→`Rc<MtlPresenter>`, `PresenterSync`→`MtlAcquiredDrawable/MtlPresenterSync`,
   `VkSurfaceFormatKHR GetSurfaceFormat`→`MtlFormat`, `UpdatePresentParameters`→ presenter->recreate
   on extent change. PHASE-E neuters (logged): GetFrontBufferData readback (heavy Vk image
-  machinery, screenshot path), SetGammaRamp/cursor (was DxvkSwapchainBlitter — dropped),
+  machinery, screenshot path; since ported onto StretchRect and GetRenderTargetData), SetGammaRamp/cursor (was DxvkSwapchainBlitter, dropped),
   UpdateTargetFrameRate frame-limiter, createLatencyTracker (Reflex). ID3D9VkExtSwapchain dropped.
 - **d3d9_interface.cpp** — D3D9InterfaceEx onto `Singleton<MtlInstance>` (acquire() — no
   DxvkInstanceFlag), adapter enum + CreateDeviceEx (`GetDXVKAdapter()->createDevice()`→Rc<MtlDevice>),

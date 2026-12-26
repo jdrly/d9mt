@@ -1102,7 +1102,7 @@ namespace dxvk::backend {
     const bool success = encodeUpscale(m_fxScene, src->image, dst, fit, false, true) == WMTFXSuccess;
     if (!success) {
       MtlOffset3D dstBox[2], srcBox[2];
-      fx::blitBoxes(fit, se.width, se.height, dstBox, srcBox);
+      fx::blitBoxes(fit, { 0, 0, se.width, se.height }, dstBox, srcBox);
       blitTextureViewImpl(dst, dstBox, src, srcBox, MtlSamplerFilter::Linear, false, true);
     }
     commitSceneScale();
@@ -1200,7 +1200,7 @@ namespace dxvk::backend {
         copyTexture(dst, {}, {}, output, {}, {}, de);
       } else {
         MtlOffset3D dstBox[2], srcBox[2];
-        fx::blitBoxes(fit, fit.width, fit.height, dstBox, srcBox);
+        fx::blitBoxes(fit, { 0, 0, fit.width, fit.height }, dstBox, srcBox);
         if (!blitTextureView(dstView, dstBox, slot->output, srcBox, MtlSamplerFilter::Nearest, bars)) {
           logFx(WMTFXInvalid);
           return WMTFXInvalid;

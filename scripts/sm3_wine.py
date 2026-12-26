@@ -107,6 +107,8 @@ class WineRunner:
             done = False
             for line in out.splitlines():
                 parts = line.split()
+                if line.startswith('FAIL '):  # the harness's own setup, so no case can run
+                    raise SystemExit(f'code_sm3_ref: {line}')
                 if parts[:1] in (['RESULT'], ['CREATED']) and len(parts) > 1:
                     idx = int(parts[1])
                     results[idx] = line

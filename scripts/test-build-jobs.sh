@@ -6,7 +6,7 @@
 # mingw, clang, clang++, ar, dlltool, objdump, llvm-config, lipo, xcrun and python3 on a PATH of the
 # system directories. Each stand-in compile records how many compiles run at that moment and its
 # argv. Per script:
-#   1. the base ref's scripts, D9MT_JOBS unset: the reference;
+#   1. the base's scripts, D9MT_JOBS unset: the reference;
 #   2. the scripts under test with D9MT_JOBS unset, empty, 1 and 2: the build succeeds, at most
 #      D9MT_JOBS compiles run at once (the default 12 / 10 when unset or empty; exactly 1 and 2 are
 #      reached), and every compile's argv (as a set), the ordered archive/link/run steps and stdout
@@ -21,10 +21,10 @@
 #      archive/link/run steps from the loop's own archive or link on.
 # Then build-bridge.sh, which runs build-d9mtair.sh first: with D9MT_JOBS=1 it succeeds with one
 # compile at a time, and a failed d9mtair compile fails it before winemetal.so's link.
-#   scripts/test-build-jobs.sh [base ref (default origin/main)] [ref under test (default: this tree)]
+#   scripts/test-build-jobs.sh [base ref (default: this tree)] [ref under test (default: this tree)]
 set -uo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
-BASE="${1:-origin/main}" UNDER="${2:-}"
+BASE="${1:-}" UNDER="${2:-}"
 T="$(mktemp -d "${TMPDIR:-/tmp}/d9mt-jobs-test.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 fail=0
@@ -129,6 +129,7 @@ run() {
 }
 
 variant "$BASE"
+BASE="${BASE:-this tree}"
 for s in build-driver.sh build-air-compiler.sh build-d9mtair.sh; do run "$T/out/$s/base" "$s"; done
 variant "$UNDER"
 for s in build-driver.sh build-air-compiler.sh build-d9mtair.sh; do

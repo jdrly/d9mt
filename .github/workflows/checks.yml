@@ -1,25 +1,23 @@
-# Checks every pull request and every push to main on GitHub's hosted runners
-# and, for macOS 26, ephemeral NoMac VMs: the workflow lints clean, the bridge and the driver
+# Checks every pull request and every push to main on GitHub's hosted runners, which are free for
+# a public repository: the workflows lint clean, the bridge and the driver
 # (x64, x86, ARM64EC) build from scratch, and every test that needs no GPU passes, the two Wine console tests included. What needs no Apple tool runs on
 # Linux. docs/testing.md § CI lists which scripts run where and which can't run here. No secrets and read-only access (the run's own token is
 # used once, to download a public release asset).
 #
-# It also runs every night on main, so a changed runner image shows up as a red run of an
-# unchanged commit, and by hand on any branch (Actions -> Checks -> Run workflow, or
-# `gh workflow run checks.yml --ref <branch>`). The nightly run adds the steps that are too slow
-# for every push; a run by hand adds them with `-f full=true`.
+# It also runs by hand on any branch (Actions -> Checks -> Run workflow, or
+# `gh workflow run checks.yml --ref <branch>`). Only a run by hand starts the two jobs on paid
+# NoMac VMs with macOS 26, metallib-load and metal-probe (macos-26); every other run skips them.
+# `-f full=true` adds the step that is too slow for every push.
 name: Checks
 
 on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
       full:
-        description: Also run the nightly-only steps (test-build-deps.sh with BUILD=1).
+        description: Also run the slow step (test-build-deps.sh with BUILD=1).
         type: boolean
         default: false
 
@@ -61,7 +59,7 @@ jobs:
             printf '%s\n' docs_only=false perf_abba=true >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          mapfile -t files < <(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          mapfile -t files < <(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA")
           if [ "${#files[@]}" -eq 0 ]; then
             printf '%s\n' docs_only=false perf_abba=true >> "$GITHUB_OUTPUT"
             exit 0
@@ -92,7 +90,7 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v$v/actionlint_${v}_linux_amd64.tar.gz"
           echo "$sha  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c --quiet
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" -color
+          "$RUNNER_TEMP/actionlint" -color .github/workflows/*.yml .depot/workflows/*.yml
 
       - name: Environment switches
         run: python3 -I scripts/check-switches.py && python3 -I scripts/test-check-switches.py
@@ -152,11 +150,8 @@ jobs:
           D9MT_JOBS: 2
         run: scripts/run-test-scripts.sh portable
 
-      # The script compares this tree's build scripts with main's, so it needs main's tip.
       - name: test-build-jobs.sh
-        run: |
-          git fetch -q --no-tags --depth 1 origin +main:refs/remotes/origin/main
-          scripts/run-test-scripts.sh build-jobs
+        run: scripts/run-test-scripts.sh build-jobs
 
   # The PE side (d3d9.dll and winemetal.dll) cross-built with Ubuntu's mingw-w64, beside the same
   # builds in the build job. Those stay: Ubuntu's GCC is older than Homebrew's, which builds the
@@ -608,8 +603,8 @@ jobs:
       # Part 2 of test-build-deps.sh: five x64 driver builds, two of them from scratch (a no-op
       # build compiles nothing, a changed flag rebuilds every object). Too slow for every push.
       # It runs last because it rebuilds build/driver-x64.
-      - name: test-build-deps.sh with real builds (nightly)
-        if: github.event_name == 'schedule' || inputs.full
+      - name: test-build-deps.sh with real builds (full=true)
+        if: inputs.full
         env:
           BUILD: 1
           D9MT_JOBS: 4
@@ -633,8 +628,11 @@ jobs:
   # The device is the Apple Paravirtual device. A pass says macOS 26's Metal takes the
   # container and the AIR and builds pipelines from it; it says nothing about an Apple GPU's
   # compiler back end or Metal 4, and no pixel is read, so not that anything was drawn.
+  # NoMac bills by the minute, so only a run by hand starts this job. The skipped check still
+  # satisfies main's ruleset.
   metallib-load:
     needs: build
+    if: github.event_name == 'workflow_dispatch'
     runs-on: nomac
     timeout-minutes: 15
     env:
@@ -655,31 +653,20 @@ jobs:
   # What a CI runner's Metal device can do, in the job summary. No check depends on it: it
   # says whether the tests that need a GPU (and later the hash suite under Wine) could run here.
   # A part of the probe that crashes is reported with its exit status and doesn't fail the job.
-  metal-probe:
-    # The ruleset on main requires these check names, so they don't follow the runner label.
-    name: metal-probe (${{ matrix.image }})
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [macos-26, xcode-27]
-        include:
-          - image: macos-26
-            runner: nomac
-            macos_min: "26.0"
-          - image: xcode-27
-            runner: xcode-27
-            macos_min: "27.0"
-    runs-on: ${{ matrix.runner }}
+  metal-probe-xcode-27:
+    # The ruleset on main requires both probes' check names, so they don't follow the runner label.
+    name: metal-probe (xcode-27)
+    runs-on: xcode-27
     timeout-minutes: 10
-    steps:
+    env:
+      IMAGE: xcode-27
+      MACOS_MIN: "27.0"
+    steps: &metal-probe
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Probe
-        env:
-          IMAGE: ${{ matrix.image }}
-          MACOS_MIN: ${{ matrix.macos_min }}
         run: |
           clang -Wall -O1 -mmacosx-version-min="$MACOS_MIN" -framework Foundation -framework Metal .github/metal-probe.m \
             -o "$RUNNER_TEMP/metal-probe"
@@ -697,11 +684,24 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # Two jobs, not a matrix: a matrix job that is skipped reports one check without its matrix
+  # values, and the ruleset would wait for "metal-probe (macos-26)" forever.
+  metal-probe-macos-26:
+    name: metal-probe (macos-26)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: nomac
+    timeout-minutes: 10
+    env:
+      IMAGE: macos-26
+      MACOS_MIN: "26.0"
+    steps: *metal-probe
+
   # One check that stands for all of them, so a ruleset can require it alone. It always runs and
-  # fails unless every job succeeded. The one exception: a docs-only pull request skips the jobs
-  # that build and test, and lint's own verdict says whether this is one.
+  # fails unless every job succeeded, with two exceptions: a docs-only pull request skips the jobs
+  # that build and test, and lint's own verdict says whether this is one; and only a run by hand
+  # starts the jobs on paid runners.
   gate:
-    needs: [lint, linux-tests, driver-linux, build, metallib-load, metal-probe]
+    needs: [lint, linux-tests, driver-linux, build, metallib-load, metal-probe-xcode-27, metal-probe-macos-26]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -709,12 +709,14 @@ jobs:
       - name: Every job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
+          BY_HAND: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
           jq -e '
             (.lint.result == "success" and .lint.outputs.docs_only == "true") as $docs
-            | ["linux-tests", "driver-linux", "build", "metallib-load"] as $skippable
-            | length == 6 and all(to_entries[];
+            | (if $docs then ["linux-tests", "driver-linux", "build"] else [] end
+               + if env.BY_HAND == "true" then [] else ["metallib-load", "metal-probe-macos-26"] end) as $skippable
+            | length == 7 and all(to_entries[];
                 .value.result == "success"
-                or ($docs and .value.result == "skipped" and (.key | IN($skippable[]))))
+                or (.value.result == "skipped" and (.key | IN($skippable[]))))
           ' <<< "$NEEDS" > /dev/null || { echo "::error::a job failed, was cancelled or was skipped"; exit 1; }
