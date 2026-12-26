@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the d9mtair companion unixlib: the Mach-O x86_64 .so hosting
 # AirBuilder + LLVM on wine's unix side, plus builtin-marked PE dlls and
-# the import lib the driver links. Mirrors tools/build-d9mtmetal.sh.
+# the import lib the driver links.
 #
 # Also builds the x86_64 host loopback driver (airlib/loopback_main.cpp).
 #

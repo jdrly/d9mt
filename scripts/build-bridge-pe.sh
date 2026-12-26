@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# build-bridge-pe.sh: the bridge's PE side, winemetal.dll for x86_64 and i686 (builtin-marked) and
-# the import library for the driver. mingw only, so it builds on Linux too; build-bridge.sh runs
+# build-bridge-pe.sh: the bridge's PE side, winemetal.dll for x86_64 and i686 (builtin-marked).
+# mingw only, so it builds on Linux too; build-bridge.sh runs
 # it after winemetal.so.
 #
 #   ARCH=arm64ec (or arm64, as build-bridge.sh has it): for an arm64 Wine, d9mtmetal.dll as
-#   ARM64EC and libd9mtmetal.a in build/bridge-arm64, with llvm-mingw (LLVM_MINGW or on PATH).
+#   ARM64EC in build/bridge-arm64, with llvm-mingw (LLVM_MINGW or on PATH).
 set -euo pipefail
 [ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1' (build-bridge-pe.sh takes none)" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
@@ -51,8 +51,6 @@ EOF
     -Wl,--file-alignment,0x1000 -Wl,--no-insert-timestamp -Wl,--image-base,0x390000000
   python3 "$V2/scripts/make-builtin.py" "$OUT/d9mtmetal.dll"
   python3 -I "$V2/scripts/check-arm64ec.py" "$OUT/d9mtmetal.dll"
-  bash "$V2/scripts/gen-bridge-def.sh" d9mtmetal.dll > "$OUT/d9mtmetal.def"
-  (cd "$OUT" && "$T-dlltool" -m arm64ec -d d9mtmetal.def -l libd9mtmetal.a --dllname d9mtmetal.dll)
   exit 0
 fi
 
@@ -105,8 +103,3 @@ cp "$OUT/i386/winemetal.dll" "$OUT/winemetal32.dll"
 cp "$OUT/x86_64/winemetal.dll" "$OUT/winemetal64.dll"
 
 python3 "$V2/scripts/make-builtin.py" "$OUT/winemetal32.dll" "$OUT/winemetal64.dll"
-
-echo "[bridge] import lib for the driver"
-bash "$V2/scripts/gen-bridge-def.sh" > "$OUT/winemetal.def"
-echo "  $(grep -c '^  ' "$OUT/winemetal.def") exports -> $OUT/winemetal.def"
-(cd "$OUT" && i686-w64-mingw32-dlltool --deterministic-libraries -d winemetal.def -l libwinemetal32.a --dllname winemetal.dll)

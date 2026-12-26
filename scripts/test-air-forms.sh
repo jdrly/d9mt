@@ -8,8 +8,7 @@
 #  3. Apple: each forms.metal group through `xcrun metal -mmacosx-version-min=<target>.0 -O2 -S
 #     -emit-llvm`; each form's normalized declaration must equal Apple's (scripts/air-forms.py).
 #  Nothing any fixture or corpus shader declares may be missing from the inventory.
-# Until this passes, the AIR target's claim of Apple-equal built-ins covers only the sampled forms
-# of the 2026-11-01 probe. Needs build/airlib from scripts/build-bridge.sh (or build-d9mtair.sh),
+# Needs build/airlib from scripts/build-bridge.sh (or build-d9mtair.sh),
 # Xcode's metal toolchain and an LLVM 15 llvm-dis (as test-air-versions.sh).
 set -euo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,13 +18,9 @@ LOOP="$OUT/airlib_loopback"
 FORMS="$V2/air/tests/forms"
 [ -x "$LOOP" ] && [ -f "$OUT/d9mtair.so" ] || { echo "FATAL: no $LOOP or d9mtair.so (run scripts/build-bridge.sh)" >&2; exit 1; }
 xcrun -sdk macosx --find metal >/dev/null || { echo "FATAL: no metal (Xcode's metal toolchain)" >&2; exit 1; }
-if [ -z "${LLVM_DIS:-}" ]; then
-  for c in "$V2/toolchains/llvm-build/bin/llvm-dis" /opt/homebrew/opt/llvm@15/bin/llvm-dis; do
-    [ -x "$c" ] && { LLVM_DIS=$c; break; }
-  done
-fi
-[ -n "${LLVM_DIS:-}" ] && [ -x "$LLVM_DIS" ] \
-  || { echo "FATAL: no llvm-dis (set LLVM_DIS, or: ninja -C toolchains/llvm-build llvm-dis)" >&2; exit 1; }
+# shellcheck source=scripts/cache-env.sh
+source "$V2/scripts/cache-env.sh"
+d9mt_find_llvm_dis "$V2"
 rm -rf "$WORK"; mkdir -p "$WORK"
 PY=(python3 -I "$V2/scripts/air-forms.py")
 fail=0
@@ -104,7 +99,7 @@ for target in 26 27; do
   for g in $("${PY[@]}" groups "$FORMS/inventory.txt"); do
     group "$g" "$T/apple/$g.metal"
     xcrun -sdk macosx metal -O2 -mmacosx-version-min=$target.0 -S -emit-llvm "$T/apple/$g.metal" -o "$T/apple/$g.ll" \
-      2> "$T/apple/$g.err" || { echo "Apple rejected group $g [$target]: $(head -1 "$T/apple/$g.err") (its forms fail unless apple-unmatched)"; rm -f "$T/apple/$g.ll"; }
+      2> "$T/apple/$g.err" || { echo "Apple rejected group $g [$target]: $(head -1 "$T/apple/$g.err") (its forms fail)"; rm -f "$T/apple/$g.ll"; }
   done
   "${PY[@]}" compare "$FORMS/inventory.txt" "$target" "$T/ours" "$T/apple" "$T/corpus" || fail=1
 done

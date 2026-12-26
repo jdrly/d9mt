@@ -3,8 +3,7 @@
 # backends (AirBuilder -> metallib, and SpirvBuilder -> SPIRV-Cross -> MSL ->
 # xcrun metal) and rendered; the two images must match within tolerance.
 #
-# Cases are (VS, PS) pairs. EXPECTED_FAIL lists cases for planned-but-
-# unimplemented features; they report XFAIL (or XPASS once fixed).
+# Cases are (VS, PS) pairs.
 #
 # The AIR side follows D9MT_AIR_MACOS and D9MT_AIR_LEGACY (air/air_metallib.h
 # AirTarget). Artifacts live under build/air-compiler/diff/<key>, the key being
@@ -38,13 +37,9 @@ AIR_INV_ARG=""
 [ "${D9MT_AIR_INVARIANT:-}" = 0 ] && { AIR_INVARIANCE=off; AIR_INV_ARG="--no-invariance"; }
 OUT="$BUILD/diff/t$AIR_MODE-math-$AIR_MATH-inv-$AIR_INVARIANCE-s$AIR_SAMPLES"
 mkdir -p "$OUT"
-if [ -z "${LLVM_DIS:-}" ]; then
-  for c in "$V2/toolchains/llvm-build/bin/llvm-dis" /opt/homebrew/opt/llvm@15/bin/llvm-dis; do
-    [ -x "$c" ] && { LLVM_DIS=$c; break; }
-  done
-fi
-[ -n "${LLVM_DIS:-}" ] && [ -x "$LLVM_DIS" ] \
-  || { echo "FATAL: no llvm-dis (set LLVM_DIS, or: ninja -C toolchains/llvm-build llvm-dis)" >&2; exit 1; }
+# shellcheck source=scripts/cache-env.sh
+source "$V2/scripts/cache-env.sh"
+d9mt_find_llvm_dis "$V2" || exit 1
 echo "AIR target $AIR_MODE, artifacts in ${OUT#$V2/}"
 
 # case = name:vs:ps
@@ -102,8 +97,6 @@ CASES=(
   "ps_spec_green:vs_base:spec@spec:--spec 0=2"
 )
 
-EXPECTED_FAIL=""
-
 bash "$V2/scripts/build-air-compiler.sh" >/dev/null || {
   echo "FATAL: build failed (run build-air-compiler.sh for details)" >&2
   exit 1
@@ -122,7 +115,7 @@ compile_shader() { # <name>[@cbv|@spec]
 
   if [ "$mode" != "--test-spec" ]; then
     input="$BIN/$name.bin"
-    [ -f "$input" ] || { echo "missing $input (run assemble-air-tests.sh)" >&2; return 1; }
+    [ -f "$input" ] || { echo "missing $input (assemble it: scripts/sm3_corpus.py asm air/tests/asm/$name.asm $input)" >&2; return 1; }
   fi
 
   if [ ! -f "$OUT/$tag.air.metallib" ] \
@@ -149,19 +142,12 @@ art_tag() { # <name>[@cbv|@spec] -> artifact tag
   esac
 }
 
-pass=0; fail=0; xfail=0; xpass=0
+pass=0; fail=0
 for entry in "${CASES[@]}"; do
   IFS=':' read -r name vs ps extra <<< "$entry"
 
-  expected_fail=0
-  for x in $EXPECTED_FAIL; do [ "$x" = "$name" ] && expected_fail=1; done
-
   if ! compile_shader "$vs" || ! compile_shader "$ps"; then
-    if [ "$expected_fail" = 1 ]; then
-      printf '%-24s XFAIL (compile)\n' "$name"; xfail=$((xfail+1))
-    else
-      printf '%-24s FAIL (compile)\n' "$name"; fail=$((fail+1))
-    fi
+    printf '%-24s FAIL (compile)\n' "$name"; fail=$((fail+1))
     continue
   fi
 
@@ -177,16 +163,12 @@ for entry in "${CASES[@]}"; do
       "$OUT/$vstag.ref.metallib" "$OUT/$vstag.ref.json" \
       "$OUT/$pstag.ref.metallib" "$OUT/$pstag.ref.json" \
       ${extra:-}; then
-    if [ "$expected_fail" = 1 ]; then xpass=$((xpass+1)); else pass=$((pass+1)); fi
+    pass=$((pass+1))
   else
-    if [ "$expected_fail" = 1 ]; then
-      printf '%-24s XFAIL\n' "$name"; xfail=$((xfail+1))
-    else
-      fail=$((fail+1))
-    fi
+    fail=$((fail+1))
   fi
 done
 
 echo "----"
-echo "pass=$pass fail=$fail xfail=$xfail xpass=$xpass"
+echo "pass=$pass fail=$fail"
 [ "$fail" = 0 ]

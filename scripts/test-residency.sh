@@ -7,7 +7,7 @@
 #  - test/native/pso_residency_test.cpp: the PSO cache (driver/backend/mtl_pso_cache.cpp as is)
 #    with a stub compiler: every PSO built for a draw, an internal pipeline, the prewarm and a
 #    failed prewarm's replacement is in the set once done, and committed by the next submit. It
-#    watches bridge calls only, so it also builds against a tree without #63 (and fails there);
+#    watches bridge calls only, not the tracker's state;
 #  - test/native/commit_guard_test.cpp: the context's commit path (commitRecorded to submit, cut
 #    out of mtl_context_record.cpp by test/native/commit_guard_extract.py): after a residency
 #    commit that couldn't be made (process detach), no queue commit, serial, retirement, wait or
@@ -74,40 +74,28 @@ start() { # variant in the background, at most JOBS at once
 }
 for t in TRACKER CACHE; do
   case $t in TRACKER) n=residency_pso_test ;; CACHE) n=pso_residency_test ;; esac
-  # the tracker test calls #63's API: it can't build against a tree without it
-  if [ $t = TRACKER ] && ! grep -q 'pipelineCreated' "$SRC/driver/backend/mtl_residency.h"; then
-    echo "$n: skipped ($SRC has no MtlResidencyTracker::pipelineCreated)"; continue
-  fi
   if [ $t = TRACKER ]; then srcs=("${INC[@]}" "${TRACKER[@]}"); s=(); else srcs=("${INC[@]}" "${CACHE[@]}"); s=("$OUT/sha1"); fi
   start "$n" "${srcs[@]}" "${s[@]/%/.o}"
   [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && continue
   start "${n}_asan" "${ASAN[@]}" "${srcs[@]}" "${s[@]/%/_asan.o}"
   start "${n}_tsan" "${TSAN[@]}" "${srcs[@]}" "${s[@]/%/_tsan.o}"
 done
-# submission_abandon_test: the tracker's abandonment (it calls #63's API: not on a tree without it)
-n=submission_abandon_test
-if ! grep -q 'void abandon()' "$SRC/driver/backend/mtl_submission.h"; then
-  echo "$n: skipped ($SRC has no SubmissionTracker::abandon)"
-else
-  for v in plain asan; do
-    f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
-    start "$nn" "${f[@]}" -I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx" \
-      -include "$V2/test/native/stubs/win_submission.h" "$V2/test/native/submission_abandon_test.cpp" \
-      "$SRC/driver/backend/mtl_submission.cpp"
-    [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
-  done
-fi
+plain_asan() { # <name> <compiler args...>: the plain and the ASan/UBSan variant
+  local n=$1; shift
+  start "$n" "$@"
+  [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] || start "${n}_asan" "-fsanitize=address,undefined" -fno-sanitize-recover=all "$@"
+}
+# submission_abandon_test: the tracker's abandonment
+plain_asan submission_abandon_test -I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx" \
+  -include "$V2/test/native/stubs/win_submission.h" "$V2/test/native/submission_abandon_test.cpp" \
+  "$SRC/driver/backend/mtl_submission.cpp"
 
 # device_teardown_test: the driver's own device destructor
 n=device_teardown_test
 if ! python3 -I "$V2/test/native/device_teardown_extract.py" "$SRC/driver/backend/mtl_device_impl.cpp" "$OUT/$n.src" > "$OUT/$n.extract.log" 2>&1; then
   echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
 else
-  for v in plain asan; do
-    f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
-    start "$nn" "${f[@]}" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp"
-    [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
-  done
+  plain_asan "$n" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp"
 fi
 
 # commit_guard_test: the driver's own commit path
@@ -115,11 +103,7 @@ n=commit_guard_test
 if ! python3 -I "$V2/test/native/commit_guard_extract.py" "$SRC/driver/backend/mtl_context_record.cpp" "$OUT/$n.src" > "$OUT/$n.extract.log" 2>&1; then
   echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
 else
-  for v in plain asan; do
-    f=(); nn=$n; [ $v = asan ] && { f=("-fsanitize=address,undefined" -fno-sanitize-recover=all); nn=${n}_asan; }
-    start "$nn" "${f[@]}" -I "$OUT/$n.src" -I "$V2/test/native" "$V2/test/native/commit_guard_test.cpp"
-    [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && break
-  done
+  plain_asan "$n" -I "$OUT/$n.src" -I "$V2/test/native" "$V2/test/native/commit_guard_test.cpp"
 fi
 wait
 for n in "${names[@]}"; do

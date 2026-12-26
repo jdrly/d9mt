@@ -1,6 +1,8 @@
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
+#include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -77,7 +79,19 @@ bool loadManifest(const char* path, Manifest& m) {
   return true;
 }
 
-id<MTLBuffer> makeConstantBuffer(id<MTLDevice> device, const ManifestBuffer& mb) {
+// The vertex constants keep every corpus vertex shader's triangle on screen and its colours apart:
+// c0 to c3 are vs_mvp's matrix, c1.x is vs_arel's a0 (-1) and c8.x to c10.x vs_loop_break's step,
+// start and limit. Registers past the table use the pixel stage's ramp.
+constexpr float kVertexConstants[][4] = {
+  { 1.f, .1f, .2f, 0.f },  { -.6f, 1.f, .1f, 0.f }, { 1.3f, .4f, .3f, 1.8f },
+  { 1.5f, .25f, .5f, 3.f }, { .7f, .5f, .9f, 1.f }, { .3f, .2f, .1f, 1.f },
+  { .1f, .3f, .2f, .4f },  { .05f, .1f, .15f, .2f }, { .8f, .05f, .1f, 1.f },
+  { .1f, .2f, .3f, 1.f },  { 2.f, 0.f, 0.f, 1.f },
+};
+// c0 of the pixel stage: between the checker's two reds, so ps_texkill_tex kills only one of them.
+constexpr float kPixelC0[4] = { .3f, .2f, .05f, 1.f };
+
+id<MTLBuffer> makeConstantBuffer(id<MTLDevice> device, const ManifestBuffer& mb, bool vertex) {
   uint64_t size = mb.size ? (mb.size + 15u) & ~15ull : 16u;
   std::vector<float> data(size / 4u, 0.f);
 
@@ -89,6 +103,10 @@ id<MTLBuffer> makeConstantBuffer(id<MTLDevice> device, const ManifestBuffer& mb)
       data[reg * 4u + 1u] = float(reg) * 0.07f + 0.02f;
       data[reg * 4u + 2u] = float(reg) * 0.03f + 0.03f;
       data[reg * 4u + 3u] = 1.0f;
+      const float* fixed = !vertex ? (reg == 0u ? kPixelC0 : nullptr)
+        : reg < std::size(kVertexConstants) ? kVertexConstants[reg] : nullptr;
+      if (fixed)
+        std::copy_n(fixed, 4, &data[reg * 4u]);
     }
   }
   return [device newBufferWithBytes:data.data() length:size
@@ -335,10 +353,10 @@ bool renderPath(
   [enc setVertexBuffer:vb offset:0 atIndex:kVertexBufferIndex];
 
   for (const auto& mb : vsManifest.buffers)
-    [enc setVertexBuffer:makeConstantBuffer(device, mb) offset:0
+    [enc setVertexBuffer:makeConstantBuffer(device, mb, true) offset:0
       atIndex:mb.index];
   for (const auto& mb : psManifest.buffers)
-    [enc setFragmentBuffer:makeConstantBuffer(device, mb) offset:0
+    [enc setFragmentBuffer:makeConstantBuffer(device, mb, false) offset:0
       atIndex:mb.index];
 
   MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
@@ -456,6 +474,15 @@ int main(int argc, char** argv) {
     if (airPixels.size() != refPixels.size() ||
         airDepth.size() != refDepth.size()) {
       fprintf(stderr, "FAIL[%s]: output interface mismatch\n", name);
+      return 1;
+    }
+
+    // Two empty images agree about nothing.
+    bool drawn = false;
+    for (size_t i = 0; i < refPixels.size() && !drawn; i += 4)
+      drawn = refPixels[i] || refPixels[i + 1] || refPixels[i + 2] || refPixels[i + 3] != 255;
+    if (!drawn) {
+      fprintf(stderr, "FAIL[%s]: every pixel is still the clear colour\n", name);
       return 1;
     }
 

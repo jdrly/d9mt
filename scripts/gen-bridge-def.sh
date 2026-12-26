@@ -4,8 +4,8 @@
 # headers, so the driver's import lib always matches bridge/ without a
 # prebuilt DLL or a DXMT checkout.
 #
-#   scripts/gen-bridge-def.sh > build/bridge/winemetal.def
-#   scripts/gen-bridge-def.sh d9mtmetal.dll > build/bridge-arm64/d9mtmetal.def
+#   scripts/gen-bridge-def.sh > winemetal.def
+#   scripts/gen-bridge-def.sh d9mtmetal.dll > d9mtmetal.def
 #
 # Declarations may span lines ("WINEMETAL_API obj_handle_t\nName(...)");
 # comments are stripped first. The #define lines are skipped.

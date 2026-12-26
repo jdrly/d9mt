@@ -103,6 +103,17 @@ d9mt_find_llvm() {  # <checkout> [x86_64|arm64]
   fi
 }
 
+d9mt_find_llvm_dis() {  # <checkout>: sets LLVM_DIS, an LLVM 15 llvm-dis, unless the caller has
+  local c
+  if [ -z "${LLVM_DIS:-}" ]; then
+    for c in "$1/toolchains/llvm-build/bin/llvm-dis" /opt/homebrew/opt/llvm@15/bin/llvm-dis; do
+      [ -x "$c" ] && { LLVM_DIS=$c; break; }
+    done
+  fi
+  [ -n "${LLVM_DIS:-}" ] && [ -x "$LLVM_DIS" ] \
+    || { echo "FATAL: no llvm-dis (set LLVM_DIS, or: ninja -C toolchains/llvm-build llvm-dis)" >&2; return 1; }
+}
+
 d9mt_ccache_stats() {
   if [ "${#D9MT_CCACHE[@]}" -eq 0 ]; then
     echo "0 0 0"

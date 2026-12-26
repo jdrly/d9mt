@@ -161,7 +161,8 @@ int main(void) {
     IDirect3DDevice9_EndScene(dev);
     IDirect3DDevice9_SetRenderTarget(dev, 0, bb);
     IDirect3DDevice9_SetDepthStencilSurface(dev, bds);
-    IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
+    /* past the harness's hook, which would exit in the fifth Present, before case 6 */
+    dev->lpVtbl->Present(dev, NULL, NULL, NULL, NULL);
   }
   /* D9MT_PROFILE writes its PROF line (unsubWait=) every 256 frames: present empty frames until one is out */
   for (int i = 0; i < 260; i++) {

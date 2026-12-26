@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the host-side AIR compiler CLI (SM3 bytecode -> IR -> AIR/metallib).
 #
-# Links the vendored dxbc-spirv front-end (sm3 + ir + util) with the v2 AIR
-# backend (v2/air). Host dev tool (reference metallibs for the bridge smoke
+# Links the fetched dxbc-spirv front-end (sm3 + ir + util) with the AIR
+# backend (air/). Host dev tool (reference metallibs for the bridge smoke
 # test and scripts/run-air-diff.sh), built for the LLVM libraries'
 # architecture (d9mt's own toolchain: x86_64).
 #

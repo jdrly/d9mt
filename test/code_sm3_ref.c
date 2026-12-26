@@ -1,4 +1,4 @@
-/* SM3 shader harness for the reference tests (scripts/run-sm3-ref.sh).
+/* SM3 shader harness for the reference tests (scripts/sm3_ref_test.py).
  *
  *   code_sm3_ref.exe <manifest> [first case]
  *

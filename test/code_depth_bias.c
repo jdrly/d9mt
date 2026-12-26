@@ -42,7 +42,7 @@
  * fixture-FAIL in the 4x pass, not as a driver result. MASK_AUTO cells must find their two
  * covered and two uncovered control samples, or the cell is a fixture failure.
  *
- * Runs (GATES.md): D9MT_DEPTH_BIAS_VS=1 (every gating line ok), D9MT_DEPTH_BIAS_VS unset and the
+ * Runs: D9MT_DEPTH_BIAS_VS=1 (every gating line ok), D9MT_DEPTH_BIAS_VS unset and the
  * base build (S lines compared across runs; the switch-off run equals base line for line),
  * D9MT_DEPTH_BIAS_VS=1 D9MT_DEPTH_BIAS_TEST_UNHOOK=1 (T2's middle draw takes the unhooked path),
  * and DBT_NO_DEPTHBIAS=1 with D9MT_DEBUG_FILE naming a file that says no_depthbias (rows N; the

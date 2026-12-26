@@ -35,7 +35,6 @@
 # Exit codes: 0 complete descriptive report, never a guard pass; 1 failed runs or tool/I/O
 # errors; 2 invalid usage/setup; 3 incomplete/invalid comparison (DIRTY, missing/invalid metrics,
 # or unpaired results). Comparison status is passed through; failed runs take precedence.
-# DIRTY now returns nonzero even when the remaining paired samples can be described.
 # A bench's `CLIENT <bench> <W>x<H>` line (test/perf/bench_window.h) becomes client=<W>x<H> on the
 # run's line, client=<W>x<H>!=<back buffer> when the client area isn't the back buffer's size:
 # then a visible window's presents need the presenter's scaling blit (perf-compare.py warns).
@@ -79,7 +78,7 @@
 # VD_BOUNDS, VD_X and VD_Y at a fixed width (each number %+06d);
 # then, sorted by name, the script's Wine and d9mt variables, the caller's D9MT_* switches and the
 # variant's --env (--env changes the Wine defaults but not the run's own cache, state-cache, pacing
-# and DLL-override settings, as before). Every descriptor above 2 is closed, and the
+# and DLL-override settings). Every descriptor above 2 is closed, and the
 # umask is 022; the header records the umask, nice and resource limits the runs inherit. The
 # results header gives each variant's launch=<count>:<digest of the names and value lengths>, so two
 # calls can be compared without a value being written. scripts/test-perf-abba.sh checks this without Wine. Benchmarks belong on a quiet machine: no other GPU or CPU load, and the display
@@ -162,10 +161,9 @@ case "$TAG" in ''|*[!A-Za-z0-9._-]*) die "tag '$TAG': letters, digits, . _ - onl
 
 mkdir -p "$WORK" || die "can't create $WORK"
 WORK="$(cd "$WORK" && pwd)" || die "can't enter $WORK"   # absolute: the runs cd into $RUN
-# env -i takes a word with "=" for an assignment, not for the program
-# RUN_WRAPPER split once into words at blanks, tabs and newlines, as its unquoted expansion did,
-# but without pathname expansion, and run as exactly these words
+# RUN_WRAPPER split once into words at blanks, tabs and newlines, without pathname expansion
 IFS=$' \t\n' read -r -d '' -a WRAP <<< "${RUN_WRAPPER:-}" || true
+# env -i takes a word with "=" for an assignment, not for the program
 case "$WORK ${ENGINE:-} ${WRAP[0]:-}" in *=*) die "WORK, ENGINE and RUN_WRAPPER's command can't contain '='" ;; esac
 A="$WORK/abba"
 mkdir -p "$WORK/results" "$A/logs" || die "can't create $WORK/results or $A/logs"
@@ -220,15 +218,13 @@ mkdir -p "$RUN" || die "can't create $RUN"
 [ "$NATIVE" = 1 ] || cp "$EXE" "$RUN/" || die "can't copy $EXE into $RUN"
 cid() { printf '%s' "$1" | shasum -a 256 | cut -c1-8; }
 TID=$(cid "$TAG")   # the tag in the logs' names: a fixed length whatever the tag (#96)
-# IDS: each variant's fixed-length id (its stderr logs, and under Wine its caches); CIDS: the cache
-# ids, the same values, Wine only
-IDS=() CIDS=()
+# IDS: each variant's fixed-length id (its stderr logs, and under Wine its caches)
+IDS=()
 for i in "${!NAMES[@]}"; do
   c=$(cid "${NAMES[$i]}")
   for o in ${IDS[@]+"${IDS[@]}"}; do [ "$o" != "$c" ] || die "variants ${NAMES[$i]} and another share id $c: rename one"; done
   IDS+=("$c")
   if [ "$NATIVE" = 0 ]; then
-    CIDS+=("$c")
     mkdir -p "$A/caches/$c/pso" || die "can't create $A/caches/$c"
   fi
 done
@@ -261,8 +257,8 @@ for x in VD_X VD_Y; do
   a=$(fixw "${!x}") || die "$x '${!x}' isn't an integer"
   LBASE+=("$x=$a")
 done
-# launch_env <variant index>: LENV, its run's environment. Later entries win, in the order the
-# script always had: the caller's D9MT_*, the Wine defaults (WINEPREFIX, WINEDEBUG, WINEMSYNC and
+# launch_env <variant index>: LENV, its run's environment. Later entries win, in this
+# order: the caller's D9MT_*, the Wine defaults (WINEPREFIX, WINEDEBUG, WINEMSYNC and
 # the library path, which --env may change), the variant's --env, then the run's own settings
 # (WINEDLLOVERRIDES, the caches, the state cache, the background and stall pacing).
 launch_env() {
@@ -271,8 +267,8 @@ launch_env() {
                              "WINEPREFIX=$WINEPREFIX")
   for e in ${ENVS[@]+"${ENVS[@]}"}; do [ "${e%%:*}" = "${NAMES[$i]}" ] && all+=("${e#*:}"); done
   if [ "$NATIVE" = 0 ]; then
-    all+=("WINEDLLOVERRIDES=d3d9=n,b" "D9MT_AIR_CACHE=$A/caches/${CIDS[$i]}/air-cache.sqlite3"
-          "D9MT_PSO_ARCHIVE_DIR=$A/caches/${CIDS[$i]}/pso" D9MT_STATE_CACHE=0 D9MT_BG_FPS=0 D9MT_STALL_PACE=0)
+    all+=("WINEDLLOVERRIDES=d3d9=n,b" "D9MT_AIR_CACHE=$A/caches/${IDS[$i]}/air-cache.sqlite3"
+          "D9MT_PSO_ARCHIVE_DIR=$A/caches/${IDS[$i]}/pso" D9MT_STATE_CACHE=0 D9MT_BG_FPS=0 D9MT_STALL_PACE=0)
   fi
   LENV=("${LBASE[@]}")
   [ ${#all[@]} -gt 0 ] || return 0
@@ -300,7 +296,7 @@ place() {
 
 echo "# $WHAT $* rounds=$ROUNDS variants=${NAMES[*]} ref=$REF${CONTROL:+ control=$CONTROL} $(date '+%F %T')" > "$OUT" || die "can't write $OUT"
 for i in "${!NAMES[@]}"; do
-  if [ "$NATIVE" = 1 ]; then idf="id=${IDS[$i]}"; else idf="cache=${CIDS[$i]}"; fi
+  if [ "$NATIVE" = 1 ]; then idf="id=${IDS[$i]}"; else idf="cache=${IDS[$i]}"; fi
   echo "#   ${NAMES[$i]} = ${DLLS[$i]} ($(shasum -a 256 "${DLLS[$i]}" | cut -c1-16)) $idf launch=$(launch_digest "$i")" >> "$OUT"
 done
 echo "#   run directory: $RUN (every variant)" >> "$OUT"
