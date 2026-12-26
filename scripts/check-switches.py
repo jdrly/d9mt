@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """check-switches.py: the gate on d9mt's environment switches (docs/configuration.md).
 
-Fails when driver/ or bridge/ names a D9MT_* variable in a string literal that ALLOWED below
-doesn't list, or when ALLOWED lists one that neither folder names any more. A new switch needs an
-entry here, so adding one is a decision in review.
+Fails when driver/, bridge/, air/ or airlib/ (the last two are linked into the bridge) names a
+D9MT_* variable in a string literal that ALLOWED below doesn't list, or when ALLOWED lists one that
+none of them names any more. A new switch needs an entry here, so adding one is a decision in review.
 
     check-switches.py [<root>]      <root>: the tree to check (default: this one)
 
@@ -15,7 +15,8 @@ import re
 import sys
 
 ALLOWED = frozenset('''
-D9MT_AIR_CACHE D9MT_AIR_INVARIANT D9MT_APP_PROFILE D9MT_ASYNC_SKIP
+D9MT_AIR_CACHE D9MT_AIR_ERRLOG D9MT_AIR_FASTMATH D9MT_AIR_INVARIANT D9MT_AIR_LEGACY D9MT_AIR_MACOS
+D9MT_APP_PROFILE D9MT_ASYNC_SKIP
 D9MT_BG_FPS D9MT_BG_FPS_MINIMIZED
 D9MT_COMMIT_FEEDBACK_TEST D9MT_COMPILE_THREADS
 D9MT_DEBUG_FILE D9MT_DEPTH_BIAS_TEST_UNHOOK D9MT_DEPTH_BIAS_VS D9MT_DRAWABLE_TIMEOUT_MS D9MT_DUMP_TRIGGER
@@ -37,7 +38,7 @@ D9MT_TEX_PFV D9MT_TRACE D9MT_UNWRITTEN_NULL D9MT_USE_DEFAULT_METAL_CACHE
 D9MT_WRITEONLY_DIRECT D9MT_WSILOG
 '''.split())
 
-FOLDERS = ('driver', 'bridge')
+FOLDERS = ('driver', 'bridge', 'air', 'airlib')
 SOURCES = {'.c', '.cc', '.cpp', '.h', '.hpp', '.inc', '.m', '.mm'}
 NAME = re.compile(r'"(D9MT_\w*)"')
 

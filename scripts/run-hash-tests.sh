@@ -55,7 +55,7 @@
 # and code_statecache (scripts/run-statecache-bench.sh).
 #
 # Output, in WORK:
-#   hashes.txt   one line per program: "<name> rc=<exit> fails=<its FAIL lines> <hash per frame>…"
+#   hashes.txt   one line per program: "<name> rc=<exit> fails=<its FAIL lines and the runner's> <hash per frame>…"
 #                (the input of scripts/cmp-hash-runs.py)
 #   stats.txt    one line: programs, programs that aren't rc=0 fails=0, Metal validation lines,
 #                "Invalid Metal usage" lines, lifetime violations, programs without proof that
@@ -287,6 +287,11 @@ run_program() {
   hashes="$(tr -d '\r' < "$WORK/logs/$t.out" | sed -n 's/^D9H frame=.*hash=\([0-9a-f]*\).*/\1/p' | tr '\n' ' ')"
   # the program's own FAIL lines, the harness' timeout, and a frame the harness couldn't read back
   fails="$(tr -d '\r' < "$WORK/logs/$t.out" | grep -c -E '\bFAIL\b|^D9H TIMEOUT|^D9H frame=[0-9]+ (GetBackBuffer|readback) hr=' || true)"
+  # a wait on a serial nothing submits (docs/g1-early-commit.md §4.6): the frames can still be right
+  if grep -q 'not submitted yet' "$WORK/logs/$t.err"; then
+    echo "FAIL: the log has 'not submitted yet': d9mt waited for work it hadn't submitted" >> "$WORK/logs/$t.out"
+    fails=$((fails + 1))
+  fi
 }
 for t in "${TESTS[@]}"; do
   run_program "$t"

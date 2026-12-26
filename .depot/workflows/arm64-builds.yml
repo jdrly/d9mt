@@ -1,33 +1,36 @@
 # Builds d9mt for an arm64 Wine: the ARM64EC d3d9.dll and d9mtmetal.dll on Linux and the arm64
-# d9mtmetal.so on macOS, which nothing in checks.yml builds. A push to main also publishes them as
-# d9mt-arm64-<commit>.tar.xz with its .sha256 on the pre-release arm64-builds, the one release this
-# workflow makes. It is never marked latest and keeps the 30 newest archives. docs/building.md
-# § Published arm64 builds describes the archive.
+# d9mtmetal.so on macOS, which nothing in checks.yml builds. It starts by hand only: macOS runners cost
+# money. On main with publish=true it also publishes them as d9mt-arm64-<commit>.tar.xz with its
+# .sha256 on the pre-release arm64-builds, the one release this workflow makes. It is never marked
+# latest and keeps the 30 newest archives and the commits in .github/protected-pins.txt.
+# docs/building.md § Published arm64 builds describes the archive.
 #
-# Depot CI runs this file. .github/workflows/arm64-builds.yml is the same build on GitHub's runners,
-# started by hand only and never publishing: change both.
+# Depot CI runs this file:
+#   depot ci dispatch --repo jdrly/d9mt --workflow arm64-builds.yml --ref main --input publish=true
+# .github/workflows/arm64-builds.yml is the same build on GitHub's runners, never publishing: change
+# both.
 #
-# No secrets. Everything runs with a read-only token except publish-arm64, which only a push to
-# main starts.
+# No secrets. Everything runs with a read-only token except publish-arm64.
 name: arm64 builds
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the archive on the pre-release arm64-builds (main only).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# As in checks.yml: a new push to a pull request cancels the older run, and each commit on main has
-# a group of its own, so every one of them is published.
+# One run per commit at a time, so a second start of it waits instead of building beside the first.
 concurrency:
-  group: arm64-builds-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: arm64-builds-${{ github.sha }}
 
 env:
-  # A pull request's own commit, not GitHub's merge commit: VERSION and the artifacts name it.
-  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  # VERSION and the artifacts name it.
+  COMMIT: ${{ github.sha }}
   LLVM_MINGW_RELEASE: "20261117"
   # The engine the bridge is checked against. Nothing of it runs here or goes into the archive.
   MACH9_VERSION: v0.8.1
@@ -40,33 +43,13 @@ defaults:
     shell: bash
 
 jobs:
-  changes:
+  macos-bash:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 5
-    outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.COMMIT }}
-          fetch-depth: 0
           persist-credentials: false
-
-      # The same documents as checks.yml's lint. A push always builds.
-      - name: Classify PR scope
-        id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          docs_only=false
-          if [ -n "$BASE_SHA" ]; then
-            git diff --name-only --no-renames "$BASE_SHA...$COMMIT" > "$RUNNER_TEMP/changed"
-            if [ -s "$RUNNER_TEMP/changed" ] && ! grep -qvE \
-                 '\.md$|^docs/|^LICENSE$|^LICENSE\.|^LICENSES/|^THIRD_PARTY_NOTICES|^\.gitignore$' "$RUNNER_TEMP/changed"; then
-              docs_only=true
-            fi
-          fi
-          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
 
       # macOS's /bin/bash is 3.2, whose -e doesn't stop at a false [[ ]] or (( )). In arm64-bridge
       # a line that starts with one has to go on with ||, or its check never fails the step.
@@ -81,8 +64,7 @@ jobs:
             .depot/workflows/arm64-builds.yml
 
   arm64-pe:
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    needs: macos-bash
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -91,7 +73,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.COMMIT }}
           persist-credentials: false
 
       # The archive and the cache entry of checks.yml's driver-linux (arm64ec).
@@ -149,8 +130,7 @@ jobs:
           if-no-files-found: error
 
   arm64-bridge:
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    needs: macos-bash
     # checks.yml's build job says why macOS 27.
     runs-on: depot-macos-27
     # Most of it is LLVM, which only the first run after a change of its recipe builds.
@@ -165,7 +145,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.COMMIT }}
           persist-credentials: false
 
       # The scripts need bash >= 4.3.
@@ -351,7 +330,7 @@ jobs:
 
   publish-arm64:
     needs: [arm64-pe, arm64-bridge]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: inputs.publish && github.ref == 'refs/heads/main'
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -362,6 +341,11 @@ jobs:
       RELEASE: arm64-builds
       NAME: d9mt-arm64-${{ github.sha }}.tar.xz
     steps:
+      # Before the artifacts: a checkout empties the folder. For the prune step.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: d9mt-arm64-pe-${{ env.COMMIT }}
@@ -394,7 +378,7 @@ jobs:
         run: |
           if ! gh release view "$RELEASE" >/dev/null 2>&1; then
             gh release create "$RELEASE" --prerelease --latest=false --target "$COMMIT" --title "arm64 builds" \
-              --notes "CI output for an arm64 Wine, not a release of d9mt: the ARM64EC d3d9.dll and d9mtmetal.dll and the arm64 d9mtmetal.so, built and checked by .depot/workflows/arm64-builds.yml for each push to main. One d9mt-arm64-<full sha>.tar.xz and its .sha256 per commit; the 30 newest stay." ||
+              --notes "CI output for an arm64 Wine, not a release of d9mt: the ARM64EC d3d9.dll and d9mtmetal.dll and the arm64 d9mtmetal.so, built and checked by .depot/workflows/arm64-builds.yml from main. One d9mt-arm64-<full sha>.tar.xz and its .sha256 per commit; the 30 newest and the commits in .github/protected-pins.txt stay." ||
               gh release view "$RELEASE" >/dev/null
           fi
           [ "$(gh release view "$RELEASE" --json isPrerelease,isDraft -q '"\(.isPrerelease) \(.isDraft)"')" = "true false" ]
@@ -413,21 +397,18 @@ jobs:
           gh release upload "$RELEASE" "$NAME" --clobber
           gh release upload "$RELEASE" "$NAME.sha256"
 
-          # The 30 newest archives stay, each with its .sha256. That one is deleted first: an archive
-          # left alone is found again by the next run, a .sha256 isn't.
+          # The 30 newest archives and the pinned commits' stay. A list the script can't parse stops
+          # the step before anything is deleted.
           list
-          { grep -E $'\td9mt-arm64-[0-9a-f]{40}\\.tar\\.xz$' "$RUNNER_TEMP/assets" || true; } |
-            sort -r | tail -n +31 | cut -f3 > "$RUNNER_TEMP/old"
-          awk -F '\t' 'NR == FNR { old[$1]; old[$1 ".sha256"]; next } $3 in old { print $2, $3 }' \
-            "$RUNNER_TEMP/old" "$RUNNER_TEMP/assets" | sort -r -k2 |
-            while read -r asset name; do
-              echo "deleting $name"
-              if ! gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset" &&
-                gh api "repos/$GH_REPO/releases/assets/$asset" >/dev/null 2>&1; then
-                echo "::error::$name is still there"
-                exit 1
-              fi
-            done
+          python3 -I scripts/arm64-prune-list.py "$RUNNER_TEMP/assets" .github/protected-pins.txt "$NAME" > "$RUNNER_TEMP/old"
+          while read -r asset name; do
+            echo "deleting $name"
+            if ! gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset" &&
+              gh api "repos/$GH_REPO/releases/assets/$asset" >/dev/null 2>&1; then
+              echo "::error::$name is still there"
+              exit 1
+            fi
+          done < "$RUNNER_TEMP/old"
 
           # What anyone downloads is this archive. A new asset's URL can lag behind its upload.
           url="https://github.com/$GH_REPO/releases/download/$RELEASE/$NAME"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# run-native-tests.sh — the native unit tests (test/native/*_test.cpp) that build and run with the
+# run-native-tests.sh — the native unit tests (test/native/*_test.cpp, and the scripts
+# test/native/*.sh and test/native/*/run.sh that build their own) that build and run with the
 # host C++ compiler (clang++ on macOS; clang++ or g++ on Linux): no Wine, no GPU, no game. Every
 # other test there gets a named skip with the script or environment that runs it; a test in neither
 # list fails, so the inventory can't drift.
@@ -251,6 +252,28 @@ host() { # <name> <compiler args...>
   RUNNING=$((RUNNING + 1))
 }
 
+script() { # <name> <path>: a test that builds itself
+  listed+="$1 "
+  TEST_ORDER+=("$1")
+  if [ "$MACOS_ONLY" = 1 ]; then
+    printf '%s: skipped, run on Linux (--macos-only)\n' "$1" > "$OUT/$1.result"
+    printf '0\n' > "$OUT/$1.rc"
+    return
+  fi
+  wait_slot
+  rm -f "${OUT:?}/$1.result" "${OUT:?}/$1.rc"
+  (
+    if CXX="$HOST_CXX" "$2" > "$OUT/$1.log" 2>&1; then
+      printf '%s: ok\n' "$1" > "$OUT/$1.result"
+      printf '0\n' > "$OUT/$1.rc"
+    else
+      printf '%s: FAIL (%s)\n' "$1" "$OUT/$1.log" > "$OUT/$1.result"
+      printf '1\n' > "$OUT/$1.rc"
+    fi
+  ) &
+  RUNNING=$((RUNNING + 1))
+}
+
 skip() { # <name> <owner>
   listed+="$1 "
   echo "$1: skipped, run by $2"
@@ -330,6 +353,8 @@ host split_cause_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover
 host upload_ring_test -I test/native/stubs -I driver/backend test/native/upload_ring_test.cpp driver/backend/mtl_ring.cpp
 host texture_kind_test -I driver/backend test/native/texture_kind_test.cpp
 host xfer_stats_test -g -O1 -fsanitize=thread -I driver/d3d9 test/native/xfer_stats_test.cpp
+script cs_chunk test/native/cs_chunk/run.sh
+script lockrect_readback test/native/lockrect_readback.sh
 
 show_log() { # <name>: a failed test's log, which nobody can open on a CI runner
   local log="$OUT/$1.log"
@@ -382,8 +407,11 @@ skip arm64ec_parity_test "scripts/test-arm64ec-parity.sh (DXVK's native headers;
 skip null_kind_test "scripts/test-null-kind.sh (extracts mtl_context_impl.h and mtl_context_transfer.cpp; ASan/UBSan)"
 skip pass_barrier_test "scripts/test-pass-barrier.sh (extracts emitProducerBarrier from mtl_context_transfer.cpp; ASan/UBSan)"
 
-for f in test/native/*_test.cpp; do
-  n=$(basename "$f" .cpp)
+for f in test/native/*_test.cpp test/native/*.sh test/native/*/run.sh; do
+  case "$f" in
+    */run.sh) n=$(basename "$(dirname "$f")") ;;
+    *) n=$(basename "${f%.*}") ;;
+  esac
   case "$listed" in
     *" $n "*) ;;
     *) echo "$n: FAIL (not in this script's inventory)"; fails=$((fails + 1)) ;;

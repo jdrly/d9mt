@@ -79,7 +79,8 @@ builds are tested, so a base from before the runner existed works too.
   lifetime violations and programs whose log doesn't prove that d9mt drew them. The runner's
   exit status is 1 when the run itself is unusable and 3 when the GPU was lost or hung
   (`D9MT-GPU-LOST`, `D9MT-GPU-HUNG`): no verdict, run it again. A program's own exit status
-  and `FAIL` lines are data for the comparison.
+  and `FAIL` lines are data for the comparison, and so is the `FAIL` the runner adds for a log with
+  "not submitted yet" ([g1-early-commit.md](g1-early-commit.md)).
 - A program that Wine kills at exit (`rc=137`, issue #164) after it printed every frame runs
   once more, and the second run counts. `stats.txt` names it under `exit-kill-reruns`. If the
   second run draws other frames than the first, the program isn't deterministic: its line
@@ -123,7 +124,8 @@ scripts/test-arm64ec-parity.sh # the NEON paths of ARM64EC builds give the SSE p
 ```
 
 `scripts/run-native-tests.sh` builds and runs every `test/native/*_test.cpp` that
-needs only the host's clang++ (each source's first lines give its own command), and
+needs only the host's clang++ (each source's first lines give its own command) and the tests that
+build themselves (`test/native/*.sh`, `test/native/*/run.sh`), and
 names the runner of each test it skips, among them `state_cache_test`
 (`scripts/test-state-cache.sh`), `arm64ec_parity_test` (`scripts/test-arm64ec-parity.sh`), `pso_key_hash_test` (`scripts/test-pso-key-hash.sh`),
 `upload_copy_test` (`scripts/test-upload-copy.sh`), `query_getdata_test` (`scripts/test-query-getdata.sh`), `sampler_lod_bias_test` (`scripts/test-sampler-lod-bias.sh`),
@@ -368,19 +370,20 @@ ENGINE=<Wine engine root> scripts/run-hang-test.sh --arch x64   # or --arch x86
 ## CI
 
 The `Checks` workflow (`.github/workflows/checks.yml`) runs on every pull request and every push
-to `main`, on GitHub's hosted runners and, for macOS 26, NoMac VMs, with a read-only token and no secrets. It also runs every
-night on `main` (a changed runner image then shows as a red run of an unchanged commit), and by
-hand on any branch: `gh workflow run checks.yml --ref <branch>`, with `-f full=true` for the
-nightly-only step. A pull request keeps one run per branch; every commit on `main` gets a run of
+to `main`, on GitHub's hosted runners, with a read-only token and no secrets. It also runs by
+hand on any branch: `gh workflow run checks.yml --ref <branch>`, with `-f full=true` for the step
+that is too slow for every push. Only a run by hand starts the two macOS 26 jobs, `metallib-load`
+and `metal-probe (macos-26)`: their NoMac VMs cost money, and every other run reports them as
+skipped, which `main`'s ruleset accepts. A pull request keeps one run per branch; every commit on `main` gets a run of
 its own that a later push doesn't cancel. Its jobs:
 
-- `lint` runs actionlint over the workflow and classifies pull requests for
+- `lint` runs actionlint over the workflows, Depot's included, and classifies pull requests for
   docs-only changes (`*.md`, `docs/`, `LICENSE*`, `THIRD_PARTY_NOTICES*`,
   `.gitignore`). `shellcheck` over `scripts/` isn't part of it yet: the tree
   has 17 warnings under `shellcheck -S warning`.
 - `linux-tests` runs on `ubuntu-24.04` everything that needs no Apple tool, no Wine and no GPU,
   with clang: `scripts/run-native-tests.sh`, then `scripts/run-test-scripts.sh portable` and
-  `scripts/run-test-scripts.sh build-jobs` (`test-build-jobs.sh`, against `main`'s build scripts).
+  `scripts/run-test-scripts.sh build-jobs` (`test-build-jobs.sh`).
   DXVK's native headers come from DXVK v3.0.2.
   - `test-layout-cmp.py` runs `scripts/layout_cmp.py`: every struct of the bridge's headers has one
     layout on x86_64 and ARM64EC Windows and on x86_64 and arm64 macOS. It reads C++ headers too
@@ -421,29 +424,30 @@ its own that a later push doesn't cancel. Its jobs:
   - `scripts/run-hash-tests.sh --build-only` builds every hash suite program and makes the
     runner's prefix; no program runs. `ci/gpu/run.sh probe` must end with exit status 3 there:
     the hosted runner has no Metal 4.
-  - `test-perf-abba.sh` runs on `main`, at night, by hand, and on a pull request that changes it,
+  - `test-perf-abba.sh` runs on `main`, by hand, and on a pull request that changes it,
     `perf-abba.sh` or `perf-compare.py`, as a step that doesn't block yet: its cases depend on the
     caller's environment, and 5 fail on a hosted runner. Two are the "two callers" cases (the
     caller's `OLDPWD` or `SHLVL` reaches the run). Three are the `RUN_WRAPPER` cases with
     `nice -n 3`: the runner's shell runs at nice -10, and the test expects a caller at nice 0.
-  - `test-build-deps.sh` with `BUILD=1` (five x64 driver builds) runs only at night and in a run
+  - `test-build-deps.sh` with `BUILD=1` (five x64 driver builds) runs only in a run
     by hand with `full=true`.
-- `metallib-load` runs on `nomac`, an ephemeral NoMac VM with macOS 26 and Xcode 27. It takes the
+- `metallib-load` (by hand only) runs on `nomac`, an ephemeral NoMac VM with macOS 26 and Xcode 27. It takes the
   AIR corpus metallibs the build job compiled for AIR targets 26 and 27 through Metal's classic API
   (`.github/metallib-load.sh`, `.github/metallib-load.m`). Target 26 must load, build its render
   pipelines, and get a command buffer that uses each through to completion. Target 27 must be
   refused at `newLibraryWithData`, which is what a metallib with too new a language version
   does to a macOS 26 player. On the build runner (macOS 27) both targets must load. No pixel
   is read, so a pass doesn't say that anything was drawn.
-- `metal-probe` prints what the runner's Metal device can do into the job summary, on `nomac`
-  (its check keeps the name `metal-probe (macos-26)`) and `xcode-27`.
+- `metal-probe` prints what the runner's Metal device can do into the job summary, on
+  `xcode-27` and, by hand only, on `nomac` (its check keeps the name `metal-probe (macos-26)`).
 - `gate` always runs and passes only when every other job succeeded, so a ruleset can require it
-  alone. A docs-only pull request skips `linux-tests`, `driver-linux`, `build` and
-  `metallib-load`, and `gate` accepts that skip when `lint` says the pull request is one.
+  alone. A docs-only pull request skips `linux-tests`, `driver-linux` and `build`, and `gate` accepts
+  that skip when `lint` says the pull request is one. It accepts the two skipped NoMac jobs in
+  every run that wasn't started by hand.
 
-The `arm64 builds` workflow (`.depot/workflows/arm64-builds.yml`) runs beside it on Depot CI, on every
-pull request that changes more than documents and on every push to `main`. Its copy in
-`.github/workflows/` only starts by hand and never publishes:
+The `arm64 builds` workflow (`.depot/workflows/arm64-builds.yml`) runs on Depot CI, by hand only,
+because its macOS runner costs money. Its copy in `.github/workflows/` runs on GitHub's runners and
+never publishes:
 
 - `arm64-pe` builds the ARM64EC `d3d9.dll` and `d9mtmetal.dll` as `driver-linux` does, strips the
   driver and checks both.
@@ -451,7 +455,7 @@ pull request that changes more than documents and on every push to `main`. Its c
   27.2, and checks it with `scripts/check-arm64-bridge.py` against Mach9's `ntdll.so` and
   `winemac.so`. It then compiles the AIR corpus through that file for AIR target 27, and Metal must
   load every metallib (`.github/metallib-load.sh`).
-- `publish-arm64` runs on a push to `main` alone and is the only job with write access. It
+- `publish-arm64` runs on `main` alone, with `publish=true`, and is the only job with write access. It
   publishes the archive ([building.md](building.md#published-arm64-builds)).
 
 The hosted runners' GPU is the Apple Paravirtual device, which doesn't support Metal 4

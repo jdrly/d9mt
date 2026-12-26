@@ -37,6 +37,7 @@ portable   test-null-kind.sh
 portable   test-pass-barrier.sh
 portable   test-bench-counters.py
 portable   test-check-switches.py
+portable   test-arm64-prune-list.py
 portable   test-layout-cmp.py
 portable   test-check-arm64ec.py
 portable   test-check-arm64-bridge.py
