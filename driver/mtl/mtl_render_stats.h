@@ -71,8 +71,9 @@ namespace dxvk::rstats {
     Count
   };
 
-  // What a buffer copy is (the COPY line). The front end knows all but the last and passes it with the
-  // copy; a copy without it is none of them.
+  // What a buffer copy is. The front end knows all but the last and passes it with the copy; a copy
+  // without it is none of them. Only an immutable vertex or index copy may run before the open pass
+  // (MtlContextImpl::copyBuffer); the rest is for the COPY line.
   enum CopyClass : uint8_t {
     CopyManaged      = 1u,    // a managed buffer's upload
     CopyVertex       = 2u,    // into a vertex buffer
@@ -106,7 +107,7 @@ namespace dxvk::rstats {
     }
   }
 
-  // Whether a buffer copy could have run before the open pass instead of ending it: the first that
+  // Whether a buffer copy can run before the open pass instead of ending it: the first that
   // holds. Query, Sync and Carry come last, so a copy they hold back had no other reason.
   enum class CopyVerdict : uint8_t {
     Independent = 0,
@@ -115,7 +116,7 @@ namespace dxvk::rstats {
     Closed,        // no pass open: something else ended it, or none has begun
     Sealed,        // the pass has a folded resolve or an in-pass depth/stencil clear
     Materialized,  // the pass has its encoder
-    Source,        // the source isn't a sealed staging slice, or a copy since the pass began wrote it
+    Source,        // the source isn't a sealed staging slice, a copy since the pass began wrote it, or it is the destination
     Read,          // a draw of the pass reads the destination
     Written,       // no draw does, but an earlier copy of the pass wrote it
     Query,         // an occlusion query is active, or a query began or ended in the pass
@@ -244,7 +245,8 @@ namespace dxvk::rstats {
     CopyVerdicts,
     CopyMixed        = CopyVerdicts + uint32_t(CopyVerdict::Count) * CopyFields,  // [MixedSubmit, MixedXfer][independent, held back][splits, bytes]
     CopySides        = CopyMixed + 8u,                         // CopyVerdicts again, by [CopySide][all, independent]
-    CopyEnd          = CopySides + CopySideCount * 2u * CopyFields,
+    CopyHoisted      = CopySides + CopySideCount * 2u * CopyFields,       // [copies, bytes] that ran before the open pass
+    CopyEnd          = CopyHoisted + 2u,
     CsPacked         = CopyEnd,                                // [CsFamily][commands, bytes]
     CsDispatched     = CsPacked + uint32_t(CsFamily::Count) * 2u,         // [CsDispatch][chunks, unused bytes]
     CarryOutcomes    = CsDispatched + uint32_t(CsDispatch::Count) * 2u,   // [submit Cause][CarryOutcome][flushes, those with a prefix]
@@ -347,10 +349,6 @@ namespace dxvk::rstats {
 
   // The last pass that ended with an encoder in this frame, and what has happened since. A pass on
   // exactly its attachments that loads some of them is a split (countSplit).
-  // It also numbers the passes as they would be if independent buffer copies ran before them: such a
-  // copy leaves its pass open, and the pass that reopens its attachments is the same one. What an
-  // earlier part of it read is then still in the way of a later copy, which the passes as they are
-  // don't show.
   class SplitWatch {
 
   public:
@@ -382,44 +380,23 @@ namespace dxvk::rstats {
       m_valid = false;
     }
 
-    // Whether the pass that closed last would still be open without the copies since.
-    bool copiesOnly() const {
-      return m_valid && m_causes == causeBit(Cause::XferBuffer) && m_copies.any
-        && m_copies.verdict == CopyVerdict::Independent;
-    }
+    // The copies since a pass closed last. For the pass that starts now, for reopened().
+    CopySpan copies() const { return m_copies; }
 
-    // A pass starts. Returns the copies before it, for reopened().
-    CopySpan opened(const PassId& pass) {
-      if (!(copiesOnly() && m_pass == pass)) {
-        m_epoch++;
-        m_queried = m_synced = false;
-        m_chunkBytes = 0u;
-      }
-      return m_copies;
-    }
-
-    // The number of the pass, open or last: buffers keep it as the pass that last read or wrote them.
-    uint64_t epoch() const { return m_epoch; }
-
-    void queried() { m_queried = true; }
-    void synced()  { m_synced = true; }
-    bool wasQueried() const { return m_queried; }
-    bool wasSynced()  const { return m_synced; }
-
-    // Command bytes the pass recorded before the copies that split it.
-    uint64_t chunkBytes() const { return m_chunkBytes; }
-
-    // After note(XferBuffer): the copy ended the open pass, which had recorded chunkBytes.
-    void copied(uint64_t (&rs)[Count], CopyVerdict verdict, uint32_t cls, uint64_t bytes, uint64_t chunkBytes) {
+    // A buffer copy. Hoisted: before the open pass, which goes on; else after note(XferBuffer).
+    void copied(uint64_t (&rs)[Count], CopyVerdict verdict, uint32_t cls, uint64_t bytes, bool hoisted) {
       addCopyFields(rs, verdict, cls, CopyCount, 1u, bytes);
-      if (!m_copies.any)
+      if (hoisted) {
+        rs[CopyHoisted]++;
+        rs[CopyHoisted + 1u] += bytes;
+      } else if (!m_copies.any) {
         m_copies = { true, verdict, uint8_t(cls) };
-      else if (m_copies.verdict == CopyVerdict::Independent)
+      } else if (m_copies.verdict == CopyVerdict::Independent) {
         m_copies.verdict = verdict;
-      m_chunkBytes += chunkBytes;
+      }
     }
 
-    // Other targets are bound with no pass open: they would have ended the pass the copies kept.
+    // Other targets are bound with no pass open: they would have ended the pass without the copies too.
     void retargeted() {
       if (m_copies.any && m_copies.verdict == CopyVerdict::Independent)
         m_copies.verdict = CopyVerdict::Targets;
@@ -434,10 +411,6 @@ namespace dxvk::rstats {
     uint32_t m_causes = 0u;
     PassId   m_pass;
     CopySpan m_copies;
-    uint64_t m_epoch      = 1u;
-    uint64_t m_chunkBytes = 0u;
-    bool     m_queried    = false;
-    bool     m_synced     = false;
 
   };
 

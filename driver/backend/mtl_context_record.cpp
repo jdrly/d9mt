@@ -1242,11 +1242,14 @@ namespace dxvk::backend {
 
     m_pass.dsSampled       = false;
     m_pass.dsClearedInPass = false;
+    m_pass.epoch           = ++m_attEpoch;
+    m_pass.queried         = false;
+    m_pass.synced          = false;
 
     ensureCommandBuffer();
     ensureVisBuffer();
     if (unlikely(prof::g_profEnabled))
-      m_pass.openCopies = m_split.opened(splitPassId());
+      m_pass.openCopies = m_split.copies();
 
     if (m_attOpt) {
       // Load and store actions are chosen when the pass ends (createPassEncoder).
@@ -1258,7 +1261,6 @@ namespace dxvk::backend {
       m_pass.dsUsed       = false;
       m_pass.discardDs    = false;
       m_pass.discardMask  = 0u;
-      m_pass.epoch        = ++m_attEpoch;
       m_pass.sampledSlots = { };
       if (unlikely(prof::g_profEnabled))
         m_pass.openCauses = m_split.causes();
@@ -1531,11 +1533,10 @@ namespace dxvk::backend {
 
   rstats::CopyVerdict MtlContextImpl::judgeCopy(const MtlAllocation* dst, const MtlAllocation* src, uint32_t& cls) const {
     using rstats::CopyVerdict;
-    const uint64_t pass = m_split.epoch();
-    // flushCmdChunk gives a pass its encoder once its commands fill the chunk: for a pass that copies
-    // split, those of all its parts.
-    const bool materialized = (m_pass.active || m_split.copiesOnly())
-      && (m_pass.encoder || m_split.chunkBytes() + m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes);
+    const uint64_t pass = m_pass.epoch;
+    // A full chunk gives the pass its encoder at the next draw (flushCmdChunk).
+    const bool materialized = m_pass.active
+      && (m_pass.encoder || m_cmdChunk.approxBytes() >= kCmdChunkFlushBytes);
     if (materialized)
       cls |= rstats::CopyMaterialized;
     if (dst != nullptr && dst->readPass)
@@ -1547,43 +1548,27 @@ namespace dxvk::backend {
       bool clears = m_pass.clearDepth || m_pass.clearStencil;
       for (bool c : m_pass.clearColor)
         clears = clears || c;
-      if (m_pass.pending && clears)
-        return CopyVerdict::Clear;
-      if (!m_split.copiesOnly())
-        return CopyVerdict::Closed;
-    } else {
-      bool sealed = m_pass.resolveDs != nullptr || m_pass.dsClearedInPass;
-      for (const auto& r : m_pass.resolveTo)
-        sealed = sealed || r != nullptr;
-      if (sealed)
-        return CopyVerdict::Sealed;
+      return m_pass.pending && clears ? CopyVerdict::Clear : CopyVerdict::Closed;
     }
+    bool sealed = m_pass.resolveDs != nullptr || m_pass.dsClearedInPass;
+    for (const auto& r : m_pass.resolveTo)
+      sealed = sealed || r != nullptr;
+    if (sealed)
+      return CopyVerdict::Sealed;
     if (materialized)
       return CopyVerdict::Materialized;
-    if (!(cls & rstats::CopyImmutable) || dst == nullptr || src == nullptr || src->writePass == pass)
+    if (!(cls & rstats::CopyImmutable) || dst == nullptr || src == nullptr || src == dst
+     || src->writePass == pass)
       return CopyVerdict::Source;
     if (dst->readPass == pass)
       return CopyVerdict::Read;
     if (dst->writePass == pass)
       return CopyVerdict::Written;
-    if (!m_activeOcclusion.empty() || m_split.wasQueried())
+    if (!m_activeOcclusion.empty() || m_pass.queried)
       return CopyVerdict::Query;
-    if (m_split.wasSynced())
+    if (m_pass.synced)
       return CopyVerdict::Sync;
     return m_completePending ? CopyVerdict::Carry : CopyVerdict::Independent;
-  }
-
-
-  void MtlContextImpl::noteDrawReads() const {
-    // The streams the vertex layout fetches from, not every one bound; index buffers are the draws' own.
-    for (const MtlVertexLayout& l : m_vertexLayouts) {
-      if (l.binding < m_vertexStreams.size())
-        noteBufferRead(m_vertexStreams[l.binding].slice.storage());
-    }
-    for (const StageBindings& b : m_bindings) {
-      for (const auto& cbv : b.cbvs)
-        noteBufferRead(cbv.slice.storage());
-    }
   }
 
 
@@ -2591,6 +2576,7 @@ namespace dxvk::backend {
       if (l.binding >= m_vertexStreams.size())
         continue;   // the null stream: constant
       const VertexStream& s = m_vertexStreams[l.binding];
+      noteBufferRead(s.slice.storage());
       drawbounds::Stream d;
       d.length       = s.slice.defined() ? s.slice.length() : 0u;
       d.stride       = s.stride;
@@ -2613,8 +2599,7 @@ namespace dxvk::backend {
         return;
       if (m_fanIndices->trackingSerial() != m_currentSerial)
         m_fanIndices->setTrackingSerial(m_currentSerial);
-      if (unlikely(prof::g_profEnabled))
-        noteBufferRead(m_fanIndices->storage());
+      noteBufferRead(m_fanIndices->storage());
       for (uint32_t i = 0; i < count; i++) {
         const uint32_t vertexCount = drawbounds::clamp(args[i].firstVertex, args[i].vertexCount, limits.vertices);
         const uint32_t instances   = drawbounds::clamp(args[i].firstInstance,
@@ -2663,8 +2648,7 @@ namespace dxvk::backend {
     if (m_indexBuffer.buffer() != nullptr
      && m_indexBuffer.buffer()->trackingSerial() != m_currentSerial)
       m_indexBuffer.buffer()->setTrackingSerial(m_currentSerial);
-    if (unlikely(prof::g_profEnabled))
-      noteBufferRead(m_indexBuffer.storage());
+    noteBufferRead(m_indexBuffer.storage());
     const uint64_t idxSize = (m_indexType == MtlIndexType::Uint16) ? 2u : 4u;
     const WMTIndexType idxType = (m_indexType == MtlIndexType::Uint16)
       ? WMTIndexTypeUInt16 : WMTIndexTypeUInt32;
@@ -2727,6 +2711,7 @@ namespace dxvk::backend {
       m_argTablesBound = true;
       m_dirty |= DirtyVertexBuffers | DirtyResources | DirtyPush;
       m_dirtyVertexStreams = ~0u;
+      m_drawLimitsDirty = true;   // the new pass reads the streams too (noteBufferRead)
       for (auto& b : m_bindings) {
         b.dirtyTextures = ~0u;
         b.dirtySamplers = ~0u;
@@ -2769,9 +2754,6 @@ namespace dxvk::backend {
     prof::bump(prof::CntDraws);
     if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::Draws]++;
-      // Unchanged bindings are marked already: a pass starts with everything dirty.
-      if (dirtyIn & (DirtyPso | DirtyVertexBuffers | DirtyResources))
-        noteDrawReads();
       if (m_pass.clearsIn | m_pass.clearsOut)
         noteSampledClears();
     }

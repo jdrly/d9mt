@@ -294,6 +294,7 @@ namespace dxvk::backend {
       bool active = false, pending = false, clearDepth = false, clearStencil = false, clearColor[4] = {};
       bool discardDs = false;
       uint32_t discardMask = 0, epoch = 0, openCauses = 0;
+      bool queried = false, synced = false;
       rstats::CopySpan openCopies;
       obj_handle_t encoder = 0;
       Rc<MtlTexture> resolveTo[4];

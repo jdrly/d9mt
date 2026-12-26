@@ -260,7 +260,9 @@ namespace dxvk::backend {
       Rc<MtlTexture> resolveDs;
       uint8_t  resolveDsFilter = 0u;
       HeldCopy resolveDsCopy;
-      uint64_t epoch = 0u;         // m_attEpoch when the pass started
+      uint64_t epoch = 0u;         // m_attEpoch when the pass started: its number, never 0 once active
+      bool     queried = false;    // a query began, ended or was stamped in the pass
+      bool     synced  = false;    // a fence, an event or a barrier was recorded in it
       std::array<uint32_t, 2> sampledSlots = { };  // MSAA pass: texture slots its draws' shaders read, per stage
       uint8_t  writtenMask = 0u;   // aspects (AttSlot index bits) a draw may have written
       bool     discardDs = false;  // the depth-stencil is discarded right after the pass
@@ -552,18 +554,19 @@ namespace dxvk::backend {
     rstats::PassId splitPassId() const;
     void         splitNoteClosed(rstats::Cause cause);
     void         splitCheck(uint64_t loadBytes);
-    // Whether a buffer copy recorded now could have run before the open pass (the COPY line). May
-    // add to or take from cls what only the back end knows.
+    // Whether a buffer copy recorded now can run before the open pass (copyBuffer, and the COPY
+    // line). Adds to or takes from cls what only the back end knows.
     rstats::CopyVerdict judgeCopy(const MtlAllocation* dst, const MtlAllocation* src, uint32_t& cls) const;
+    // Where a draw's stream (updateDrawLimits), index or constant buffer address is taken, at the
+    // latest its first use in the pass; and where a copy is encoded. All other writes end the pass.
     void         noteBufferRead(const Rc<MtlAllocation>& storage) const {
       if (storage != nullptr)
-        storage->readPass = m_split.epoch();
+        storage->readPass = m_pass.epoch;
     }
     void         noteBufferWrite(const Rc<MtlAllocation>& storage) const {
       if (storage != nullptr)
-        storage->writePass = m_split.epoch();
+        storage->writePass = m_pass.epoch;
     }
-    void         noteDrawReads() const;
 
     void prepareDirectEncode(uint32_t passCloseCounter, rstats::Cause cause);
     void encodeDirect(std::function<void(obj_handle_t)>&& fn);

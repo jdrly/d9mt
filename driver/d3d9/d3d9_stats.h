@@ -157,19 +157,19 @@
 //               the targets change or the frame ends
 //
 // After CAUSE, with the same t= and frames=, in seconds that had buffer copies, the COPY line: whether
-// each could have run before the open pass, instead of ending it. Exact totals, zero fields left out,
+// each could run before the open pass, instead of ending it. Exact totals, zero fields left out,
 // long lines cut, as CAUSE's.
 //
-//   COPY t=63 frames=60 | independent=240/7864320/60/3981312000 heldRead=60/1966080/0/0
-//     managed=300/9830400/60/3981312000 managedInd=240/7864320/60/3981312000 mixXfer=60/1990656000/0/0
+//   COPY t=63 frames=60 | independent=240/7864320/0/0 heldRead=60/1966080/60/3981312000
+//     managed=300/9830400/60/3981312000 managedInd=240/7864320/0/0 hoisted=240/7864320
 //
 //   <field>=copies/bytes/splits/reload   the copies and the bytes they copy; the splits those copies
 //               alone explain, and the bytes those load
 //     independent the copy has no order to keep with the pass
 //     held<Why>   the others, by the first reason (rstats::CopyVerdict): Visit, Clear, Closed, Sealed,
 //               Encoder, Source, Read, Written, Query, Sync, Carry; Targets, of splits only. Copies
-//               before one split: the first of them that was held. The copies add up to xferBuf='s
-//               seen, the splits and reload to its splits and bytes
+//               before one split: the first of them that was held. The copies add up to hoisted= and
+//               xferBuf='s seen, the splits and reload to xferBuf='s splits and bytes
 //     managed/poolOther, vb/ib/kindOther, first/update, full/partial, srcStaged/srcOther,
 //     encoder/deferred   all of them again, by what the copy is (rstats::CopyClass); a split's: by the
 //               first copy before it. Each group adds up to the same totals. <name>Ind: the
@@ -177,8 +177,9 @@
 //   mixSubmit, mixXfer=splits/reload/heldSplits/heldReload   the splits of CAUSE's fields of that name
 //               that had a buffer copy among their causes: all copies independent, then one or more
 //               held. In no other field here
-//   A pass that independent copies split counts as one: what it read or wrote before them still holds
-//   later copies.
+//   hoisted=copies/bytes   of independent, those that ran before the open pass, which went on: no seen,
+//               closed or split of xferBuf=. The others end the pass: not a vertex or index copy, a range
+//               outside its buffer, or no encoder for it
 //
 // Then, in the same form (exact totals, zero fields left out, long lines cut), CSPACK, CARRY and HINT:
 // what fills the CS chunks, what became of each flush in the back end, and why each hint flushed.
@@ -566,6 +567,7 @@ namespace dxvk::stats {
       field(kSides[i], "", rstats::CopySides + i * 2u * rstats::CopyFields);
       field(kSides[i], "Ind", rstats::CopySides + (i * 2u + 1u) * rstats::CopyFields);
     }
+    out.two("hoisted", "", d[rstats::CopyHoisted], d[rstats::CopyHoisted + 1u]);
     field("mixSubmit", "", rstats::CopyMixed);
     field("mixXfer", "", rstats::CopyMixed + 4u);
     return out.lines;

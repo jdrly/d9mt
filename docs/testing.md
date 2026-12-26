@@ -135,8 +135,9 @@ by hand under Wine (the build line is in each source). A test in neither list fa
 the run, and so does any failing or unbuildable test (exit status 1).
 
 `copy_split_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the driver's own draws, buffer
-copies and pass ends against a fake encoder and checks the `COPY` line of `D9MT_PROFILE`. In random sequences
-every copy it calls independent is moved before its pass, and each draw must still read the same contents.
+copies and pass ends against a fake encoder, with `D9MT_PROFILE` off and on: which copies are encoded before the
+open pass, in which order, and the `COPY` line. In random sequences each draw must read what it read in the
+recorded order.
 
 Three tests there check the counters of `CSPACK`, `HINT` and `CARRY`: `cs_profile_test` (ASan/UBSan and TSan)
 fills the driver's own chunks through the front end's emitters with `D9MT_PROFILE` off and on, and compares where

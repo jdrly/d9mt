@@ -9,12 +9,12 @@ Writes <out dir>/copy_split.inc. Exit 2 if an anchor is missing or not unique.
 import pathlib
 import sys
 
-RECORD = ('judgeCopy', 'noteDrawReads', 'bindRenderTargets', 'realizeVisit', 'flushPendingClears', 'flushCmdChunk',
-          'closePass', 'splitPassId', 'splitNoteClosed', 'splitCheck', 'bindVertexBuffer', 'bindIndexBuffer',
+RECORD = ('judgeCopy', 'bindRenderTargets', 'realizeVisit', 'flushPendingClears', 'flushCmdChunk',
+          'closePass', 'splitPassId', 'splitNoteClosed', 'splitCheck', 'carryOpenPass', 'setVertexLayout', 'bindVertexBuffer', 'bindIndexBuffer',
           'bindUniformBuffer', 'updateDrawLimits', 'draw', 'drawIndexed', 'prepareDraw', 'prepareDirectEncode')
-TRANSFER = ('copyBuffer', 'initBuffer', 'invalidateBuffer', 'emitGraphicsBarrier', 'beginQuery',
+TRANSFER = ('copyBuffer', 'initBuffer', 'flushResources', 'invalidateBuffer', 'emitGraphicsBarrier', 'beginQuery',
             'removeActiveOcclusion', 'endQuery', 'writeTimestamp', 'signal', 'signalGpuEvent')
-HEADER_START, HEADER_END = '    void         noteBufferRead(', '    void         noteDrawReads() const;'
+HEADER_START, HEADER_END = '    void         noteBufferRead(', '    void prepareDirectEncode('
 
 
 def fail(msg):
