@@ -126,9 +126,9 @@ compile_shader() { # <name>[@cbv|@spec]
       > /dev/null || return 1
     "$BUILD/air_compiler" $input ${mode/--lower-legacy/} \
       --ref-msl "$OUT/$tag.ref.metal" --manifest "$OUT/$tag.ref.json" \
-      > /dev/null || return 1
+      > /dev/null || { rm -f "$OUT/$tag.air.metallib"; return 1; }
     xcrun -sdk macosx metal -std=metal3.0 \
-      "$OUT/$tag.ref.metal" -o "$OUT/$tag.ref.metallib" || return 1
+      "$OUT/$tag.ref.metal" -o "$OUT/$tag.ref.metallib" || { rm -f "$OUT/$tag.air.metallib"; return 1; }
   fi
   return 0
 }

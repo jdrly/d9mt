@@ -24,6 +24,9 @@ namespace dxvk {
           D3DRESOURCETYPE           ResourceType,
           HANDLE*                   pSharedHandle)
     : m_device(pDevice), m_desc(*pDesc), m_type(ResourceType) {
+    if (unlikely(pSharedHandle != nullptr))
+      Logger::err("D3D9CommonTexture: shared textures aren't supported: the handle stays unset");
+
     if (m_desc.Format == D3D9Format::Unknown)
       m_desc.Format = (m_desc.Usage & D3DUSAGE_DEPTHSTENCIL)
                     ? D3D9Format::D24X8
@@ -53,12 +56,12 @@ namespace dxvk {
     m_supportsFetch4 = DetermineFetch4Compatibility();
 
     if (TextureUsesImage(&m_desc)) {
-      m_image = CreatePrimaryImage(ResourceType, pSharedHandle);
+      m_image = CreatePrimaryImage(ResourceType);
 
       if (unlikely(m_image == nullptr && (m_desc.Usage & D3DUSAGE_AUTOGENMIPMAP))) {
         m_desc.Usage &= ~D3DUSAGE_AUTOGENMIPMAP;
         m_desc.MipLevels = 1;
-        m_image = CreatePrimaryImage(ResourceType, pSharedHandle);
+        m_image = CreatePrimaryImage(ResourceType);
       }
 
       if (unlikely(m_image == nullptr)) {
@@ -342,13 +345,13 @@ namespace dxvk {
     const uint32_t blockCountH = (mipExtent.height + blockH - 1u) / blockH;
     const uint32_t blockCountD = mipExtent.depth;
 
-    return align(elementSize * blockCountW, 4)
+    return align(MtlDeviceSize(elementSize) * blockCountW, 4)
          * blockCountH
          * blockCountD;
   }
 
 
-  Rc<MtlTexture> D3D9CommonTexture::CreatePrimaryImage(D3DRESOURCETYPE ResourceType, HANDLE* pSharedHandle) const {
+  Rc<MtlTexture> D3D9CommonTexture::CreatePrimaryImage(D3DRESOURCETYPE ResourceType) const {
     MtlImageCreateInfo imageInfo;
     imageInfo.type            = GetImageTypeFromResourceType(ResourceType);
     imageInfo.format          = m_mapping.ConversionFormatInfo.FormatColor != MtlFormat::Invalid

@@ -22,6 +22,7 @@
 #include <unordered_set>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -605,8 +606,9 @@ struct Workload {
 };
 
 static std::string tempDir() {
-  char buf[] = "/tmp/d9mt-sct.XXXXXX";
-  const char* d = mkdtemp(buf);
+  const char* base = std::getenv("D9MT_SCT_DIR");   // scripts/test-state-cache.sh: its own folder
+  std::string buf = std::string(base ? base : "/tmp") + "/d9mt-sct.XXXXXX";
+  const char* d = mkdtemp(buf.data());
   return d ? std::string(d) : std::string("/tmp");
 }
 
@@ -1341,39 +1343,39 @@ static void testKeyValidator() {
     CHECK(backend::psoStateValid(b.stateBytes(), &why));
   }
 
-  struct Case { const char* name; void (*mutate)(RenderPsoKey&); };
+  struct Case { const char* name; const char* why; void (*mutate)(RenderPsoKey&); };
   const Case cases[] = {
-    { "attrCount 21",          [] (RenderPsoKey& k) { k.attrCount = 21u; } },
-    { "layoutCount 21",        [] (RenderPsoKey& k) { k.layoutCount = 21u; } },
-    { "colorCount 5",          [] (RenderPsoKey& k) { k.colorCount = 5u; } },
-    { "zero stride",           [] (RenderPsoKey& k) { k.layouts[0].stride = 0u; } },
-    { "buffer index 2",        [] (RenderPsoKey& k) { k.layouts[0].pad = 2u; k.attrs[0].bufferIndex = 2u; k.attrs[1].bufferIndex = 2u; } },
-    { "buffer index 20",       [] (RenderPsoKey& k) { k.layouts[1].pad = 20u; k.attrs[2].bufferIndex = 20u; } },
-    { "layout twice",          [] (RenderPsoKey& k) { k.layouts[1].pad = 3u; } },
-    { "vertex format 0",       [] (RenderPsoKey& k) { k.attrs[0].format = 0u; } },
-    { "vertex format UChar2",  [] (RenderPsoKey& k) { k.attrs[0].format = 1u; } },
-    { "vertex format 999",     [] (RenderPsoKey& k) { k.attrs[1].format = 999u; } },
-    { "buffer without layout", [] (RenderPsoKey& k) { k.attrs[1].bufferIndex = 5u; } },
-    { "pixel format 999",      [] (RenderPsoKey& k) { k.colors[0].pixelFormat = 999u; } },
-    { "pixel format depth",    [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::Depth32Float); } },
-    { "pixel format BC1",      [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::BC1_RGBA); } },
-    { "pixel format vtx-only", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::RGB32Float); } },
-    { "blend on R32Uint",      [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::R32Uint); } },
-    { "blend on R8Uint",       [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::R8Uint); } },
-    { "blend on R16Uint",      [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::R16Uint); } },
-    { "blend on empty slot",   [] (RenderPsoKey& k) { k.colors[0].pixelFormat = 0u; } },
-    { "blendEnabled 2",        [] (RenderPsoKey& k) { k.colors[0].blendEnabled = 2u; } },
-    { "write mask 0x1f",       [] (RenderPsoKey& k) { k.colors[0].writeMask = 0x1fu; } },
-    { "blend factor 19",       [] (RenderPsoKey& k) { k.colors[0].alphaDstFactor = 19u; } },
-    { "blend op 5",            [] (RenderPsoKey& k) { k.colors[0].rgbBlendOp = 5u; } },
-    { "sample count 0",        [] (RenderPsoKey& k) { k.sampleCount = 0u; } },
-    { "sample count 3",        [] (RenderPsoKey& k) { k.sampleCount = 3u; } },
-    { "sample count 16",       [] (RenderPsoKey& k) { k.sampleCount = 16u; } },
-    { "topology 3",            [] (RenderPsoKey& k) { k.topologyClass = 3u; } },
-    { "padding",               [] (RenderPsoKey& k) { k.padding[1] = 1u; } },
-    { "alpha to coverage 2",   [] (RenderPsoKey& k) { k.alphaToCoverage = 2u; } },
-    { "depth format",          [] (RenderPsoKey& k) { k.depthFormat = uint32_t(MtlFormat::Depth32Float); } },
-    { "stencil format",        [] (RenderPsoKey& k) { k.stencilFormat = uint32_t(MtlFormat::Stencil8); } },
+    { "attrCount 21",          "count", [] (RenderPsoKey& k) { k.attrCount = 21u; } },
+    { "layoutCount 21",        "count", [] (RenderPsoKey& k) { k.layoutCount = 21u; } },
+    { "colorCount 5",          "count", [] (RenderPsoKey& k) { k.colorCount = 5u; } },
+    { "zero stride",           "layout stride", [] (RenderPsoKey& k) { k.layouts[0].stride = 0u; } },
+    { "buffer index 2",        "layout buffer index", [] (RenderPsoKey& k) { k.layouts[0].pad = 2u; k.attrs[0].bufferIndex = 2u; k.attrs[1].bufferIndex = 2u; } },
+    { "buffer index 20",       "layout buffer index", [] (RenderPsoKey& k) { k.layouts[1].pad = 20u; k.attrs[2].bufferIndex = 20u; } },
+    { "layout twice",          "layout buffer index twice", [] (RenderPsoKey& k) { k.layouts[1].pad = 3u; } },
+    { "vertex format 0",       "vertex format", [] (RenderPsoKey& k) { k.attrs[0].format = 0u; } },
+    { "vertex format UChar2",  "vertex format", [] (RenderPsoKey& k) { k.attrs[0].format = 1u; } },
+    { "vertex format 999",     "vertex format", [] (RenderPsoKey& k) { k.attrs[1].format = 999u; } },
+    { "buffer without layout", "attribute buffer without layout", [] (RenderPsoKey& k) { k.attrs[1].bufferIndex = 5u; } },
+    { "pixel format 999",      "pixel format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = 999u; } },
+    { "pixel format depth",    "pixel format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::Depth32Float); } },
+    { "pixel format BC1",      "pixel format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::BC1_RGBA); } },
+    { "pixel format vtx-only", "pixel format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::RGB32Float); } },
+    { "blend on R32Uint",      "blending on a non-blendable format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::R32Uint); } },
+    { "blend on R8Uint",       "blending on a non-blendable format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::R8Uint); } },
+    { "blend on R16Uint",      "blending on a non-blendable format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = uint32_t(MtlFormat::R16Uint); } },
+    { "blend on empty slot",   "blending on a non-blendable format", [] (RenderPsoKey& k) { k.colors[0].pixelFormat = 0u; } },
+    { "blendEnabled 2",        "blend enable or write mask", [] (RenderPsoKey& k) { k.colors[0].blendEnabled = 2u; } },
+    { "write mask 0x1f",       "blend enable or write mask", [] (RenderPsoKey& k) { k.colors[0].writeMask = 0x1fu; } },
+    { "blend factor 19",       "blend factor or operation", [] (RenderPsoKey& k) { k.colors[0].alphaDstFactor = 19u; } },
+    { "blend op 5",            "blend factor or operation", [] (RenderPsoKey& k) { k.colors[0].rgbBlendOp = 5u; } },
+    { "sample count 0",        "sample count", [] (RenderPsoKey& k) { k.sampleCount = 0u; } },
+    { "sample count 3",        "sample count", [] (RenderPsoKey& k) { k.sampleCount = 3u; } },
+    { "sample count 16",       "sample count", [] (RenderPsoKey& k) { k.sampleCount = 16u; } },
+    { "topology 3",            "topology or alpha to coverage", [] (RenderPsoKey& k) { k.topologyClass = 3u; } },
+    { "padding",               "padding", [] (RenderPsoKey& k) { k.padding[1] = 1u; } },
+    { "alpha to coverage 2",   "topology or alpha to coverage", [] (RenderPsoKey& k) { k.alphaToCoverage = 2u; } },
+    { "depth format",          "depth/stencil format", [] (RenderPsoKey& k) { k.depthFormat = uint32_t(MtlFormat::Depth32Float); } },
+    { "stencil format",        "depth/stencil format", [] (RenderPsoKey& k) { k.stencilFormat = uint32_t(MtlFormat::Stencil8); } },
   };
 
   for (const Case& c : cases) {
@@ -1381,9 +1383,10 @@ static void testKeyValidator() {
     c.mutate(k);
     why = nullptr;
     const bool valid = backend::psoStateValid(k.stateBytes(), &why);
-    if (valid)
-      std::fprintf(stderr, "validator accepted: %s\n", c.name);
-    CHECK(!valid && why != nullptr);
+    const bool ok = !valid && why && !std::strcmp(why, c.why);
+    if (!ok)
+      std::fprintf(stderr, "validator: %s: %s, want '%s'\n", c.name, valid ? "accepted" : why ? why : "no reason", c.why);
+    CHECK(ok);
   }
 }
 
@@ -1756,6 +1759,9 @@ static void testCrashChain() {
     std::atomic<uint32_t> torn = { 0u }, seen = { 0u };
     std::thread reader([&] {
       while (!stop.load()) {
+        struct stat st;
+        if (!::stat(marker.c_str(), &st) && !st.st_size)
+          torn++;
         auto d = readFile(marker);
         if (!d.empty()) {
           seen++;
@@ -1771,7 +1777,7 @@ static void testCrashChain() {
     stop = true;
     reader.join();
     sc->shutdown();
-    CHECK(torn.load() == 0u);
+    CHECK(seen.load() && torn.load() == 0u);
   }
 }
 
@@ -2530,6 +2536,28 @@ static void testJournalSessions() {
     CHECK(!exists(rcfg.file) && sc->stats().writes == 0u);
     CHECK(readFile(rcfg.file + ".journal").size() == JournalHeaderSize + 60u * EntrySize);
   }
+}
+
+// After a write that fails, the next try waits another debounce, not one poll of the writer (250 ms).
+static void testFailedWriteDebounce() {
+  constexpr auto Debounce = std::chrono::milliseconds(3000);
+  const std::string ro = tempDir();
+  MtlStateCacheConfig cfg = configFor(ro, 0u);
+  cfg.writeDebounceMs = uint32_t(Debounce.count());
+  Workload w(4u, 20u, 60u, 21u);
+  FakeBackend be;
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  waitLoaded(sc.ptr());
+  w.announceAll(sc.ptr());
+  w.render(sc.ptr(), be);
+  CHECK(waitFor([&] { return sc->stats().journaled == 60u; }, 5000));
+  chmod(ro.c_str(), 0555);
+  std::this_thread::sleep_for(Debounce + std::chrono::milliseconds(600));   // the write has failed by now
+  chmod(ro.c_str(), 0755);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+  CHECK(sc->stats().writes == 0u);
+  CHECK(waitFor([&] { return sc->stats().writes == 1u; }, 10000) && exists(cfg.file));
+  sc->shutdown();
 }
 
 // Opening the journal: missing, ours (never cut), a creator's short file, foreign, newer.
@@ -3353,6 +3381,7 @@ int main(int argc, char** argv) {
   testWorkerRules();
   testJournalFormat();
   testJournalSessions();
+  testFailedWriteDebounce();
   testJournalOpen();
   testJournalConcurrentAppend();
   testJournalLock();

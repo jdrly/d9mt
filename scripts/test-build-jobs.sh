@@ -21,6 +21,8 @@
 #      archive/link/run steps from the loop's own archive or link on.
 # Then build-bridge.sh, which runs build-d9mtair.sh first: with D9MT_JOBS=1 it succeeds with one
 # compile at a time, and a failed d9mtair compile fails it before winemetal.so's link.
+# Last, each script builds again on top of a finished build: nothing, a header or the deployment
+# target changed.
 #   scripts/test-build-jobs.sh [base ref (default: this tree)] [ref under test (default: this tree)]
 set -uo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,10 +37,11 @@ bad() { echo "FAIL $1"; fail=$((fail + 1)); }
 mkdir -p "$T/bin"
 cat > "$T/bin/stub" <<'EOF'
 #!/bin/bash
-name=${0##*/} out= src= prev= compile=0
+name=${0##*/} out= src= dep= prev= compile=0
 for a in "$@"; do
   { [ "$prev" = -o ] || { [ "$prev" = -l ] && [ "$name" != "${name%-dlltool}" ]; }; } && out=$a
   [ "$prev" = -c ] && src=$a
+  [ "$prev" = -MF ] && dep=$a
   [ "$a" = -c ] && compile=1
   prev=$a
 done
@@ -64,6 +67,7 @@ if [ "$compile" = 1 ]; then
   # FAIL: the path suffix of the one source whose compile fails, like a compiler's error
   if [ -n "$FAIL" ] && [ "$src" != "${src%/"$FAIL"}" ]; then echo "$src:1:1: error: stand-in failure" >&2; exit 1; fi
   : > "$out"
+  [ -z "$dep" ] || printf '%s: %s\n' "$out" "$HEADER" > "$dep"  # every source includes one header
   exit 0
 fi
 echo "$name $(printf '%q ' "$@")" >> "$REC/seq"
@@ -98,7 +102,7 @@ done
 # build-air-compiler.sh wants dxbc-spirv's SPIRV-Headers submodule checked out
 mkdir -p "$F/third_party/dxbc-spirv/submodules/spirv_headers/include/spirv/unified1"
 : > "$F/third_party/dxbc-spirv/submodules/spirv_headers/include/spirv/unified1/spirv.hpp"
-cp "$V2/scripts/gen-bridge-def.sh" "$V2/scripts/build-bridge-pe.sh" "$F/scripts/"
+cp "$V2/scripts/gen-bridge-def.sh" "$V2/scripts/build-bridge-pe.sh" "$V2/scripts/build-deps.sh" "$F/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$F/scripts/check-deps.sh"  # the fake dxbc-spirv has no patches
 
 variant() {  # <ref, or empty for this tree>: put its build scripts into the fixture
@@ -114,11 +118,14 @@ variant() {  # <ref, or empty for this tree>: put its build scripts into the fix
 # lasts. A run at the default cap needs 0.2 s: one compile over a cap of 12 shows only when all 13
 # overlap, and at 0.02 s on 3 CPUs the first ends before the last starts. An explicit cap here is 1
 # or 2, where 0.02 s is enough.
+KEEP=0 TARGET=26.0  # KEEP=1: build again on top of the last run; TARGET: the deployment target
 run() {
   local out="$1" s="$2" hold=0.02; shift 2
   [ -n "${1-}" ] || hold=0.2
-  rm -rf "$F/build" "$T/rec"; mkdir -p "$T/rec/running" "$T/rec/cc" "$out"; : > "$T/rec/seq"
+  [ "$KEEP" = 1 ] || rm -rf "$F/build"
+  rm -rf "$T/rec"; mkdir -p "$T/rec/running" "$T/rec/cc" "$out"; : > "$T/rec/seq"
   env -i HOME="$HOME" PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" REC="$T/rec" FAIL="${FAIL:-}" HOLD="$hold" ARCH=x64 SMOKE=0 \
+    HEADER="$T/header.h" MACOSX_DEPLOYMENT_TARGET="$TARGET" \
     LLVM_CONFIG="$T/bin/llvm-config" ${1+D9MT_JOBS="$1"} \
     "$BASH" "$F/scripts/$s" > "$out/stdout" 2> "$out/stderr"
   echo $? > "$out/rc"
@@ -213,6 +220,24 @@ FAIL=$fsrc run "$o" "$s"
 if [ "$(cat "$o/rc")" != 0 ] && [ "$(tail -1 "$o/stderr")" = "FATAL: d9mtair compile failed" ] && ! grep -q winemetal "$o/seq"; then
   ok "$s: a failed d9mtair compile (${fsrc#*/}) stops it before winemetal.so's link"
 else bad "$s: a failed d9mtair compile (${fsrc#*/}) stops it before winemetal.so's link (exit $(cat "$o/rc"), stderr ends '$(tail -1 "$o/stderr")')"; fi
+
+# Incremental builds: [cc] lines of a second build with nothing changed, with a newer header, and
+# with another deployment target. build-bridge.sh always compiles winemetal_unix.c (it carries the
+# revision); its count includes build-d9mtair.sh's. mingw has no deployment target.
+for s in build-driver.sh build-air-compiler.sh build-d9mtair.sh build-bridge.sh; do
+  always=0; [ "$s" != build-bridge.sh ] || always=1
+  o="$T/out/$s/inc" KEEP=0 TARGET=26.0
+  : > "$T/header.h"
+  run "$o" "$s"; all=$(grep -c '^\[cc\]' "$o/stdout")
+  KEEP=1
+  for c in nothing header target; do
+    want=$all
+    case "$c" in nothing) want=$always ;; header) sleep 0.01; : > "$T/header.h" ;; target) TARGET=27.0; [ "$s" != build-driver.sh ] || want=0 ;; esac
+    run "$o" "$s"; got=$(grep -c '^\[cc\]' "$o/stdout")
+    if [ "$(cat "$o/rc")" = 0 ] && [ "$all" -gt "$always" ] && [ "$got" = "$want" ]; then ok "$s again, $c changed: $got of $all sources compiled"
+    else bad "$s again, $c changed: $got of $all sources compiled, want $want (exit $(cat "$o/rc"))"; fi
+  done
+done
 
 under="${UNDER:-this tree}"
 [ "$fail" = 0 ] && echo "test-build-jobs: all passed ($under against $BASE)" || echo "test-build-jobs: $fail FAILED ($under against $BASE)"

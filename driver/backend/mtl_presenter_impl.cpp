@@ -1,10 +1,10 @@
-#include "mtl_presenter_impl.h"
-
 #include "mtl_device_impl.h"
 #include "mtl_profiler.h"
+#include "wmt_handle.h"
 
 #include "../mtl/mtl_context.h"
 #include "../mtl/mtl_metalfx.h"
+#include "../mtl/mtl_presenter.h"
 #include "../util/log/log.h"
 #include "../util/util_exit_trace.h"
 #include "../util/thread.h"
@@ -53,13 +53,13 @@ namespace dxvk::backend {
 
   public:
 
-    MtlPresenterImpl(const Rc<MtlDevice>& device, intptr_t hwnd, const MtlPresenterDesc& desc)
+    MtlPresenterImpl(const Rc<MtlDevice>& device, const MtlPresenterDesc& desc)
     : m_device(device), m_desc(desc) {
       m_backend   = static_cast<MtlDeviceImpl*>(device.ptr());
       m_wmtDevice = m_backend ? m_backend->wmtDevice() : 0u;
 
       obj_handle_t layer = 0u;
-      m_view  = CreateMetalViewFromHWND(hwnd, m_wmtDevice, &layer);
+      m_view  = CreateMetalViewFromHWND(desc.hwnd, m_wmtDevice, &layer);
       m_layer = layer;
       if (!m_layer)
         Logger::err("MtlPresenterImpl: CreateMetalViewFromHWND returned no layer");
@@ -219,7 +219,6 @@ namespace dxvk::backend {
       }
       MtlAcquiredDrawable image = {};
       image.sync.frameId = frameId;
-      image.imageIndex   = uint32_t(frameId % (desc.imageCount ? desc.imageCount : 1u));
 
       if (!m_layer) {
         if (unlikely(m_delivery != nullptr))
@@ -278,17 +277,6 @@ namespace dxvk::backend {
       image.view       = view;
       image.valid      = true;
       return image;
-    }
-
-    void present(const MtlAcquiredDrawable& image) override {
-      m_lastPresented = image.sync.frameId;
-    }
-
-    void signalFrameLatency(uint64_t frameId) override {
-      /* Must advance every frame — the swapchain's frame limiter waits on
-       * this monotonically-increasing counter and deadlocks otherwise. */
-      if (frameId > m_completedFrame)
-        m_completedFrame = frameId;
     }
 
     MtlExtent2D getImageExtent() const override { return m_desc.imageExtent; }
@@ -391,11 +379,9 @@ namespace dxvk::backend {
     obj_handle_t     m_layer     = 0u;
     bool             m_layerResidencyAttached = false;
     bool             m_layerAttachWarned      = false;
-    uint64_t         m_lastPresented = 0u;
     obj_handle_t     m_screenStream   = 0u; // D9MT_PROFILE (SCREEN line)
     uint64_t         m_screenStreamId = 0u;
     std::atomic<bool> m_screenBreak   = { false };
-    uint64_t         m_completedFrame = 0u;
 
     // Drawable acquisition runs on its own thread so that a WindowServer
     // that stops latching (nextDrawable then blocks until Core Animation's
@@ -674,17 +660,10 @@ namespace dxvk::backend {
     }
   };
 
-  Rc<MtlPresenter> createMtlPresenterImpl(
-    const Rc<MtlDevice>& device, intptr_t hwnd, const MtlPresenterDesc& desc) {
-    return new MtlPresenterImpl(device, hwnd, desc);
-  }
-
-
 }
 
 namespace dxvk {
-  Rc<MtlPresenter> backendCreatePresenter(
-    const Rc<MtlDevice>& device, intptr_t hwnd, const MtlPresenterDesc& desc) {
-    return backend::createMtlPresenterImpl(device, hwnd, desc);
+  Rc<MtlPresenter> createMtlPresenter(const Rc<MtlDevice>& device, const MtlPresenterDesc& desc) {
+    return new backend::MtlPresenterImpl(device, desc);
   }
 }

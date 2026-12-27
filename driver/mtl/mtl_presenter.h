@@ -21,7 +21,6 @@ namespace dxvk {
     Rc<MtlTextureView> view = nullptr;
     MtlObjectHandle drawable = MtlNullHandle;
     MtlPresenterSync sync   = { };
-    uint32_t        imageIndex = 0u;
     bool            framebufferOnly = true;
     bool            valid   = false;
   };
@@ -46,7 +45,6 @@ namespace dxvk {
   struct MtlPresenterDesc {
     MtlExtent2D imageExtent  = { };
     MtlFormat   imageFormat  = MtlFormat::BGRA8Unorm;
-    uint32_t    imageCount   = 3u;
     bool        vsync        = true;
     bool        presentTrace = false;
     intptr_t    hwnd         = 0;
@@ -80,10 +78,6 @@ namespace dxvk {
     virtual void syncLayerGeometry(uint32_t clientWidth, uint32_t clientHeight) = 0;
 
     virtual MtlAcquiredDrawable acquireNextImage(uint64_t frameId) = 0;
-
-    virtual void present(const MtlAcquiredDrawable& image) = 0;
-
-    virtual void signalFrameLatency(uint64_t frameId) = 0;
 
     virtual MtlExtent2D getImageExtent() const = 0;
 

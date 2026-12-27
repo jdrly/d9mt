@@ -1,4 +1,5 @@
 #include "d3d9_format.h"
+#include "d3d9_adapter.h"
 #include "d3d9_names.h"
 
 
@@ -471,8 +472,7 @@ namespace dxvk {
   D3D9MtlFormatTable::D3D9MtlFormatTable(
             D3D9Adapter*     pParent,
       const D3D9Options&     options)
-    : m_isExtended (false) {
-    (void)pParent;
+    : m_isExtended (pParent->IsExtended()) {
     m_dfSupport           = options.supportDFFormats;
     m_x4r4g4b4Support     = options.supportX4R4G4B4;
   }

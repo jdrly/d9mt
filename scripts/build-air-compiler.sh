@@ -6,7 +6,7 @@
 # test and scripts/run-air-diff.sh), built for the LLVM libraries'
 # architecture (d9mt's own toolchain: x86_64).
 #
-# Objects cached per-TU in build/air-compiler/obj-<arch>; stale check is mtime-based.
+# Objects cached per-TU in build/air-compiler/obj-<arch>; rebuilt when a source, header or flag changes.
 set -euo pipefail
 [ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1' (build-air-compiler.sh takes none)" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,6 +38,8 @@ OBJ="$OBJ-$LLVM_ARCH"
 mkdir -p "$OBJ"
 
 CXX="${CXX:-clang++}"
+# shellcheck source=scripts/build-deps.sh
+source "$V2/scripts/build-deps.sh"
 # SPIRV-Cross sources (Apache-2.0), only for this host dev tool's SPIR-V/MSL
 # reference path: git clone https://github.com/KhronosGroup/SPIRV-Cross
 SC="${SPIRV_CROSS_DIR:-$V2/third_party/SPIRV-Cross}"
@@ -85,17 +87,18 @@ wait_batch() {
   return "$rc"
 }
 
+deps_begin "$OBJ" "${MACOSX_DEPLOYMENT_TARGET:-}" "$CXX" "${COMMON_FLAGS[@]}" "$LLVM_CXXFLAGS"
 OBJS=()
 PIDS=()
 RC=0
 for src in "${SRCS[@]}"; do
   obj="$OBJ/$(echo "${src#$V2/}" | tr '/' '_').o"
   OBJS+=("$obj")
-  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+  if stale "$obj" "$src"; then
     echo "[cc] ${src#$V2/}"
     case "$src" in
-      */air/*) $CXX "${COMMON_FLAGS[@]}" $LLVM_CXXFLAGS -c "$src" -o "$obj" & ;;
-      *)       $CXX "${COMMON_FLAGS[@]}" -c "$src" -o "$obj" & ;;
+      */air/*) $CXX "${COMMON_FLAGS[@]}" $LLVM_CXXFLAGS -MMD -MP -MF "$obj.d" -c "$src" -o "$obj" & ;;
+      *)       $CXX "${COMMON_FLAGS[@]}" -MMD -MP -MF "$obj.d" -c "$src" -o "$obj" & ;;
     esac
     PIDS+=($!)
     if [ "${#PIDS[@]}" -ge "$JOBS" ]; then wait_batch "${PIDS[@]}" || RC=1; PIDS=(); fi
@@ -103,6 +106,7 @@ for src in "${SRCS[@]}"; do
 done
 [ "${#PIDS[@]}" -gt 0 ] && { wait_batch "${PIDS[@]}" || RC=1; }
 [ "$RC" -eq 0 ] || { echo "FATAL: air compiler compile failed" >&2; exit 1; }
+deps_done
 
 echo "[link] air_compiler"
 # llvm-config prints a list of flags: split into words on purpose.
@@ -129,4 +133,7 @@ clang++ -std=c++17 -O1 -g -fobjc-arc \
 echo "[run] shadertri VS/PS -> AIR -> render"
 "$BUILD/air_compiler" --test-vs -o "$BUILD/vs.metallib"
 "$BUILD/air_compiler" --test-ps -o "$BUILD/ps.metallib"
-"$BUILD/air_render_test" "$BUILD/vs.metallib" "$BUILD/ps.metallib"
+"$BUILD/air_render_test" "$BUILD/vs.metallib" "$BUILD/ps.metallib" || {
+  rm -f "$BUILD/vs.metallib" "$BUILD/ps.metallib"  # build-bridge.sh takes them as rendered
+  echo "FATAL: air_render_test failed" >&2; exit 1
+}

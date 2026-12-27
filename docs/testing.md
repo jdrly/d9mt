@@ -194,9 +194,8 @@ vertices a frame through a 4-bone skinning vertex shader into 640x360.
 AIR cache's identity, tables and lineage ([ADR-0006](adr/0006-air-cache-keyed-on-codegen.md))
 on scratch caches, without Wine. Its header lists the cases and `OLD_BRIDGE`.
 
-For the portable PSO archive health checks, run
-`cc -std=gnu11 bridge/tests/pso_health_test.c -o build/pso_health_test && build/pso_health_test`
-after creating `build/`. On a Mac, run `D9MT_PSO_HEALTH=1 scripts/test-compile-mt.sh`
+`scripts/run-native-tests.sh` runs the portable PSO archive health checks
+(`bridge/tests/pso_health_test.c`). On a Mac, run `D9MT_PSO_HEALTH=1 scripts/test-compile-mt.sh`
 and compare the cold and warm [archive reports](configuration.md#pso-archive-diagnostics).
 
 `scripts/test-pso-partition.sh` (after `scripts/build-bridge.sh`; no Wine) checks the

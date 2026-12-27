@@ -28,6 +28,8 @@ OBJ="$OUT/obj"
 # D9MT_JOBS: the most compiles running at once; 1 compiles one TU at a time.
 JOBS="${D9MT_JOBS:-10}"
 [[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
+# shellcheck source=scripts/build-deps.sh
+source "$V2/scripts/build-deps.sh"
 if [ -n "${D9MT_LLVM:-}" ] && [[ "$D9MT_LLVM" != /* ]]; then
   D9MT_LLVM="$PWD/$D9MT_LLVM"
 fi
@@ -92,11 +94,11 @@ compile() { # dstvar srcs...
     local obj
     obj="$OBJ/$(echo "${src#$V2/}" | tr '/' '_').o"
     dst+=("$obj")
-    if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+    if stale "$obj" "$src"; then
       echo "[cc] ${src#$V2/}"
       local csrc="$src"
       [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
-      ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS[@]}" -c "$csrc" -o "$obj" &
+      ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS[@]}" -MMD -MP -MF "$obj.d" -c "$csrc" -o "$obj" &
       pids+=($!)
       if [ "${#pids[@]}" -ge "$JOBS" ]; then wait_batch "${pids[@]}" || rc=1; pids=(); fi
     fi
@@ -105,9 +107,11 @@ compile() { # dstvar srcs...
   [ "$rc" -eq 0 ] || { echo "FATAL: d9mtair compile failed" >&2; exit 1; }
 }
 
+deps_begin "$OBJ" "${MACOSX_DEPLOYMENT_TARGET:-}" clang++ "${CXXFLAGS[@]}"
 CORE_OBJS=(); compile CORE_OBJS "${IR_CORE[@]}" \
   "$V2/air/air_builder.cpp" "$V2/air/air_metallib.cpp"
 FRONT_OBJS=(); compile FRONT_OBJS "${FRONT[@]}"
+deps_done
 
 case "$UNIX_ARCH" in
   x86_64) echo "[d9mtair] unix .so (x86_64: wine's unix side runs under Rosetta)" ;;

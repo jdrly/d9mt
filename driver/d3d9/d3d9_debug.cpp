@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <utility>
 
 namespace dxvk {
 
@@ -227,18 +228,23 @@ namespace dxvk {
     if (m_dbg.fileSeen && mtime == m_dbg.fileMtime && size == m_dbg.fileSize)
       return;
 
+    std::FILE* f = std::fopen(m_dbg.flagsPath.c_str(), "rb");
+    if (!f) {
+      if (!std::exchange(m_dbg.openFailed, true))
+        Logger::warn(str::format("D9MT-DEBUG cannot open flags file ", m_dbg.flagsPath));
+      return;
+    }
+    m_dbg.openFailed = false;
     m_dbg.fileSeen  = true;
     m_dbg.fileMtime = mtime;
     m_dbg.fileSize  = size;
 
     std::string text;
-    if (std::FILE* f = std::fopen(m_dbg.flagsPath.c_str(), "rb")) {
-      char buf[4096];
-      size_t n;
-      while ((n = std::fread(buf, 1u, sizeof(buf), f)) > 0u && text.size() < (1u << 16))
-        text.append(buf, n);
-      std::fclose(f);
-    }
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1u, sizeof(buf), f)) > 0u && text.size() < (1u << 16))
+      text.append(buf, n);
+    std::fclose(f);
 
     uint32_t flags = 0u;
     bool dump = false;
@@ -397,18 +403,16 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::DebugWriteShader(const std::string& name, const void* code, size_t size) {
+  bool D3D9DeviceEx::DebugWriteShader(const std::string& name, const void* code, size_t size) {
     std::lock_guard<std::mutex> lock(m_dbg.shaderMutex);
     if (m_dbg.shaderDir.empty())
-      return;
-    if (!m_dbg.shadersWritten.insert(name).second)
-      return;
+      return false;
     const std::string path = str::format(m_dbg.shaderDir, "\\", name, ".txt");
-    if (fileExists(path))
-      return;
+    if (!m_dbg.shadersWritten.insert(name).second || fileExists(path))
+      return fileExists(path);
     std::FILE* f = std::fopen(path.c_str(), "w");
     if (!f)
-      return;
+      return false;
 
     std::fprintf(f, "; %s, %zu bytes\n", name.c_str(), size);
     try {
@@ -459,6 +463,7 @@ namespace dxvk {
       std::fprintf(f, "%08x%s", dw[i], (i % 8u == 7u) ? "\n" : " ");
     std::fputc('\n', f);
     std::fclose(f);
+    return true;
   }
 
 
@@ -467,8 +472,10 @@ namespace dxvk {
     if (m_dbg.shaderDir.empty())
       return;
     CreateDirectoryA(m_dbg.shaderDir.c_str(), nullptr);
-    DebugWriteShader(name, code, size);
-    Logger::warn(str::format("D9MT-DEBUG shader text: ", m_dbg.shaderDir, "\\", name, ".txt"));
+    if (DebugWriteShader(name, code, size))
+      Logger::warn(str::format("D9MT-DEBUG shader text: ", m_dbg.shaderDir, "\\", name, ".txt"));
+    else
+      Logger::err(str::format("D9MT-DEBUG cannot write shader text to ", m_dbg.shaderDir));
   }
 
 

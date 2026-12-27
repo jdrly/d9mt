@@ -15,7 +15,12 @@ int main(void) {
 
   IDirect3DVertexBuffer9 *vb = d9_vertex_buffer(dev, verts, sizeof(verts), 0);
 
-  IDirect3DIndexBuffer9 *ib = d9_index_buffer(dev, indices, sizeof(indices));
+  IDirect3DIndexBuffer9 *ib = NULL;
+  void *p = NULL;
+  D9_CHECK(IDirect3DDevice9_CreateIndexBuffer(dev, sizeof(indices), 0, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib, NULL));
+  D9_CHECK(IDirect3DIndexBuffer9_Lock(ib, 0, sizeof(indices), &p, 0));
+  memcpy(p, indices, sizeof(indices));
+  IDirect3DIndexBuffer9_Unlock(ib);
 
   d9_bind_color_scene(dev, &scene);
   IDirect3DDevice9_SetStreamSource(dev, 0, vb, 0, sizeof(struct ColorVertex));

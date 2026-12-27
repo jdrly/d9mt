@@ -291,7 +291,7 @@ jobs:
 
       # The shipped library loads on macOS 27, and its arm64 code generator writes metallibs that
       # Metal takes: checks.yml's AIR corpus step, for the arm64 bridge. Mach9's ntdll.so is in the
-      # process first, as in Wine, because the bridge looks up NtSetEvent when it loads.
+      # process first, as in Wine.
       - name: AIR corpus through d9mtmetal.so
         run: |
           out="$RUNNER_TEMP/air-metallibs"

@@ -281,7 +281,10 @@ namespace dxvk::backend {
     void completeCarry() { m_completePending = false; flush(rstats::Cause::SubmitCarried); }
     void copyTexture(const Rc<MtlTexture>&, int, int, const Rc<MtlTexture>&, int, int, int) { std::abort(); }
     FakeRetire& retireBatch() { return retire; }
+    // It starts a vertex epoch (m_vtxEpoch), which emitGraphicsBarrier's barrier inside the open encoder must not.
+    bool inGraphicsBarrier = false;
     void emitProducerBarrier(obj_handle_t, uint64_t after, uint64_t before = uint64_t(WMTStageAll)) {
+      CHECK(!inGraphicsBarrier);
       const bool copy = after == uint64_t(WMTStageBlit | WMTStageDispatch) && before == uint64_t(WMTStageAll);
       g_log += copy ? "b" : after == uint64_t(WMTStageFragment) ? "f" : "?";
     }
@@ -683,7 +686,7 @@ static void testHeld(bool profile) {
       case Timestamp:     w.c.writeTimestamp(query); break;
       case Event:         w.c.signalGpuEvent(query); break;
       case Fence:         w.c.signal(Rc<MtlSignal>(), 1u); break;
-      case Barrier:       w.c.emitGraphicsBarrier(); break;
+      case Barrier:       w.c.inGraphicsBarrier = true; w.c.emitGraphicsBarrier(); w.c.inGraphicsBarrier = false; break;
       case Carry:         w.c.carryOpenPass(); break;
       case Visit:         w.bind(w.other); CHECK(w.c.m_visitPending); break;
       case FoldedResolve: w.c.m_pass.resolveTo[0] = w.scene.color[0]->image; break;

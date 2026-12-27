@@ -149,13 +149,13 @@ int main(void) {
 
     IDirect3DDevice9_EndScene(dev);
 
-    if (frames % 30 == 5) {
+    if (frames % 30 == 4) {   // the hash suite runs frames 0 to 4
       D3DLOCKED_RECT lr;
       if (SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(dev, clearSurf, readback))
        && SUCCEEDED(IDirect3DSurface9_LockRect(readback, &lr, NULL, D3DLOCK_READONLY))) {
         DWORD px = ((DWORD *)lr.pBits)[300 * (lr.Pitch / 4) + 400];
         printf("frame %d readback 0x%08lx %s\n", frames, (unsigned long)px,
-               (px & 0xffffff) == 0x00c800 ? "OK" : "WRONG");
+               (px & 0xffffff) == 0x00c800 ? "OK" : "FAIL");
         fflush(stdout);
         IDirect3DSurface9_UnlockRect(readback);
       }

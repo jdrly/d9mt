@@ -78,16 +78,6 @@ static inline IDirect3DVertexBuffer9 *d9_vertex_buffer(IDirect3DDevice9 *dev, co
   return vb;
 }
 
-static inline IDirect3DIndexBuffer9 *d9_index_buffer(IDirect3DDevice9 *dev, const WORD *data, UINT size) {
-  IDirect3DIndexBuffer9 *ib = NULL;
-  void *p = NULL;
-  D9_CHECK(IDirect3DDevice9_CreateIndexBuffer(dev, size, 0, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib, NULL));
-  D9_CHECK(IDirect3DIndexBuffer9_Lock(ib, 0, size, &p, 0));
-  memcpy(p, data, size);
-  IDirect3DIndexBuffer9_Unlock(ib);
-  return ib;
-}
-
 /* Two triangles over the middle 70 % of the target. */
 static inline IDirect3DVertexBuffer9 *d9_quad_buffer(IDirect3DDevice9 *dev) {
   static const struct TexVertex verts[6] = {

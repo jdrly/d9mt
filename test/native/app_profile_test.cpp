@@ -99,21 +99,22 @@ static AppProfile alwaysGeneric(const std::string&, const std::string&, AppProfi
 static AppProfile caseSensitive(const std::string& path, const std::string& value, AppProfileOverride& how) {
   AppProfile p = resolveAppProfile(path, value, how);
   if (how != AppProfileOverride::Used)
-    p.id = appProfileExeName(path) == "swtor.exe" ? S : G;
+    p.id = appProfileExeName(path) == "swtor.exe" ? S : appProfileExeName(path) == "swgclient_r.exe" ? W : G;
   return p;
 }
 
 static AppProfile substring(const std::string& path, const std::string& value, AppProfileOverride& how) {
   AppProfile p = resolveAppProfile(path, value, how);
   if (how != AppProfileOverride::Used)
-    p.id = appProfileLower(path).find("swtor") != std::string::npos ? S : G;
+    p.id = appProfileLower(path).find("swtor") != std::string::npos ? S
+         : appProfileLower(path).find("swgclient_r") != std::string::npos ? W : G;
   return p;
 }
 
 static AppProfile wholePath(const std::string& path, const std::string& value, AppProfileOverride& how) {
   AppProfile p = resolveAppProfile(path, value, how);
   if (how != AppProfileOverride::Used)
-    p.id = appProfileLower(path) == "swtor.exe" ? S : G;
+    p.id = appProfileLower(path) == "swtor.exe" ? S : appProfileLower(path) == "swgclient_r.exe" ? W : G;
   return p;
 }
 
@@ -190,15 +191,18 @@ int main() {
   CHECK(appProfileFieldsLine(appProfileFor(W))
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear on, keepPassOverClearVisit off,"
            " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
-           " dropUnusedDepthAttachment off, constUploadAlign16 off");
+           " dropUnusedDepthAttachment off, constUploadAlign16 off,"
+           " frameFlushPacing off, sceneScale off, foldDepthResolve off");
   CHECK(appProfileFieldsLine(appProfileFor(G))
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
            " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
-           " dropUnusedDepthAttachment off, constUploadAlign16 off");
+           " dropUnusedDepthAttachment off, constUploadAlign16 off,"
+           " frameFlushPacing off, sceneScale off, foldDepthResolve off");
   CHECK(appProfileFieldsLine(appProfileFor(S))
         == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"
            " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on,"
-           " dropUnusedDepthAttachment on, constUploadAlign16 on");
+           " dropUnusedDepthAttachment on, constUploadAlign16 on,"
+           " frameFlushPacing on, sceneScale on, foldDepthResolve on");
 
   if (g_fail)
     return 1;

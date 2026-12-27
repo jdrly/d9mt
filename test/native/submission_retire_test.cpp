@@ -95,7 +95,7 @@ int main() {
   std::thread gpu([s3] () { std::this_thread::sleep_for(std::chrono::milliseconds(100)); g_completed = s3 + 1u; });
   st.drainAndStopPump();
   gpu.join();
-  CHECK(g_released.load() >= 4);  // 1, 2's outer, 3, 3's inner (2's inner too, once its serial completed)
+  CHECK(g_released.load() == 5);  // 1, and the outer and inner ones of 2 and 3
 
   // 4. after the drain: released at once, never left in a list nobody runs
   const int before = g_released.load();

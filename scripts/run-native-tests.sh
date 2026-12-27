@@ -303,6 +303,7 @@ host format_caps_test -g -Wno-missing-braces -fsanitize=address,undefined -fno-s
 host presenter_handoff_test -g -O1 -fsanitize=thread -I "$OUT/presenter_handoff_test.src" test/native/presenter_handoff_test.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp
 host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp
+host bitvector_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/util test/native/bitvector_test.cpp
 host block_fill_test -I driver test/native/block_fill_test.cpp
 host buffer_tracking_test -I driver/d3d9 -I driver/mtl test/native/buffer_tracking_test.cpp
 host canary_gate_test -I driver/backend test/native/canary_gate_test.cpp

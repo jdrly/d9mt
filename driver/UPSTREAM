@@ -28,15 +28,18 @@ d9mt's own code (not from DXVK):
   d3d9/        files without a counterpart at the base
                d3d9_buffer_tracking.h, d3d9_com_guid.cpp
                d3d9_debug.cpp, d3d9_debug.h
-               d3d9_ds_discard.h, d3d9_fan_indices.h, d3d9_frame_cap.h
+               d3d9_ds_discard.h, d3d9_fan_indices.h, d3d9_flush_pacing.h
+               d3d9_frame_cap.h
                d3d9_hitch.h, d3d9_pace.h
                d3d9_screen.h, d3d9_shader_compiler.cpp, d3d9_shader_compiler.h
-               d3d9_stats.h, d3d9_xfer_stats.h
+               d3d9_staging_stats.h, d3d9_stats.h, d3d9_xfer_stats.h
                shaders/d3d9_fixed_function_frag_flat.frag
   util/        util_cheap_clock.h, util_d9mt_debug.h, util_exit_trace.h
                util_fatal_log.cpp, util_fatal_log.h, util_fenced_pool.h
                util_fps_limiter_stats.h, util_log_limit.h, util_oversleep.h
-               util_rt_sample.cpp, util_rt_sample.h
+               util_profile.h, util_rt_sample.cpp, util_rt_sample.h
+               util_image_math.h (most helpers are DXVK's dxvk_util functions
+               with Metal types)
 
 util/sha1/sha1.c is Steve Reid's public-domain SHA-1 (via OpenBSD), as in
 DXVK.

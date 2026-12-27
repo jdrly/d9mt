@@ -1,8 +1,6 @@
-/* Shared setup for the docs/gpu-4k.md tests (code_vtf_rt, code_srgb_view,
- * code_depthtex, code_clear_split): a window, a device, the shaders from
- * test/shaders/<name>.asm and screen-space quads. Each test renders the same
- * scene every frame except where it says otherwise; d9h.h (run-hash-tests.sh)
- * hashes the backbuffer before each Present. */
+/* Shared test setup: a window, a device, the shaders from test/shaders/<name>.asm and screen-space
+ * quads. Each test renders the same scene every frame except where it says otherwise; d9h.h
+ * (run-hash-tests.sh) hashes the backbuffer before each Present. */
 #define COBJMACROS
 #include <windows.h>
 #include <d3d9.h>

@@ -389,7 +389,7 @@ namespace dxvk {
 
     std::array<D3DBOX, 6>         m_dirtyBoxes;
 
-    Rc<MtlTexture> CreatePrimaryImage(D3DRESOURCETYPE ResourceType, HANDLE* pSharedHandle) const;
+    Rc<MtlTexture> CreatePrimaryImage(D3DRESOURCETYPE ResourceType) const;
 
     Rc<MtlTexture> CreateResolveImage() const;
 

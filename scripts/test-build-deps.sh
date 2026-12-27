@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# build-driver.sh's dependency tracking (#15). Part 1 needs no compiler: stale() is taken from
-# build-driver.sh and run on crafted objects and dependency files:
+# The build scripts' dependency tracking (scripts/build-deps.sh, #15). Part 1 needs no compiler:
+# stale() runs on crafted objects and dependency files:
 #   current, a newer header, a header that's gone (moved or deleted), a path with a space
 #   ("\ " in the .d), -MP's "header:" lines, no .d, the flags changed.
 # Part 2 (BUILD=1, a real x64 build in build/driver-x64): a no-op build compiles 0 TUs; a flag
@@ -9,7 +9,8 @@ set -uo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "  $1: ok"; else echo "  $1: FAIL (got '$2', want '$3')"; fails=$((fails + 1)); fi; }
-eval "$(sed -n '/^stale() {/,/^}/p' "$V2/scripts/build-driver.sh")"
+# shellcheck source=scripts/build-deps.sh
+source "$V2/scripts/build-deps.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/d9mt-deps.XXXXXX"); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/inc" "$T/with space"
 touch -t 202601010000 "$T/a.cpp" "$T/inc/h1.h" "$T/with space/h2.h"

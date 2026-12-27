@@ -150,7 +150,6 @@ namespace dxvk {
     obj_handle_t     m_layer = 1u;
     obj_handle_t     m_screenStream = 1u;
     std::atomic<bool> m_screenBreak = { false };
-    uint64_t         m_completedFrame = 0u;
     std::unique_ptr<screen::PresentTrace> m_trace;
     std::unique_ptr<screen::Delivery>     m_delivery = std::make_unique<screen::Delivery>();
     bool             visible = true;
@@ -172,7 +171,6 @@ namespace dxvk {
     screen::Delivery* delivery() { return m_delivery.get(); }
     bool isVisible() { return visible; }
     void markScreenBreak() { m_screenBreak = true; }
-    void present(const MtlAcquiredDrawable&) { }
 
     explicit Presenter(int64_t timeoutUs) { m_acquireTimeoutUs = timeoutUs; }
     ~Presenter() { stopAcquirer(); }
@@ -277,7 +275,7 @@ namespace dxvk {
       const bool presented = context.frames.size() != before;
       CHECK(context.frames.size() == before + (presented ? 1u : 0u));
       CHECK(!presented || context.frames.back() == cFrameId);
-      CHECK(signal.value == cFrameId && presenter.m_completedFrame == cFrameId);
+      CHECK(signal.value == cFrameId);
       return presented;
     }
 

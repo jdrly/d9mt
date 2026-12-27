@@ -24,12 +24,15 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
   It exits 64 on any other value or any argument but `--help`, and fails if the linked
   `d3d9.dll` isn't a PE image for that machine.
 - `build-driver.sh` regenerates `driver/d3d9/d3d9_ff_metallib.h` and
-  `driver/backend/mtl_blit_metallib.h` when their sources (or the script)
-  are newer and `xcrun metal`, `glslangValidator` and `spirv-cross` are
-  available; otherwise it keeps the committed headers. On Xcode 27 run
+  `driver/backend/mtl_blit_metallib.h` when the SHA-256 recorded in them (shader
+  sources, vertex shader flags, deployment target) differs, or with `METALLIB_REGEN=1`, which a
+  change to the script's conversion recipe needs. Without `xcrun metal`, `glslangValidator` and
+  `spirv-cross` it keeps the committed headers. On Xcode 27 run
   `xcodebuild -downloadComponent MetalToolchain` once. If `xcode-select`
   points at the Command Line Tools, the script falls back to
   `/Applications/Xcode.app`.
+- The build scripts compile an object again when its source, a header it includes or the compile
+  flags changed (`scripts/build-deps.sh`).
 - `D9MT_JOBS=<n>` (1–999) is the most compiles `build-driver.sh`,
   `build-air-compiler.sh`, `build-d9mtair.sh` and `run-native-tests.sh` run at
   once (default 12, 10, 10 and host core count); `build-bridge.sh` passes it on
