@@ -5,7 +5,7 @@
  * One frame, one VS/PS pair reading COLOR0, SHADEMODE FLAT held, the draws alternating
  *   1 non-indexed triangle list   effective flat 1, flat PS
  *   2 indexed triangle fan        0 (fans stay Gouraud: Metal's provoking vertex would be the hub,
- *   3 non-indexed triangle fan    0  D3D9's is vertex t+1; until the fan index rotation, #170)
+ *   3 non-indexed triangle fan    0  D3D9's is vertex t+1)
  *   4 indexed triangle list       1
  *   5 a PS that reads no COLOR    effective 1, Gouraud PS (flat changes only colour inputs)
  *   6 the reorder pair, FLAT      1: a pair that must go through the semantic and mismatched-I/O
@@ -16,14 +16,8 @@
  *   7 non-indexed triangle list   0
  *   8 the reorder pair            0
  *
- * Draw 2 changed the frames with #187. Before it, d9mt drew that indexed fan's four indices as a
- * triangle list, so only 1 of its 2 triangles.
- *
  * Shader bytes: scripts/sm3_corpus.py assemble (the source is in each array's comment). */
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
-#include <string.h>
+#include "harness/d9_test_init.h"
 
 /* vs_3_0 | dcl_position v0 | dcl_color0 v1 | dcl_texcoord0 v2 | dcl_position o0 | dcl_color0 o1 | dcl_texcoord0 o2 | mov o0, v0 | mov o1, v1 | mov o2, v2 */
 static const DWORD k_vs_color[] = {
@@ -67,11 +61,6 @@ static const DWORD k_ps_reorder[] = {
 
 struct V { float x, y, z, w; DWORD c; float t[4]; };
 
-static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-  return DefWindowProcA(h, m, w, l);
-}
-
 /* the 4 corners of region r (4 x 2 grid), one colour each */
 static void corners(int r, struct V out[4]) {
   static const DWORD col[4] = { 0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff };
@@ -85,27 +74,8 @@ static void corners(int r, struct V out[4]) {
 }
 
 int main(void) {
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_flat_select";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, 640, 480};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_flat_select", "d9mt flat selection", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) return 1;
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) return 1;
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = 640; pp.BackBufferHeight = 480;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  IDirect3DDevice9 *dev;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                     D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev)))
-    return 1;
+  IDirect3DDevice9 *dev = d9_test_init("d9mt_flat_select", "d9mt flat selection",
+                                       640, 480, D3DPRESENT_INTERVAL_ONE, D3DFMT_UNKNOWN);
 
   static const D3DVERTEXELEMENT9 elems[] = {
     { 0, 0,  D3DDECLTYPE_FLOAT4,   D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
@@ -159,14 +129,7 @@ int main(void) {
   IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
   IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE);
 
-  int frames = 0;
-  MSG msg;
-  for (;;) {
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-      if (msg.message == WM_QUIT) goto done;
-      TranslateMessage(&msg);
-      DispatchMessageA(&msg);
-    }
+  while (d9_test_pump()) {
     IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(16, 16, 24), 1.0f, 0);
     IDirect3DDevice9_BeginScene(dev);
     IDirect3DDevice9_SetRenderState(dev, D3DRS_SHADEMODE, D3DSHADE_FLAT);
@@ -190,10 +153,7 @@ int main(void) {
     IDirect3DDevice9_DrawPrimitive(dev, D3DPT_TRIANGLELIST, first[7], 2);                    /* 8 */
     IDirect3DDevice9_EndScene(dev);
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
-    if (++frames == 3) printf("3 frames\n");
   }
-done:
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

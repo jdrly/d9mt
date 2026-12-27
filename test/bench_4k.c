@@ -94,8 +94,7 @@ static void post(IDirect3DTexture9 *src, IDirect3DSurface9 *dst, float scale) {
   IDirect3DDevice9_SetTexture(t_dev, 0, NULL);
 }
 
-static void frame(int n) {
-  (void)n;
+static void frame(void) {
   IDirect3DDevice9_BeginScene(t_dev);
   IDirect3DDevice9_SetTexture(t_dev, 0, NULL);
   IDirect3DDevice9_SetTexture(t_dev, 1, NULL);
@@ -221,7 +220,7 @@ int main(int argc, char **argv) {
       bench_timed_mark();
       QueryPerformanceCounter(&t0);
     }
-    frame(i);
+    frame();
     if (cpuMs > 0.0) {
       LARGE_INTEGER b0, b1;
       QueryPerformanceCounter(&b0);

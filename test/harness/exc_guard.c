@@ -175,9 +175,7 @@ static void log_crash(task_t task, int pid, exception_type_t exc, mach_exception
   fflush(g_log);
 }
 
-/* The behavior exc_guard registers: the message carries a task identity
- * token, not the task's control port (XNU rejects EXCEPTION_DEFAULT for some
- * spawned tasks with an EXC_GUARD on the spawner). */
+/* The default behavior: the message carries a task identity token. */
 kern_return_t catch_mach_exception_raise_identity_protected(mach_port_t port, uint64_t thread_id,
     mach_port_t token, exception_type_t exc, mach_exception_data_t code, mach_msg_type_number_t ncode) {
   task_read_t task = MACH_PORT_NULL;

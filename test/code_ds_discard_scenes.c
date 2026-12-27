@@ -11,6 +11,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED    0xff0000u
 #define GREEN  0x00ff00u
 #define YELLOW 0xffff00u
@@ -20,17 +23,6 @@
 static IDirect3DSurface9 *backBuffer, *sys, *copyS;
 static IDirect3DTexture9 *copyTex;
 static int failed;
-
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
-}
-
-static void rect(int x, int y, int w, int h, float z) {
-  t_quad((float)x / (W / 2) - 1.0f, 1.0f - (float)(y + h) / (H / 2),
-         (float)(x + w) / (W / 2) - 1.0f, 1.0f - (float)y / (H / 2), z);
-}
 
 static void scenes(void) {
   IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xff000000u | BG, 1.0f, 0);
@@ -67,25 +59,13 @@ static void frame(int n) {
   scenes();
 
   if (n == 1) {
-    static const struct { int x, y; unsigned rgb; const char *what; } px[] = {
-      {  40,  40, GREEN, "left: the second scene behind the first scene's depth" },
-      { 160, 240, GREEN, "left: the second scene behind the first scene's depth" },
-      { 280, 440, GREEN, "left: the second scene behind the first scene's depth" },
+    static const struct Pixel px[] = {
+      {  40,  40, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: discarded at the first EndScene)" },
+      { 160, 240, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: discarded at the first EndScene)" },
+      { 280, 440, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: discarded at the first EndScene)" },
       { 480, 240, RED,   "right: the cleared depth" },
     };
-    D3DLOCKED_RECT lr;
-    T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
-    T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-    for (size_t i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
-      const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
-      printf("DSS pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-      if (got != px[i].rgb) {
-        printf("FAIL pixel %d,%d: %06x, want %06x (%s; RED or YELLOW on the left means the depth was "
-               "discarded at the first EndScene)\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-        failed++;
-      }
-    }
-    IDirect3DSurface9_UnlockRect(sys);
+    failed += check_pixels("DSS", backBuffer, sys, px, sizeof(px) / sizeof(px[0]));
     printf("DSS d9mt_ds_discard_scenes: %d failed\n", failed);
     fflush(stdout);
   }

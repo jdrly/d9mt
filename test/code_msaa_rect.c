@@ -9,7 +9,7 @@
  *  - its bottom-right 32x32 into a whole 32x32 render-target texture;
  *  - the whole source into a 64x64 texture (the whole-surface resolve, unchanged).
  * The results are drawn into the backbuffer too. */
-#include "t_xfer.h"
+#include "harness/d9_test_solid.h"
 
 #define RED    0xffff0000u
 #define GREEN  0xff00ff00u
@@ -114,13 +114,7 @@ int main(void) {
     tOffset = rt(64);
     tSmall = rt(32);
     tWhole = rt(64);
-    X_CHECK(IDirect3DDevice9_CreateTexture(x_dev, 2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &yellow, NULL));
-    D3DLOCKED_RECT lr;
-    X_CHECK(IDirect3DTexture9_LockRect(yellow, 0, &lr, NULL, 0));
-    for (int y = 0; y < 2; y++)
-      for (int x = 0; x < 2; x++)
-        ((DWORD *)((unsigned char *)lr.pBits + y * lr.Pitch))[x] = YELLOW;
-    IDirect3DTexture9_UnlockRect(yellow, 0);
+    yellow = x_solid(2, YELLOW);
   }
   return x_loop(frame);
 }

@@ -31,6 +31,7 @@
  * PK_THREAD (0), PK_WRONG (0; n fills each icon with the colours of the icon n slots on: the
  * checker's negative control, every filled icon's check fails), PK_CHURN noise textures per frame
  * (0), PK_UNWRITTEN (0). */
+#include "harness/d9_test_init.h"
 #include "t_xfer.h"
 
 #include <stdlib.h>
@@ -187,8 +188,8 @@ static void create_icon(Icon *ic, int page, int slot, int countdown) {
   }
 }
 
-/* The loader's turn for this icon: returns 0 if (PK_THREAD) its source isn't ready yet. */
-static int fill_icon(Icon *ic, int page, int slot) {
+/* The loader's turn for this icon. With PK_THREAD it stays pending until its source is ready. */
+static void fill_icon(Icon *ic, int page, int slot) {
   D3DLOCKED_RECT lr;
   slot = (slot + cfg_wrong) % ICONS;
   switch (ic->kind) {
@@ -198,7 +199,7 @@ static int fill_icon(Icon *ic, int page, int slot) {
       if (cfg_thread) {
         src = ic->src;
         if (!src)
-          return 0;
+          return;
         MemoryBarrier();
       } else {
         fill_source(src, ic->kind, page, slot);
@@ -222,7 +223,6 @@ static int fill_icon(Icon *ic, int page, int slot) {
       break;
   }
   ic->countdown = 0;
-  return 1;
 }
 
 static void release_page(Page *p) {
@@ -412,8 +412,6 @@ static void heavy_band(void) {
 }
 
 static void frame(int n) {
-  if (n > cfg_frames)
-    return;
   if (cfg_spin_us > 0)
     spin(cfg_spin_us);
   const int page = page_of(n);
@@ -495,28 +493,11 @@ int main(void) {
   if (cfg_heavy > cfg_h - 480) cfg_heavy = cfg_h - 480;
 
   /* x_init's device, with a PK_W x PK_H back buffer in a 960x600 window */
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = x_wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_icon_churn";
-  RegisterClassA(&wc);
   RECT rc = {0, 0, 960, 600};
   AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA(wc.lpszClassName, wc.lpszClassName, WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT,
-                            CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!hwnd || !d3d) { printf("FAIL window/d3d\n"); ExitProcess(2); }
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = (UINT)cfg_w;
-  pp.BackBufferHeight = (UINT)cfg_h;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8;
-  pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-  pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE;
-  pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  X_CHECK(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                  D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &x_dev));
+  x_dev = d9_test_device(d9_test_window("d9mt_icon_churn", "d9mt_icon_churn", CW_USEDEFAULT, CW_USEDEFAULT,
+                                        rc.right - rc.left, rc.bottom - rc.top),
+                         d9_test_params((UINT)cfg_w, (UINT)cfg_h, D3DPRESENT_INTERVAL_ONE, D3DFMT_UNKNOWN));
   X_CHECK(IDirect3DDevice9_CreateVertexShader(x_dev, (const DWORD *)texquad_vs_bytecode, &vs_texquad));
   X_CHECK(IDirect3DDevice9_CreatePixelShader(x_dev, (const DWORD *)texquad_ps_bytecode, &ps_texquad));
   X_CHECK(IDirect3DDevice9_CreateVertexShader(x_dev, (const DWORD *)pos_uv_vs_bytecode, &vs_pos));

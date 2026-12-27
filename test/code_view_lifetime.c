@@ -5,17 +5,7 @@
  * so a view freed at once lets the next texture's view take its resource ID: a quad then
  * showed another quad's colour, or the GPU faulted on the freed view. Every quad must show
  * its own texture's colour. */
-#include "t_xfer.h"
-
-static IDirect3DTexture9 *solid(DWORD c) {
-  IDirect3DTexture9 *t;
-  D3DLOCKED_RECT lr;
-  X_CHECK(IDirect3DDevice9_CreateTexture(x_dev, 1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t, NULL));
-  X_CHECK(IDirect3DTexture9_LockRect(t, 0, &lr, NULL, 0));
-  *(DWORD *)lr.pBits = c;
-  IDirect3DTexture9_UnlockRect(t, 0);
-  return t;
-}
+#include "harness/d9_test_solid.h"
 
 static DWORD color(int n, int k) {
   return 0xff000080u | (DWORD)(k * 4) << 16 | (DWORD)((n * 7) & 0xff) << 8;
@@ -26,7 +16,7 @@ static void frame(int n) {
   IDirect3DDevice9_Clear(x_dev, 0, NULL, D3DCLEAR_TARGET, 0xff000000u, 1.0f, 0);
   IDirect3DDevice9_BeginScene(x_dev);
   for (int k = 0; k < 64; k++) {
-    IDirect3DTexture9 *t = solid(color(n, k));
+    IDirect3DTexture9 *t = x_solid(1, color(n, k));
     const float x0 = -1.0f + (k % 8) * 0.25f, y0 = -1.0f + (k / 8) * 0.25f;
     x_draw((IDirect3DBaseTexture9 *)t, x0 + 0.02f, y0 + 0.02f, x0 + 0.23f, y0 + 0.23f);
     IDirect3DDevice9_SetTexture(x_dev, 0, NULL);

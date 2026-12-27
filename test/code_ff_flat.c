@@ -14,31 +14,22 @@
  * (a triangle's centroid, a horizontal segment's midpoint):
  *   - FLAT: exactly D3D9's provoking vertex colour: the first vertex of each list or strip
  *     primitive;
- *   - FLAT, triangle fans (indexed or not): Gouraud by design until the fan index rotation lands
- *     (#170): the mean of the triangle's vertex colours, within 12 (the probe is a pixel, not the
- *     exact centroid). When #170 lands, non-indexed fans expect vertex t+1 of triangle t;
+ *   - FLAT, triangle fans (indexed or not): Gouraud by design (Metal's provoking vertex would be
+ *     the hub, D3D9's is vertex t+1): the mean of the triangle's vertex colours, within 12 (the
+ *     probe is a pixel, not the exact centroid);
  *   - indexed fans (band 2's "indexed fan", band 5's "ib fan"): the mean, within 12. Before #187
  *     d9mt drew an indexed fan's indices as a triangle list: fan triangle 0 and another one, so
  *     1 of 4 probes was right;
  *   - GOURAUD: the mean, within 12.
  * Prints "code_ff_flat <case>: <ok>/<n>" per case and "code_ff_flat: PASS" or "code_ff_flat: FAIL"
- * once. On base (the FF FS ignored flat) the FLAT list, strip and line cases fail; that run is part
- * of the PR's evidence. */
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
+ * once. */
+#include "harness/d9_test_init.h"
 #include <stdlib.h>
-#include <string.h>
 
 struct V { float x, y, z, rhw; DWORD c; };
 #define FVF (D3DFVF_XYZRHW | D3DFVF_DIFFUSE)
 #define W 640
 #define H 480
-
-static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-  return DefWindowProcA(h, m, w, l);
-}
 
 static IDirect3DDevice9 *dev;
 static int g_vertex = 0;   /* a running vertex number: every vertex its own colour */
@@ -102,7 +93,7 @@ static void triangles(float x0, float y0, int indexed, int flat, int record) {
     v[i] = vert(x0 + 45.0f * (i - 1), y0);
   if (record)
     for (int t = 0; t < 4; t++)
-      probe_tri(fn, &v[0], &v[t + 1], &v[t + 2], &v[t + 1], 1);   /* fans: Gouraud until #170 */
+      probe_tri(fn, &v[0], &v[t + 1], &v[t + 2], &v[t + 1], 1);   /* fans: Gouraud */
   if (indexed) IDirect3DDevice9_DrawIndexedPrimitiveUP(dev, D3DPT_TRIANGLEFAN, 0, 6, 4, seq, D3DFMT_INDEX16, v, sizeof(v[0]));
   else IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLEFAN, 4, v, sizeof(v[0]));
 }
@@ -118,7 +109,7 @@ static void lines(float x0, float y0, int record) {
     }
   }
   IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_LINELIST, 4, v, sizeof(v[0]));
-  /* strip: a staircase, horizontal segments 0, 2 and 4, vertical 1 and 3 */
+  /* strip: a staircase, horizontal segments 0 and 2, vertical 1 and 3 */
   x0 += 260;
   for (int i = 0; i < 5; i++)
     v[i] = vert(x0 + 50.0f * ((i + 1) / 2), y0 + 12.0f * (i / 2));
@@ -232,26 +223,8 @@ static void check(void) {
 }
 
 int main(void) {
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_ff_flat";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, W, H};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_ff_flat", "d9mt fixed-function flat shading", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) return 1;
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) return 1;
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = W; pp.BackBufferHeight = H;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                     D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev)))
-    return 1;
+  dev = d9_test_init("d9mt_ff_flat", "d9mt fixed-function flat shading",
+                     W, H, D3DPRESENT_INTERVAL_ONE, D3DFMT_UNKNOWN);
   IDirect3DDevice9_SetFVF(dev, FVF);
   /* the FF pixel stage: stage 0 selects the diffuse colour (no texture), alpha too */
   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
@@ -267,14 +240,7 @@ int main(void) {
     return 1;
   }
 
-  int frames = 0;
-  MSG msg;
-  for (;;) {
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-      if (msg.message == WM_QUIT) goto done;
-      TranslateMessage(&msg);
-      DispatchMessageA(&msg);
-    }
+  for (int frames = 0; d9_test_pump(); frames++) {
     IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
     IDirect3DDevice9_BeginScene(dev);
     scene(frames == 0);
@@ -284,12 +250,10 @@ int main(void) {
       fflush(stdout);
     }
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
-    if (++frames == 3) printf("3 frames\n");
   }
-done:
   for (int f = 0; f < 3; f++) IDirect3DIndexBuffer9_Release(g_ib[f]);
   IDirect3DVertexBuffer9_Release(g_vb);
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+
+  d9_test_release(dev);
   return 0;
 }

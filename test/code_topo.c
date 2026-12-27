@@ -1,21 +1,14 @@
 /* code_topo: draws that change only the primitive topology, under one unchanged pipeline
- * (perf/topology-not-pso: a topology change no longer marks the PSO dirty). Every frame, back to
+ * (the pipeline doesn't depend on the topology, each draw encodes it: #33). Every frame, back to
  * back with no other state change: a triangle list, a line list, a line strip, a point list, a
  * triangle fan (emulated through an index list) and a triangle strip, each in its own colour and
  * place; the order rotates per frame, so every topology follows every other. Then once more with
  * a state change between them (alpha blending on), so a PSO change and a topology change come
  * together. The frames must hash the same as base. */
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
+#include "harness/d9_test_init.h"
 
 struct V { float x, y, z, rhw; DWORD c; };
 #define FVF (D3DFVF_XYZRHW | D3DFVF_DIFFUSE)
-
-static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-  return DefWindowProcA(h, m, w, l);
-}
 
 static IDirect3DDevice9 *dev;
 
@@ -66,26 +59,8 @@ static void draw(int kind, float ox, float oy, DWORD c) {
 }
 
 int main(void) {
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_topo";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, 640, 480};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_topo", "d9mt topology switches", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) return 1;
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) return 1;
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = 640; pp.BackBufferHeight = 480;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                     D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev)))
-    return 1;
+  dev = d9_test_init("d9mt_topo", "d9mt topology switches",
+                     640, 480, D3DPRESENT_INTERVAL_ONE, D3DFMT_UNKNOWN);
   IDirect3DDevice9_SetFVF(dev, FVF);
   IDirect3DDevice9_SetRenderState(dev, D3DRS_LIGHTING, FALSE);
   IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
@@ -94,14 +69,7 @@ int main(void) {
   IDirect3DDevice9_SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
   static const DWORD colors[6] = { 0xffff4040, 0xff40ff40, 0xff4040ff, 0xffffff40, 0xffff40ff, 0xff40ffff };
 
-  int frames = 0;
-  MSG msg;
-  for (;;) {
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-      if (msg.message == WM_QUIT) goto done;
-      TranslateMessage(&msg);
-      DispatchMessageA(&msg);
-    }
+  for (int frames = 0; d9_test_pump(); frames++) {
     IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(16, 16, 24), 1.0f, 0);
     IDirect3DDevice9_BeginScene(dev);
     /* Row 1: only the topology changes between draws, the order rotating per frame. */
@@ -124,10 +92,7 @@ int main(void) {
     }
     IDirect3DDevice9_EndScene(dev);
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
-    if (++frames == 3) printf("3 frames\n");
   }
-done:
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

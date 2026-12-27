@@ -1,7 +1,7 @@
 /* In-pass partial depth clears on sampled depth-stencil textures (D16 shadow atlases with a NULL
  * colour target, and INTZ depth textures sampled by a vertex shader). Both the generic path
- * (inpassClear off: separate clear passes) and the swtor app profile
- * (in-pass partial clears) must produce identical pixels and frame hashes.
+ * (inpassClear off: separate clear passes) and the swtor and swg app
+ * profiles (in-pass partial clears) must produce identical pixels and frame hashes.
  *
  * Every frame renders four scenes into the 640x480 backbuffer (one 320x240 quadrant each):
  *  F1 (top-left):  sampled 256x256 D16 depth atlas + NULL colour target, entered on a plain
@@ -26,6 +26,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED   0xff0000u
 #define GREEN 0x00ff00u
 #define BLUE  0x0000ffu
@@ -35,38 +38,16 @@ static IDirect3DSurface9 *nullRt, *d16S1, *d16S2, *rtDummyS, *rtScratchS, *rtGS,
 static IDirect3DTexture9 *d16Tex1, *d16Tex2, *rtDummy, *rtScratch, *rtG, *rtH, *intzG, *intzH;
 static int failed;
 
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void viewport(DWORD x, DWORD y, DWORD w, DWORD h) {
-  D3DVIEWPORT9 vp = { x, y, w, h, 0.0f, 1.0f };
-  IDirect3DDevice9_SetViewport(t_dev, &vp);
-}
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f,
-          (float)(rgb & 255) / 255.0f, 1.0f);
-}
-
-static void seed_atlas(IDirect3DSurface9 *ds) {
+/* depth `clear` everywhere, then z in the quad from (x0, y0) to the top right corner */
+static void seed(IDirect3DSurface9 *ds, float clear, float x0, float y0, float z) {
   IDirect3DDevice9_SetRenderTarget(t_dev, 0, nullRt);
   IDirect3DDevice9_SetDepthStencilSurface(t_dev, ds);
   viewport(0, 0, 256, 256);
   rs(D3DRS_ZENABLE, D3DZB_TRUE);
   rs(D3DRS_ZWRITEENABLE, TRUE);
   rs(D3DRS_ZFUNC, D3DCMP_ALWAYS);
-  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, 0.2f, 0);
-  t_quad(0.0f, 0.0f, 1.0f, 1.0f, 0.75f);
-}
-
-static void seed_depth(IDirect3DSurface9 *ds, float z) {
-  IDirect3DDevice9_SetRenderTarget(t_dev, 0, nullRt);
-  IDirect3DDevice9_SetDepthStencilSurface(t_dev, ds);
-  viewport(0, 0, 256, 256);
-  rs(D3DRS_ZENABLE, D3DZB_TRUE);
-  rs(D3DRS_ZWRITEENABLE, TRUE);
-  rs(D3DRS_ZFUNC, D3DCMP_ALWAYS);
-  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, z, 0);
-  t_quad(-1.0f, -1.0f, 1.0f, 1.0f, z);
+  IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, clear, 0);
+  t_quad(x0, y0, 1.0f, 1.0f, z);
 }
 
 static void run_atlas_clears(IDirect3DSurface9 *ds) {
@@ -96,10 +77,10 @@ static void frame(int n) {
 
   /* Pre-fill both D16 atlases (0.75 top-right, 0.2 elsewhere) and both INTZ textures (G: 1.0,
    * H: 0.0) in prior passes so memory holds known depth values before F1/F2/G/H run. */
-  seed_atlas(d16S1);
-  seed_atlas(d16S2);
-  if (intzG) seed_depth(intzGS, 1.0f);
-  if (intzH) seed_depth(intzHS, 0.0f);
+  seed(d16S1, 0.2f, 0.0f, 0.0f, 0.75f);
+  seed(d16S2, 0.2f, 0.0f, 0.0f, 0.75f);
+  if (intzG) seed(intzGS, 1.0f, -1.0f, -1.0f, 1.0f);
+  if (intzH) seed(intzHS, 0.0f, -1.0f, -1.0f, 0.0f);
 
   /* F1: close the seed pass via StretchRect so no pass is active (plain pending-pass path even
    * under keepPassOverClearVisit), then run two partial clears + draws on d16Tex1. */
@@ -188,7 +169,7 @@ static void frame(int n) {
   IDirect3DDevice9_EndScene(t_dev);
 
   if (n == 1) {
-    static const struct { int x, y; unsigned rgb; const char *what; } px[] = {
+    static const struct Pixel px[] = {
       {  40,  60, 0xffffffu, "F1 pending: rect 1 cleared before first draw (0.8)" },
       { 120,  60, 0x000000u, "F1 pending: rect 1 drawn after clear (0.25)" },
       { 240,  60, 0xffffffu, "F1 pending: outside top-right preserved (0.75)" },
@@ -205,29 +186,15 @@ static void frame(int n) {
     D3DLOCKED_RECT lr;
     T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
     T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-    for (size_t i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
-      const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
-      printf("IPCA pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-      if (got != px[i].rgb) {
-        printf("FAIL pixel %d,%d: %06x, want %06x (%s)\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-        failed++;
-      }
-    }
+    failed += compare_pixels("IPCA", &lr, px, sizeof(px) / sizeof(px[0]));
     if (intzG && intzH) {
-      static const struct { int x, y; unsigned rgb; const char *what; } vpx[] = {
+      static const struct Pixel vpx[] = {
         {  80, 360, GREEN,     "G VTF after in-pass clear: read 0.0 (left half)" },
         { 240, 360, 0x000000u, "G VTF after in-pass clear: not shifted right" },
         { 400, 360, RED,       "H VTF before partial clear: read 0.0 (left half)" },
         { 560, 360, BLUE,      "H VTF after partial clear: read 1.0 (shifted right)" },
       };
-      for (size_t i = 0; i < sizeof(vpx) / sizeof(vpx[0]); i++) {
-        const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)vpx[i].y * lr.Pitch + vpx[i].x * 4) & 0xffffffu;
-        printf("IPCA pixel %d,%d %06x (want %06x) %s\n", vpx[i].x, vpx[i].y, got, vpx[i].rgb, vpx[i].what);
-        if (got != vpx[i].rgb) {
-          printf("FAIL pixel %d,%d: %06x, want %06x (%s)\n", vpx[i].x, vpx[i].y, got, vpx[i].rgb, vpx[i].what);
-          failed++;
-        }
-      }
+      failed += compare_pixels("IPCA", &lr, vpx, sizeof(vpx) / sizeof(vpx[0]));
     } else {
       printf("IPCA no INTZ: cases G/H skipped\n");
     }

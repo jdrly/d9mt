@@ -13,6 +13,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED    0xff0000u
 #define GREEN  0x00ff00u
 #define YELLOW 0xffff00u
@@ -23,17 +26,6 @@
 
 static IDirect3DSurface9 *backBuffer, *sys;
 static int failed;
-
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
-}
-
-static void rect(int x, int y, int w, int h, float z) {
-  t_quad((float)x / (W / 2) - 1.0f, 1.0f - (float)(y + h) / (H / 2),
-         (float)(x + w) / (W / 2) - 1.0f, 1.0f - (float)y / (H / 2), z);
-}
 
 static void states(void) {
   IDirect3DDevice9_SetVertexShader(t_dev, t_vs_pos);
@@ -95,21 +87,9 @@ static void frame(int n) {
     rect(0, 0, W, H, 0.5f);
     IDirect3DDevice9_EndScene(t_dev);
     {
-      static const int probes[][2] = { { 40, 40 }, { 160, 240 }, { 280, 440 } };
-      D3DLOCKED_RECT lr;
-      T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
-      T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-      for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
-        const int x = probes[i][0], y = probes[i][1];
-        const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)y * lr.Pitch + x * 4) & 0xffffffu;
-        printf("DSM pixel %d,%d %06x (want %06x)\n", x, y, got, BG2);
-        if (got != BG2) {
-          printf("FAIL pixel %d,%d: %06x, want %06x (the frame after a frame that drew before clearing: "
-                 "RED, YELLOW or CYAN means its depth or stencil was lost at Present)\n", x, y, got, BG2);
-          failed++;
-        }
-      }
-      IDirect3DSurface9_UnlockRect(sys);
+      static const char lost[] = "RED, YELLOW or CYAN: the depth or stencil of the frame that drew before clearing was lost at Present";
+      static const struct Pixel px[] = { { 40, 40, BG2, lost }, { 160, 240, BG2, lost }, { 280, 440, BG2, lost } };
+      failed += check_pixels("DSM", backBuffer, sys, px, sizeof(px) / sizeof(px[0]));
     }
     t_dev->lpVtbl->Present(t_dev, NULL, NULL, NULL, NULL);
     printf("DSM d9mt_ds_discard_miss: %d failed\n", failed);

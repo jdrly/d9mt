@@ -13,11 +13,7 @@
  * with an argument: `applied` (an Apple10 GPU with the bias on) or `ignored` (any other case).
  * Prints `lodbias: N checks, M failed` and a FAIL line per wrong quad.
  *   code_lodbias.exe [applied|ignored] */
-#define COBJMACROS
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
-#include <string.h>
+#include "harness/d9_test_init.h"
 
 static const DWORD kColors[7] = { 0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00, 0xffff00ff, 0xff00ffff, 0xffffffff };
 static const DWORD kClear = 0xff181828;
@@ -67,17 +63,7 @@ static void biased(const char *name, const D3DLOCKED_RECT *lr, int x, int y, int
 int main(int argc, char **argv) {
   const int mode = argc > 1 && !strcmp(argv[1], "applied") ? 1 : argc > 1 && !strcmp(argv[1], "ignored") ? 2 : 0;
   if (argc > 1 && !mode) { printf("FAIL usage: code_lodbias.exe [applied|ignored]\n"); return 2; }
-  WNDCLASSA wc = { 0 }; wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "d9mt_lodbias";
-  RegisterClassA(&wc);
-  HWND hwnd = CreateWindowA("d9mt_lodbias", "d9mt lodbias", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 340, 280, NULL, NULL, wc.hInstance, NULL);
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) { printf("FAIL d3d\n"); return 1; }
-  D3DPRESENT_PARAMETERS pp = { 0 };
-  pp.Windowed = TRUE; pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.BackBufferFormat = D3DFMT_X8R8G8B8;
-  pp.BackBufferWidth = 320; pp.BackBufferHeight = 240; pp.hDeviceWindow = hwnd;
-  pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-  IDirect3DDevice9 *dev = NULL;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, 0, D3DDEVTYPE_HAL, hwnd, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev))) { printf("FAIL device\n"); return 1; }
+  IDirect3DDevice9 *dev = d9_test_init_small("d9mt_lodbias", "d9mt lodbias");
   IDirect3DTexture9 *tex = NULL;
   if (FAILED(IDirect3DDevice9_CreateTexture(dev, 64, 64, 7, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, NULL))) { printf("FAIL texture\n"); return 1; }
   for (UINT l = 0; l < 7; l++) {
@@ -151,6 +137,6 @@ int main(int argc, char **argv) {
   }
   IDirect3DSurface9_Release(sys); IDirect3DSurface9_Release(bb);
   IDirect3DTexture9_Release(tex);
-  IDirect3DDevice9_Release(dev); IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return g_fail ? 1 : 0;
 }

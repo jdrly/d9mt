@@ -18,8 +18,7 @@
  *  - exitAfterMs > 0: ExitProcess(0) that long after the start, without
  *    releasing the device (as SWTOR quits), printing EXITEARLY first.
  *  - pixcheck = 1: after the world phase, draw every pipeline once more and
- *    read back the centre pixel; prints PIXCHECK with a hash of all of them
- *    (pixel check from the state cache's verification).
+ *    read back the centre pixel; prints PIXCHECK with a hash of all of them.
  *
  * Prints one summary line: world-phase frame times (avg/p50/p99/max, frames
  * over 33 and 50 ms, total time above the median) and how many pipelines
@@ -75,7 +74,7 @@ static void emitDef(DWORD *t, int *n, uint32_t reg, float a, float b, float c, f
 }
 
 /* vs_3_0: o0 = v0 (position), o1 (texcoord0) = v0 * c0 + c1. */
-static int buildVs(DWORD *t) {
+static void buildVs(DWORD *t) {
   int n = 0;
   t[n++] = 0xFFFE0300u;
   emitDef(t, &n, 0u, rndf(0.5f, 2.0f), rndf(0.5f, 2.0f), rndf(0.5f, 2.0f), 1.0f);
@@ -87,11 +86,10 @@ static int buildVs(DWORD *t) {
   t[n++] = 0x04000004u; t[n++] = DST(T_OUTPUT, 1u); t[n++] = SRC(T_INPUT, 0u);   /* mad o1, v0, c0, c1 */
   t[n++] = SRC(T_CONST, 0u); t[n++] = SRC(T_CONST, 1u);
   t[n++] = 0x0000FFFFu;
-  return n;
 }
 
 /* ps_3_0: an ALU chain of `rounds` x (mad, mul, add, frc) on texcoord0. */
-static int buildPs(DWORD *t, int rounds) {
+static void buildPs(DWORD *t, int rounds) {
   int n = 0;
   t[n++] = 0xFFFF0300u;
   for (uint32_t c = 0u; c < 4u; c++)
@@ -110,7 +108,6 @@ static int buildPs(DWORD *t, int rounds) {
   }
   t[n++] = 0x02000001u; t[n++] = DST(T_COLOROUT, 0u); t[n++] = SRC(T_TEMP, 0u); /* mov oC0, r0 */
   t[n++] = 0x0000FFFFu;
-  return n;
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {

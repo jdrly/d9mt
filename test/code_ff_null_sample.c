@@ -1,11 +1,7 @@
-/* A fixed-function stage whose op reads a texture that isn't there (review of
- * fix/ff-unbound-slots M-1): stage 0 SELECTARG1 TEXTURE (colour and alpha) with no texture
- * bound, and MODULATE TEXTURE, DIFFUSE, on green diffuse quads. With null resources in the
- * unbound slots, the result must not change from base, where the empty slot read as 0.
- * Measured on base (2a1bc00): both quads stay green, i.e. this FF path doesn't use a null
- * stage's texture value for these ops (only D3DTOP_PREMODULATE observes it:
- * port/ff-null-texture's code_ff_null_tex). The test pins that: green, base = fix, with or
- * without that port (which changes the null value to (1, 1, 1, 1)). */
+/* A fixed-function stage whose op reads a texture that isn't there: stage 0 SELECTARG1 TEXTURE
+ * (colour and alpha) with no texture bound, and MODULATE TEXTURE, DIFFUSE, on green diffuse quads.
+ * Both stay green: UpdateFixedFunctionPS ends the stage cascade at a stage whose colour op reads
+ * TEXTURE with none bound. code_ff_null_tex covers PREMODULATE, which does read the null texture. */
 #include "t_xfer.h"
 
 struct V { float x, y, z, rhw; DWORD c; };

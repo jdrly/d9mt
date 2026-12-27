@@ -13,12 +13,8 @@
  *      (stage 1's cube slot is 9: the remap is per stage);
  *   5  stage 0, the 2D texture again, after the cube and volume draws: red.
  * The oracle, read back from the backbuffer on frame 1, each quad's centre pixel exactly. Prints
- * "code_ff_cube3d <n>: <got> ok|FAIL" per quad and "code_ff_cube3d: PASS|FAIL". On base, quads 2,
- * 3 and 4 are black. Run it under MTL_SHADER_VALIDATION=1 as well as plainly: no invalid binding. */
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
-#include <string.h>
+ * "code_ff_cube3d <n>: <got> ok|FAIL" per quad and "code_ff_cube3d: PASS|FAIL". Run it under MTL_SHADER_VALIDATION=1 as well as plainly: no invalid binding. */
+#include "harness/d9_test_init.h"
 
 struct V { float x, y, z, rhw; DWORD c; float u, v, w; };
 #define FVF (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1 | D3DFVF_TEXCOORDSIZE3(0))
@@ -28,11 +24,6 @@ struct V { float x, y, z, rhw; DWORD c; float u, v, w; };
 #define GREEN 0xff00ff00u
 #define BLUE  0xff0000ffu
 #define CLEAR 0xff101018u
-
-static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-  return DefWindowProcA(h, m, w, l);
-}
 
 static IDirect3DDevice9 *dev;
 
@@ -58,26 +49,8 @@ static void stage(DWORD s, DWORD op, DWORD arg1, DWORD arg2) {
 }
 
 int main(void) {
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_ff_cube3d";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, W, H};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_ff_cube3d", "d9mt FF cube and volume stages", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) return 1;
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) return 1;
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = W; pp.BackBufferHeight = H;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                     D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev)))
-    return 1;
+  dev = d9_test_init("d9mt_ff_cube3d", "d9mt FF cube and volume stages",
+                     W, H, D3DPRESENT_INTERVAL_ONE, D3DFMT_UNKNOWN);
 
   IDirect3DTexture9 *t2d;
   IDirect3DCubeTexture9 *tcube;
@@ -112,14 +85,7 @@ int main(void) {
   IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE);
 
   static const DWORD want[5] = { RED, BLUE, GREEN, BLUE, RED };
-  int frames = 0;
-  MSG msg;
-  for (;;) {
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-      if (msg.message == WM_QUIT) goto done;
-      TranslateMessage(&msg);
-      DispatchMessageA(&msg);
-    }
+  for (int frames = 0; d9_test_pump(); frames++) {
     IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, CLEAR, 1.0f, 0);
     IDirect3DDevice9_BeginScene(dev);
     stage(1, D3DTOP_DISABLE, D3DTA_TEXTURE, D3DTA_CURRENT);
@@ -155,10 +121,7 @@ int main(void) {
       fflush(stdout);
     }
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
-    if (++frames == 3) printf("3 frames\n");
   }
-done:
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

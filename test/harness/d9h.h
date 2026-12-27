@@ -1,9 +1,7 @@
-/* From the CrossOver 26.3 engine experiment (experiments/cx26/tests/harness/d9h.h,
- * 2026-10-17), used unchanged by scripts/run-hash-tests.sh. */
 /* Force-included into d9mt's test programs (-include d9h.h): reads the backbuffer back
  * before each Present, prints an FNV-1a hash of its RGB bytes and a few sample pixels,
  * writes frame D9H_FRAMES as a PPM next to the exe, then exits. A watchdog ends the
- * process after 25 s. Engine A/B comparison harness, not part of d9mt. */
+ * process after 25 s. */
 #define COBJMACROS
 #include <windows.h>
 #include <d3d9.h>
