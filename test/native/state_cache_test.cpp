@@ -2521,7 +2521,7 @@ static void testJournalSessions() {
   }
 
   // A write that fails (the directory read-only by then) leaves the journal whole.
-  {
+  if (::geteuid()) {   // root writes anywhere
     const std::string ro = tempDir();
     const MtlStateCacheConfig rcfg = configFor(ro, 0u);
     FakeBackend be;
