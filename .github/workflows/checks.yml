@@ -483,9 +483,9 @@ jobs:
       - name: The builds leave tracked files as committed
         run: git diff --exit-code
 
-      # linux-tests runs the other native tests.
-      - name: Native tests (the tick clock)
-        run: scripts/run-native-tests.sh --macos-only
+      # All of them, also those linux-tests runs: Apple's libc++ rejects code that libstdc++ takes.
+      - name: Native tests
+        run: scripts/run-native-tests.sh
 
       # Three at once on the runner's three CPUs.
       - name: AIR test scripts

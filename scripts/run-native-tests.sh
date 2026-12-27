@@ -5,9 +5,7 @@
 # other test there gets a named skip with the script or environment that runs it; a test in neither
 # list fails, so the inventory can't drift.
 #
-#   scripts/run-native-tests.sh [--macos-only]
-#
-# --macos-only: only the tests a Linux host skips (on_macos below); CI runs the others on Linux.
+#   scripts/run-native-tests.sh
 #
 # Never starts Wine and never stops a wineserver: ENGINE and WINEPREFIX are not read. The mingw
 # tests run under Wine by hand (their source comments give the command); the dedicated scripts
@@ -16,14 +14,7 @@
 set -uo pipefail
 shopt -s nullglob
 HOST_OS="$(uname -s)"
-MACOS_ONLY=0
-case "$#:${1:-}" in
-  0:) ;;
-  1:--macos-only)
-    [ "$HOST_OS" = Darwin ] || { echo "FATAL: --macos-only on $HOST_OS runs no test" >&2; exit 64; }
-    MACOS_ONLY=1 ;;
-  *) echo "usage: scripts/run-native-tests.sh [--macos-only]" >&2; exit 64 ;;
-esac
+[ "$#" = 0 ] || { echo "usage: scripts/run-native-tests.sh" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$V2/build/native-tests"
 mkdir -p "$OUT"
@@ -120,7 +111,7 @@ build_dxbc_lib() {
   return 0
 }
 
-if [ "$MACOS_ONLY" = 0 ] && build_dxbc_lib; then
+if build_dxbc_lib; then
   DXBC_LIB_OK=1
 fi
 
@@ -242,11 +233,6 @@ host() { # <name> <compiler args...>
     return
   fi
   TEST_ORDER+=("$n")
-  if [ "$MACOS_ONLY" = 1 ] && ! on_macos "$n"; then
-    printf '%s: skipped, run on Linux (--macos-only)\n' "$n" > "$OUT/$n.result"
-    printf '0\n' > "$OUT/$n.rc"
-    return
-  fi
   wait_slot
   run_host_job "$n" "$needs_dxbc" "$@" &
   RUNNING=$((RUNNING + 1))
@@ -255,11 +241,6 @@ host() { # <name> <compiler args...>
 script() { # <name> <path>: a test that builds itself
   listed+="$1 "
   TEST_ORDER+=("$1")
-  if [ "$MACOS_ONLY" = 1 ]; then
-    printf '%s: skipped, run on Linux (--macos-only)\n' "$1" > "$OUT/$1.result"
-    printf '0\n' > "$OUT/$1.rc"
-    return
-  fi
   wait_slot
   rm -f "${OUT:?}/$1.result" "${OUT:?}/$1.rc"
   (
