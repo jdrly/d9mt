@@ -209,24 +209,35 @@ namespace dxvk::backend {
         && (key.dynamicStrides >> (layout.pad - kPsoFirstVertexBuffer) & 1u);
   }
 
-  /// WMTAttributeFormat values attributeFormat() produces (static_assert'ed
-  /// against winemetal.h in mtl_pso_cache.cpp).
-  inline bool psoAttributeFormatProduced(uint32_t f) {
+  /// The bytes of the WMTAttributeFormat values attributeFormat() produces (static_assert'ed
+  /// against winemetal.h in mtl_pso_cache.cpp), as lookupFormatInfo() gives them for the MtlFormat
+  /// (vertex_stride_test compares the two); 0 for every other value.
+  inline uint32_t psoAttributeSize(uint32_t f) {
     switch (f) {
+      case 53u: /* Half */
+        return 2u;
       case 3u:  /* UChar4 */                 case 9u:  /* UChar4Normalized */
       case 12u: /* Char4Normalized */        case 16u: /* Short2 */
-      case 18u: /* Short4 */                 case 19u: /* UShort2Normalized */
-      case 21u: /* UShort4Normalized */      case 22u: /* Short2Normalized */
-      case 24u: /* Short4Normalized */       case 25u: /* Half2 */
-      case 27u: /* Half4 */                  case 28u: /* Float */
-      case 29u: /* Float2 */                 case 30u: /* Float3 */
-      case 31u: /* Float4 */                 case 40u: /* Int1010102Normalized */
-      case 41u: /* UInt1010102Normalized */  case 42u: /* UChar4Normalized_BGRA */
-      case 53u: /* Half */
-        return true;
+      case 19u: /* UShort2Normalized */      case 22u: /* Short2Normalized */
+      case 25u: /* Half2 */                  case 28u: /* Float */
+      case 40u: /* Int1010102Normalized */   case 41u: /* UInt1010102Normalized */
+      case 42u: /* UChar4Normalized_BGRA */
+        return 4u;
+      case 18u: /* Short4 */                 case 21u: /* UShort4Normalized */
+      case 24u: /* Short4Normalized */       case 27u: /* Half4 */
+      case 29u: /* Float2 */
+        return 8u;
+      case 30u: /* Float3 */
+        return 12u;
+      case 31u: /* Float4 */
+        return 16u;
       default:
-        return false;
+        return 0u;
     }
+  }
+
+  inline bool psoAttributeFormatProduced(uint32_t f) {
+    return psoAttributeSize(f) != 0u;
   }
 
   /// Color render target formats the D3D9 format table can produce (color
@@ -346,6 +357,49 @@ namespace dxvk::backend {
     if (k.depthFormat || k.stencilFormat)
       return fail("depth/stencil format");
 
+    return true;
+  }
+
+
+  /**
+   * \brief Turns recorded key bytes with every stride in them into dynamicVertexStride's
+   *
+   * The key resolvePso() makes of the same state under that app profile field: psoDynamicStride()
+   * with the vertex size BindInputLayout() computes, taken here from the key's own attributes.
+   * False, with pState as it was, for a key the draw path without the field can't have made.
+   */
+  inline bool psoMakeStridesDynamic(uint8_t* pState) {
+    RenderPsoKey k;
+    uint8_t* state = reinterpret_cast<uint8_t*>(&k) + RenderPsoKey::StateOffset;
+    constexpr size_t size = sizeof(RenderPsoKey) - RenderPsoKey::StateOffset;
+    std::memcpy(state, pState, size);
+
+    if (k.dynamicStrides || !psoStateValid(pState))
+      return false;
+
+    uint32_t vertexSizes[kPsoLastVertexBuffer + 1u] = { };
+    for (uint32_t i = 0u; i < k.attrCount; i++) {
+      const PsoVertexAttr& a = k.attrs[i];
+      const uint32_t end = a.offset + psoAttributeSize(a.format);
+      if (a.pad || end > 0xffffu)
+        return false;
+      vertexSizes[a.bufferIndex] = std::max(vertexSizes[a.bufferIndex], end);
+    }
+
+    // A full list may have been cut (resolvePso() takes 20 attributes at most), so the vertex
+    // sizes aren't certain: the strides stay in the key.
+    for (uint32_t i = 0u; i < k.layoutCount && k.attrCount < std::size(k.attrs); i++) {
+      PsoVertexLayout& l = k.layouts[i];
+      if (l.pad < kPsoLastVertexBuffer && l.stepFunction == kPsoStepPerVertex
+       && psoDynamicStride(vertexSizes[l.pad], l.stride)) {
+        k.dynamicStrides |= uint16_t(1u << (l.pad - kPsoFirstVertexBuffer));
+        l.stride = 0u;
+      }
+    }
+
+    if (!psoStateValid(state))
+      return false;
+    std::memcpy(pState, state, size);
     return true;
   }
 

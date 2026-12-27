@@ -118,6 +118,16 @@ namespace dxvk::statecache {
     OlderVersion,   // dropped (no converter for older formats yet)
     NewerVersion,   // written by a newer d9mt: neither used nor overwritten
     KeyMismatch,    // RenderPsoKey layout or mapping changed: entries dropped
+    Migrated,       // recorded with every stride in the key, converted: usable like Ok
+  };
+
+  /// Files and journals from before dynamicVertexStride, or from a session without it
+  /// (docs/state-cache.md §2): their entries are converted to the keys the field gives.
+  struct StrideMigration {
+    uint64_t from = 0u;   // the key signature of such a file; 0 = drop it as KeyMismatch
+    /// identityHash() of every entry read, before -> after. One that can't be converted is
+    /// left out of the result and maps to itself.
+    std::unordered_map<uint64_t, uint64_t> ids;
   };
 
   struct ParseResult {
@@ -125,10 +135,11 @@ namespace dxvk::statecache {
     uint32_t    session  = 0u;   // header session
     uint32_t    corrupt  = 0u;   // entries with a bad check or invalid content
     uint32_t    truncated = 0u;  // 1 if the file ended inside an entry or before entryCount
+    uint32_t    skipped = 0u;    // Migrated: good entries that can't be converted
   };
 
   ParseResult parse(const uint8_t* data, size_t size, uint64_t keySignature,
-                    std::vector<Entry>& out);
+                    std::vector<Entry>& out, StrideMigration* pMigration = nullptr);
 
   std::vector<uint8_t> serialize(const std::vector<Entry>& entries,
                                  uint64_t keySignature, uint32_t session);
@@ -148,12 +159,13 @@ namespace dxvk::statecache {
   void appendRecords(std::vector<uint8_t>& out, const std::vector<Entry>& entries);
 
   struct JournalParseResult {
-    ParseStatus status     = ParseStatus::Empty;   // Ok, Empty, BadHeader, Older/NewerVersion, KeyMismatch
+    ParseStatus status     = ParseStatus::Empty;   // Ok, Empty, BadHeader, Older/NewerVersion, KeyMismatch, Migrated
     uint32_t    records    = 0u;   // good records (check and content), kept
     uint32_t    corrupt    = 0u;   // stretches between good records that were skipped: a damaged
                                    // record, a torn append that later appends follow, an overlap
     uint32_t    tornBytes  = 0u;   // bytes after the last good record (an append cut short)
     uint32_t    maxSession = 0u;   // highest lastSession of the good records
+    uint32_t    skipped    = 0u;   // Migrated: good records that can't be converted
   };
 
   /// Every record with a good check and content is kept, wherever it starts: after a stretch
@@ -161,7 +173,7 @@ namespace dxvk::statecache {
   /// (a cheap content test first, so a scan costs little). A wrong record would need a 64-bit
   /// check collision.
   JournalParseResult parseJournal(const uint8_t* data, size_t size, uint64_t keySignature,
-                                  std::vector<Entry>& out);
+                                  std::vector<Entry>& out, StrideMigration* pMigration = nullptr);
 
   /// Result of opening the journal for appends (MtlStateCache::openJournal).
   enum class JournalOpen {
@@ -184,7 +196,8 @@ namespace dxvk::statecache {
   constexpr uint64_t JournalLockOffset = 1ull << 62;
   constexpr uint32_t JournalLockWaitMs = 20u;
 
-  /// Marks one use in `session` (once per session) and keeps the earliest first use.
+  /// Marks one use in `session` (once per session) and keeps the earliest first use. A seed
+  /// entry's firstUseMs (sessionsUsed 0) is the seed's, not a use here: replaced.
   void noteUse(Entry& e, uint32_t session, uint32_t firstUseMs);
 
   /// Entry set keyed by identity.
@@ -196,7 +209,8 @@ namespace dxvk::statecache {
     size_t size() const { return m_entries.size(); }
 
     /// Inserts or, if the identity exists, merges the counters (max
-    /// lastSession/sessionsUsed, min firstUseMs). True if inserted.
+    /// lastSession/sessionsUsed, min firstUseMs; a used entry's replace those of a seed entry
+    /// no draw has used). True if inserted.
     bool merge(const Entry& e);
 
     /// Like merge() for an entry used in `session`: a new entry gets

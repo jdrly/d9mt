@@ -194,6 +194,9 @@ namespace dxvk {
     // key layout it records.
     virtual MtlStateCacheBackend* stateCacheBackend() { return nullptr; }
     virtual uint64_t psoKeySignature() const { return 0u; }
+    /// The signature of the same key with every stride in it, if psoKeySignature() isn't that
+    /// one: the state cache converts such files. 0 = none.
+    virtual uint64_t psoStaticKeySignature() const { return 0u; }
 
     // The cache, once the frontend has created it (nullptr: off). Set once
     // before the first draw; read by the render thread on PSO misses.

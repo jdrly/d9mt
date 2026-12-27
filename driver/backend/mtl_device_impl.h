@@ -126,6 +126,9 @@ namespace dxvk::backend {
     // State cache backend (mtl_state_cache.h).
     MtlStateCacheBackend* stateCacheBackend() override { return this; }
     uint64_t psoKeySignature() const override { return RenderPsoKey::signature(m_appProfile.dynamicVertexStride); }
+    uint64_t psoStaticKeySignature() const override {
+      return m_appProfile.dynamicVertexStride ? RenderPsoKey::signature(false) : 0u;
+    }
 
     Rc<MtlCompileTask> createPrewarmPso(
       const uint8_t*            pState,

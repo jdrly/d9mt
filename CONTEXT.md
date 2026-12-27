@@ -196,7 +196,8 @@ they survive a kill or `ExitProcess` (`docs/state-cache-journal.md`).
 
 **State cache seed**
 A read-only state cache file (`D9MT_STATE_CACHE_SEED`) whose pipelines are added to the player's own
-cache at load, where it doesn't have them (`docs/state-cache.md` §3).
+cache at load, where it doesn't have them, and saved there once a draw uses them
+(`docs/state-cache.md` §3).
 
 **Shader store**
 `<file>.shaders`: the bytecode of the shaders the recorded pipelines use, kept only with
@@ -206,7 +207,8 @@ _Avoid_: “shader cache” (that is the AIR cache).
 
 **Key signature**
 The state cache file's hash of `RenderPsoKey`'s layout and a mapping version; a mismatch drops the
-file's entries, so a bump resets every player's state cache (`docs/state-cache.md` §2).
+file's entries, so a bump resets every player's state cache. The one exception is a file with every
+stride in the key under `dynamicVertexStride`: it is converted (`docs/state-cache.md` §2).
 
 **Pipeline wait budget**
 `d9mt.pipelineWaitBudgetMs`: the most the render thread waits per frame for compiles still

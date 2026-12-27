@@ -182,10 +182,27 @@ the registry, this file and the prewarm all see one pipeline whatever the stride
 (constant), instance data and shorter strides keep the exact key. Every other app profile leaves
 `dynamicStrides` at 0, and its key bytes and signature are what they were.
 
-The two modes have different key signatures, so neither prewarms the other's entries. The first
-session after the change, or after switching a game between the app profiles with
-`D9MT_APP_PROFILE`, drops the file's entries and records afresh; a seed must come from the same
-mode. The Metal binary archives stay: Metal looks a pipeline up in them by its descriptor.
+The two modes have different key signatures, so neither prewarms the other's entries as they are. The
+Metal binary archives stay: Metal looks a pipeline up in them by its descriptor.
+
+**Files with every stride in the key are converted** under `dynamicVertexStride`, not dropped: the
+player's file from before the field, or from a session with another app profile, and its journal, at
+load and when a write merges what is on disk (`StrideMigration`, `psoMakeStridesDynamic`). The key
+alone is enough:
+- A stream's vertex size is the largest `offset + format size` of its attributes, as
+  `BindInputLayout` computes it. A per-vertex layout on streams 0–15 whose stride is at least that
+  becomes dynamic. Constant and instance data, the null stream and shorter strides stay as they are,
+  and so does a key with all 20 attributes, which may have been cut.
+- Only an entry the old key's rules allow is converted (its check, zero reserved bytes,
+  `psoStateValid`), and the result is checked again. Others are left out (`skipped=`).
+- Entries that become one pipeline are merged: the earliest first use, the latest session.
+- The crash-loop guard's marker names the old identities (§3). They are translated, so a suspect
+  takes every entry that becomes the same pipeline with it. If one isn't in the file or the journal,
+  that session runs without prewarm; no entry is lost.
+- The converted file is written right after the load, before anything is appended to the journal.
+
+The other way round, and for any other signature, the entries are dropped. A seed isn't converted at
+load: `scripts/merge-statecache.py` does that when it makes one.
 
 ## 3. File format
 
@@ -223,7 +240,7 @@ Entry (fixed size, 384 bytes):
     exists, or dropped.
   - A newer `formatVersion` is left alone, neither read nor written, so a
     downgrade never destroys a newer cache.
-  - A different `keySignature` or `entrySize` drops all entries.
+  - A different `keySignature` or `entrySize` drops all entries, except those §2 converts.
 - **Corruption**:
   - A bad magic or `headerCheck` drops the file, which is then rewritten.
   - A truncated file keeps the complete entries before the cut.
@@ -345,13 +362,17 @@ Entry (fixed size, 384 bytes):
   - If the player's file is from a newer d9mt, the seed isn't read: that
     session leaves the file alone and has no cache of its own to add to.
   - Only entries the player's cache doesn't have are added, the seed's most
-    recently used first, while there is room under `D9MT_STATE_CACHE_MAX`. An
+    recently used first (then in the seed's order), while there is room under `D9MT_STATE_CACHE_MAX`. An
     entry the player has keeps its counters.
   - An added entry gets `sessionsUsed` 0 and the previous session as its
-    `lastSession`. So it is prewarmed for the next 1024 sessions like any other,
-    counts as used only once a draw needs it, and is the first to go when
-    the cap is reached: a seed entry never pushes out one of the player's.
-  - Added entries are saved with the player's file at its next write.
+    `lastSession`. So it is prewarmed like any other, counts as used only
+    once a draw needs it, and is the first to go when the cap is reached: a
+    seed entry never pushes out one of the player's.
+  - Added entries stay in memory. The first draw that needs one makes it the player's: journaled
+    and saved like any other, with the measured first use instead of the seed's. So another seed
+    replaces the last one's unused entries, and they never pile up in the file. Entries with
+    `sessionsUsed` 0 in a file are from a d9mt that saved them, and are dropped at load and when a
+    write merges the file.
   - The crash-loop guard covers them. A read-only file would bring a bad
     entry back at every launch, so `<file>.seedskip` (text, one identity
     hash per line) names the entries never to take from a seed again: those in
@@ -359,9 +380,15 @@ Entry (fixed size, 384 bytes):
     used them, and the whole seed when the guard drops the cache file. A draw
     still records such a pipeline as usual. Deleting the file gives the seed
     another chance.
+  - `.seedskip` holds identities of the current key: a key change gives the
+    entries it names another chance, with the guard behind it.
   - Every seeded pipeline goes into the session's PSO archive (§12), needed
     or not, so a seed should hold what most players use rather than
     everything ever seen.
+  - `scripts/merge-statecache.py` makes a seed for the `swtor` app profile from recorded files. It
+    checks them, converts old keys (§2), merges, and optionally keeps the `--max` most used pipelines
+    or those of a list of shaders. The same inputs give the same bytes, without session numbers or
+    times: `firstUseMs` is the rank by first use, which orders the prewarm.
 - **Shader store** (`D9MT_STATE_CACHE_SHADER_STORE=1`, off by default):
   `<file>.shaders`, the bytecode of the shaders the recorded pipelines use. A
   game that creates its shaders during play, just before their first draw,
@@ -753,7 +780,11 @@ STATECACHE shaders write shaders=230 new=18 capped=0 notKept=0 bytes=912344 ms=5
   record may be, or no room in memory.
 - `status`: `ok`, `new` (no file), `bad-header`, `older-version`,
   `newer-version` (left alone, never written), `key-changed` (the
-  `RenderPsoKey` layout or mapping changed; entries dropped).
+  `RenderPsoKey` layout or mapping changed; entries dropped), `migrated` (the
+  strides in the keys were converted, §2).
+- With `migrated`, of the file or the journal: `converted=` entries read from both,
+  before equal ones are merged, and `skipped=` those that can't be converted.
+- `unusedSeed=`: entries of a seed that an older d9mt saved, dropped (§3).
 - The `seed` line comes only with `D9MT_STATE_CACHE_SEED`, as a warning when
   something is wrong. `status` is one of the above except `new`, or
   `missing`, `directory`, `unreadable`, `empty`. `present`: the player's cache has them

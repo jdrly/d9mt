@@ -113,7 +113,8 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   pipeline, so draws that differ only in it share one PSO and one state cache entry. Stride 0,
   instance data and strides below the declaration's vertex size stay in the key
   (`psoDynamicStride`, `driver/backend/mtl_pso_key.h`). The state cache's key signature differs
-  from the other app profiles' ([`state-cache.md`](../state-cache.md) §2).
+  from the other app profiles', and a file with their signature is converted
+  ([`state-cache.md`](../state-cache.md) §2).
 
 ### Update as of 2026-12-23
 

@@ -114,6 +114,9 @@ Records: StateCacheEntry, exactly the main file's entry encoding, with its own `
 ## 4. Load (`load()`)
 
 After the main file is parsed and merged:
+0. A journal with every stride in the key is converted like the main file
+   ([state-cache.md](state-cache.md) §2), and the main file is written right after the load, since the
+   next append would replace the journal (§3).
 1. Read `<file>.journal`. A bad magic, `headerCheck`, `entrySize` or `keySignature`, or a
    newer `formatVersion`: ignore it and delete it (newer: leave it alone, same rule as the
    main file).

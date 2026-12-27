@@ -89,6 +89,7 @@ namespace dxvk {
     std::string seedFile;          // platform path of a read-only seed (D9MT_STATE_CACHE_SEED); empty = none
     std::string seedDisplayPath;
     uint64_t    keySignature = 0u;
+    uint64_t    staticKeySignature = 0u; // files with this one are converted (statecache::StrideMigration); 0 = none
     uint32_t    threads      = 2u; // prewarm threads; 0 = record and load only
     uint32_t    maxEntries   = statecache::DefaultMaxEntries;
     uint32_t    cpus         = 0u; // logical cores (statecache::renderWaitWorkers); 0 = unknown
@@ -187,8 +188,9 @@ namespace dxvk {
       uint64_t invalid = 0u, boosts = 0u;
       bool     guardTripped = false;   // the last session ended during prewarm builds
       uint64_t suspects = 0u;          // entries dropped for it (in flight then)
+      uint64_t unknownSuspects = 0u;   // in flight then, not found in a converted file: no prewarm this session
       uint32_t trips = 0u;             // consecutive sessions that ended that way (at load)
-      bool     prewarmOff = false;     // GuardSkipTrips reached: no prewarm this session
+      bool     prewarmOff = false;     // GuardSkipTrips reached or unknownSuspects: no prewarm this session
       bool     fileDropped = false;    // GuardDropTrips reached: the file was dropped
       uint64_t journaled = 0u;         // records appended to the journal this session
       uint64_t seeded = 0u;            // entries added from the seed at load
@@ -242,6 +244,7 @@ namespace dxvk {
     uint32_t                      m_session  = 1u;
     bool                          m_readOnly = false;
     bool                          m_dirty    = false;
+    bool                          m_migrated = false;   // the file or the journal at load had staticKeySignature
     Clock::time_point             m_lastChange = Clock::now();
     Clock::time_point             m_lastWrite = Clock::now();
     Clock::time_point             m_lastLog   = Clock::now();
@@ -288,7 +291,7 @@ namespace dxvk {
     std::atomic<uint64_t> m_prewarmLogged = { 0u };
     std::atomic<uint64_t> m_invalid = { 0u }, m_boosts = { 0u };
     std::atomic<bool>     m_guardTripped = { false };
-    std::atomic<uint64_t> m_suspects = { 0u };
+    std::atomic<uint64_t> m_suspects = { 0u }, m_unknownSuspects = { 0u };
     std::atomic<bool>     m_prewarmOff = { false };
     std::atomic<bool>     m_fileDropped = { false };
     std::atomic<uint32_t> m_loadTrips = { 0u };
@@ -333,6 +336,8 @@ namespace dxvk {
     void writerMain();
     void load();
     void mergeSeed(const std::unordered_set<uint64_t>& suspects);
+    void translateSuspects(std::unordered_set<uint64_t>& suspects, const statecache::StrideMigration& migration,
+                           const std::vector<statecache::Entry>& entries, const std::vector<statecache::Entry>& journal);
     void writeSeedSkip();
     void loadShaderStore();
     void prewarmStoredShaders(const ShaderFactory& factory);

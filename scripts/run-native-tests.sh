@@ -283,7 +283,7 @@ python3 -I test/native/format_caps_extract.py driver "$OUT/format_caps_test.src"
 host format_caps_test -g -Wno-missing-braces -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/format_caps_test.src" test/native/format_caps_test.cpp driver/mtl/mtl_format.cpp
 host presenter_handoff_test -g -O1 -fsanitize=thread -I "$OUT/presenter_handoff_test.src" test/native/presenter_handoff_test.cpp
 python3 -I test/native/vertex_stride_extract.py driver "$OUT/vertex_stride_test.src" || exit 1
-host vertex_stride_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/vertex_stride_test.src" test/native/vertex_stride_test.cpp driver/mtl/mtl_state_cache_core.cpp
+host vertex_stride_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/vertex_stride_test.src" test/native/vertex_stride_test.cpp driver/mtl/mtl_state_cache_core.cpp driver/mtl/mtl_format.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp
 host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp
 host bitvector_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/util test/native/bitvector_test.cpp

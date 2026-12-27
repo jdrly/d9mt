@@ -145,6 +145,8 @@ recorded order.
 `vertex_stride_test` (there too, under ASan/UBSan) runs the driver's own vertex buffer binds, PSO key and argument
 table shadow against a model of the table, per app profile: which draws share a pipeline and a state cache entry,
 that a new stride at the same address is bound, and that every slot is bound the way the pipeline declares it.
+It also converts the entries recorded without `dynamicVertexStride` and requires exactly those that the same draws
+record with it.
 
 Three tests there check the counters of `CSPACK`, `HINT` and `CARRY`: `cs_profile_test` (ASan/UBSan and TSan)
 fills the driver's own chunks through the front end's emitters with `D9MT_PROFILE` off and on, and compares where
@@ -338,6 +340,8 @@ its own that a later push doesn't cancel. Its jobs:
   - `test-check-arm64ec.py` runs `scripts/check-arm64ec.py` on small made-up DLLs, one per fault it
     must find in `d3d9.dll` or in `d9mtmetal.dll`. `test-check-arm64-bridge.py` does the same for
     `scripts/check-arm64-bridge.py` and `d9mtmetal.so`.
+  - `test-merge-statecache.py` checks the seed packer (`scripts/merge-statecache.py`) and compares it
+    with the driver's own parser and stride conversion on random entries.
   - `test-cache-paths.py` checks the AIR cache's and the PSO archives' default paths for x86_64 and
     for arm64, and that `D9MT_AIR_CACHE` and `D9MT_PSO_ARCHIVE_DIR` win on both.
   - `test-arm64ec-parity.sh` builds the driver's SSE and NEON paths for x86_64 and arm64 (the latter
