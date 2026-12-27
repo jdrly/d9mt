@@ -29,8 +29,6 @@ static inline bool pso_health_enabled(const char *value) {
 
 static inline void pso_count_file(struct pso_inventory *inventory, int fd, const char *name,
                                   enum pso_outcome outcome) {
-  if (!inventory)
-    return;
   struct stat st;
   unsigned long long bytes = 0;
   if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW))
@@ -45,8 +43,6 @@ static inline void pso_count_file(struct pso_inventory *inventory, int fd, const
 
 static inline void pso_count_partition(struct pso_inventory *inventory, int basefd, const char *name,
                                        enum pso_outcome outcome) {
-  if (!inventory)
-    return;
   int fd = openat(basefd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   DIR *dir = fd >= 0 ? fdopendir(fd) : NULL;
   if (!dir) {
@@ -90,8 +86,6 @@ static inline enum pso_outcome pso_sum_outcome(bool verified, const char *want, 
     return PSO_LOADED;
   if (!have)
     return PSO_MALFORMED;
-  if (!want)
-    return PSO_BAD_SUM;
   size_t digits = strspn(want, "0123456789");
   if (!digits || digits > 20 || want[digits] != ' ' || (digits > 1 && want[0] == '0') ||
       strspn(want + digits + 1, "0123456789abcdef") != 64 || want[digits + 65])

@@ -340,7 +340,7 @@ namespace dxvk::backend {
       static_assert(sizeof(MtlPresentedRecord) == sizeof(WMTPresentRecord));
       static_assert(offsetof(MtlPresentedRecord, presentedS) == offsetof(WMTPresentRecord, presented_s));
       return MetalPresentStream_drain(m_screenStream, reinterpret_cast<WMTPresentRecord*>(out), max,
-        pending, lostNew, nullptr);
+        pending, lostNew);
     }
 
     uint64_t screenStreamId() const override { return m_screenStreamId; }

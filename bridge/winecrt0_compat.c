@@ -1,12 +1,8 @@
 #include <windows.h>
-typedef LONG NTSTATUS;
-
-typedef UINT64 unixlib_handle_t;
+#include "wineunixlib.h"
 
 #define MemoryWineUnixFuncs 1000
 
-extern NTSTATUS WINAPI __wine_unix_call(unixlib_handle_t handle,
-                                        unsigned int code, void *args);
 extern NTSTATUS WINAPI NtQueryVirtualMemory(HANDLE process, LPCVOID addr,
                                             int info_class, PVOID info,
                                             SIZE_T size, SIZE_T *ret_size);
@@ -17,25 +13,15 @@ unixlib_handle_t __wine_unixlib_handle = 0;
 
 #ifndef __arm64ec__
 
-static NTSTATUS WINAPI
-compat_dispatcher(unixlib_handle_t handle, unsigned int code, void *args) {
-  return __wine_unix_call(handle, code, args);
-}
-
 NTSTATUS (WINAPI *__wine_unix_call_dispatcher)(unixlib_handle_t,
                                                unsigned int, void *) =
-    compat_dispatcher;
+    __wine_unix_call;
 
 #else
 
 /* An arm64 Wine's ntdll exports only a pointer to its dispatcher, no __wine_unix_call. As Wine's
  * own winecrt0 does (dlls/winecrt0/unix_lib.c), branch to it from a naked function: a C call
  * through the pointer would go through the ARM64EC indirect-call check. */
-typedef struct _UNICODE_STRING {
-  USHORT Length;
-  USHORT MaximumLength;
-  PWSTR Buffer;
-} UNICODE_STRING;
 extern NTSTATUS WINAPI LdrGetDllHandle(LPCWSTR load_path, ULONG flags,
                                        const UNICODE_STRING *name,
                                        HMODULE *base);

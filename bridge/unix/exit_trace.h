@@ -47,8 +47,6 @@ static inline char *exit_number(char *out, uint64_t n, unsigned width) {
 
 static inline void exit_record(struct exit_trace *trace, uint64_t ns, unsigned pid,
                                unsigned tid, const char *event) {
-  if (!trace->lines)
-    return;
   unsigned seq = __atomic_fetch_add(&trace->next, 1u, __ATOMIC_RELAXED);
   unsigned slot = seq % EXIT_LINES;
   unsigned tag = __atomic_load_n(&trace->tags[slot], __ATOMIC_RELAXED);

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Build the forked winemetal bridge (bridge/): DXMT's winemetal + our
-# additive entries (vertex-descriptor PSO, d9mtair AIR-compile thunks).
+# additive entries (the Metal 4 calls, d9mtair AIR-compile thunks).
 #
 #   unix side : winemetal.so   (x86_64 Mach-O; links the d9mtair compile core
 #               + lean LLVM; wine unix ABI via CrossOver's ntdll.so/winemac.so)
 #   PE side   : winemetal.dll (x86_64) + winemetal32.dll (i686), builtin-marked
-#   gate      : tests/bridge_smoke.cpp (vertex-descriptor PSO + AIR parity)
+#   gate      : tests/bridge_smoke.cpp (MTL4 PSO and render pass + AIR parity)
 #
 #   ARCH=arm64: for an arm64 Wine, under names of its own so both bridges can sit in one place:
 #   d9mtmetal.so (arm64) and d9mtmetal.dll (ARM64EC, llvm-mingw) in build/bridge-arm64. Needs
 #   scripts/build-llvm-arm64.sh's LLVM.
 #
-# Mirrors scripts/build-d9mtair.sh conventions; meson flags derived from
-# upstream bridge/meson.build + bridge/unix/meson.build.
+# Mirrors scripts/build-d9mtair.sh conventions; the flags are derived from
+# upstream's meson.build files.
 set -euo pipefail
 [ $# -eq 0 ] || { echo "FATAL: unexpected argument '$1' (build-bridge.sh takes none)" >&2; exit 64; }
 V2="$(cd "$(dirname "$0")/.." && pwd)"
@@ -95,8 +95,8 @@ ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS_UNIX[@]}" \
   -c "$UNIX_CPP_SRC" -o "$OBJ/airlib_unix_renamed.o"
 
 echo "[bridge] unix $NAME.so"
-for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/dxso_stubs.c" \
-           "$BR/unix/air_cache.c" "$BR/unix/air_cache_lineage.c"; do
+for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/air_cache.c" \
+           "$BR/unix/air_cache_lineage.c"; do
   obj="$OBJ/$(basename "$src").o"
   flags=("${CFLAGS_UNIX[@]}")
   if [ "$src" = "$BR/unix/winemetal_unix.c" ]; then
@@ -143,15 +143,15 @@ ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${CFLAGS_UNIX[@]}" -c "$AIR_ID_SRC"
 
 clang++ -arch "$UNIX_ARCH" -dynamiclib \
   -o "$OUT/$NAME.so" \
-  "$OBJ/winemetal_unix.c.o" "$OBJ/dxso_stubs.c.o" "$OBJ/air_cache_lineage.c.o" "$OBJ/air_codegen_id.c.o" \
+  "$OBJ/winemetal_unix.c.o" "$OBJ/air_cache_lineage.c.o" "$OBJ/air_codegen_id.c.o" \
   "${CODEGEN_OBJS[@]}" \
   -install_name "@rpath/$NAME.so" \
   -Wl,-exported_symbols_list,"$OUT/exports.list" \
-  -Wl,-U,_NtSetEvent -Wl,-U,_macdrv_get_metal_layer \
+  -Wl,-U,_macdrv_get_metal_layer \
   -undefined dynamic_lookup \
   -weak_framework CoreFoundation -weak_framework Metal \
   -weak_framework Foundation -weak_framework CoreGraphics \
-  -weak_framework QuartzCore -weak_framework ColorSync -weak_framework Cocoa \
+  -weak_framework QuartzCore -weak_framework Cocoa \
   -framework MetalFX \
   -lsqlite3 -lm -lpthread
 # The id the library carries is the digest of what it links.
@@ -167,8 +167,8 @@ echo "  -> $OUT/$NAME.so ($(wc -c < "$OUT/$NAME.so") bytes)"
 
 bash "$V2/scripts/build-bridge-pe.sh"
 
-# Smoke test (runs as UNIX_ARCH, needs a Metal GPU): vertex-descriptor PSO, MTL4
-# path and AIR parity with d9mtair.so, rendering the reference metallibs of the host
+# Smoke test (runs as UNIX_ARCH, needs a Metal GPU): the MTL4 path
+# and AIR parity with d9mtair.so, rendering the reference metallibs of the host
 # AIR compiler (scripts/build-air-compiler.sh, which needs LLVM 15 and a SPIRV-Cross
 # checkout). Skipped when those references can't be built;
 # SMOKE=0 skips it explicitly, SMOKE=1 makes a missing reference fatal.

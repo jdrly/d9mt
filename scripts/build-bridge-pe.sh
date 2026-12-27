@@ -25,7 +25,7 @@ if [ -f "$V2/scripts/cache-env.sh" ]; then
   d9mt_setup_ccache "$V2"
 fi
 cd "$V2"
-PE_SRC=("$BR/main.c" "$BR/winecrt0_compat.c" "$BR/winemetal_thunks.c" "$BR/airconv_thunks.c" "$BR/d9mtair_thunks.c")
+PE_SRC=("$BR/main.c" "$BR/winecrt0_compat.c" "$BR/winemetal_thunks.c" "$BR/d9mtair_thunks.c")
 
 if [ "$EC" = 1 ]; then
   T=arm64ec-w64-mingw32

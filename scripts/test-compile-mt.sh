@@ -57,8 +57,8 @@ run_pair "$OUT/compile_mt_test" "$V2/build/bridge/winemetal.so" "$OUT/work"
 echo "[compile-mt] ThreadSanitizer build of the unix side"
 TS=(-fsanitize=thread -g -O1)
 CFLAGS_UNIX=(-ObjC -arch x86_64 -I"$BR" -I"$BR/unix" -I"$V2/airlib")
-for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/dxso_stubs.c" \
-           "$BR/unix/air_cache.c" "$BR/unix/air_cache_lineage.c"; do
+for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/air_cache.c" \
+           "$BR/unix/air_cache_lineage.c"; do
   clang "${CFLAGS_UNIX[@]}" "${TS[@]}" -c "$src" -o "$OUT/$(basename "$src").tsan.o"
 done
 clang++ "${INC[@]}" "${TS[@]}" -fvisibility=hidden \
@@ -82,12 +82,12 @@ TSAN_CODEGEN=("$OUT/airlib_unix.tsan.o" "$OUT"/air_cache.c.tsan.o "$OUT"/cache.c
 python3 -I "$V2/scripts/air-codegen-id.py" --c "$OUT/air_codegen_id.tsan.c" "${TSAN_CODEGEN[@]}" >/dev/null
 clang "${CFLAGS_UNIX[@]}" -c "$OUT/air_codegen_id.tsan.c" -o "$OUT/air_codegen_id.tsan.o"
 clang++ -arch x86_64 -dynamiclib -fsanitize=thread -o "$OUT/winemetal-tsan.so" \
-  "$OUT"/winemetal_unix.c.tsan.o "$OUT"/dxso_stubs.c.tsan.o "$OUT"/air_cache_lineage.c.tsan.o \
+  "$OUT"/winemetal_unix.c.tsan.o "$OUT"/air_cache_lineage.c.tsan.o \
   "$OUT/air_codegen_id.tsan.o" "${TSAN_CODEGEN[@]}" \
   -install_name @rpath/winemetal.so -Wl,-exported_symbols_list,"$OUT/exports.list" \
-  -Wl,-U,_NtSetEvent -Wl,-U,_macdrv_get_metal_layer -undefined dynamic_lookup \
+  -Wl,-U,_macdrv_get_metal_layer -undefined dynamic_lookup \
   -weak_framework CoreFoundation -weak_framework Metal -weak_framework Foundation \
-  -weak_framework CoreGraphics -weak_framework QuartzCore -weak_framework ColorSync \
+  -weak_framework CoreGraphics -weak_framework QuartzCore \
   -weak_framework Cocoa -framework MetalFX -lsqlite3 -lm -lpthread
 clang++ "${INC[@]}" "${TS[@]}" "$BR/tests/compile_mt_test.cpp" "${DXBC_OBJS[@]}" -lpthread \
   -o "$OUT/compile_mt_test_tsan"
