@@ -1272,6 +1272,7 @@ static void testMissClasses() {
   check(Counts, [](auto& k) { k.attrCount++; });
   check(Counts, [](auto& k) { k.layoutCount++; });
   check(Strides, [](auto& k) { k.layouts[19].stride = 256; });
+  check(Strides, [](auto& k) { k.dynamicStrides = 0x8001; });
   check(Steps, [](auto& k) { k.layouts[0].stepFunction++; });
   check(Steps, [](auto& k) { k.layouts[19].pad++; });
   check(Formats, [](auto& k) { k.colors[3].pixelFormat++; });
@@ -1428,6 +1429,13 @@ static void testKeyValidator() {
     b.layouts[0].stepFunction = uint8_t(step);
     CHECK(backend::psoStateValid(b.stateBytes(), &why));
   }
+  // A dynamic stride (dynamicVertexStride): none in the layout, per vertex.
+  {
+    RenderPsoKey b = ok;
+    b.dynamicStrides = 1u;
+    b.layouts[0].stride = 0u;
+    CHECK(backend::psoStateValid(b.stateBytes(), &why));
+  }
   for (MtlFormat f : { MtlFormat::R32Float, MtlFormat::RG32Float, MtlFormat::RGBA32Float }) {
     RenderPsoKey b = ok;
     b.colors[0].pixelFormat = uint32_t(f);
@@ -1463,7 +1471,10 @@ static void testKeyValidator() {
     { "sample count 3",        "sample count", [] (RenderPsoKey& k) { k.sampleCount = 3u; } },
     { "sample count 16",       "sample count", [] (RenderPsoKey& k) { k.sampleCount = 16u; } },
     { "topology 3",            "topology or alpha to coverage", [] (RenderPsoKey& k) { k.topologyClass = 3u; } },
-    { "padding",               "padding", [] (RenderPsoKey& k) { k.padding[1] = 1u; } },
+    { "dynamic, with stride",  "dynamic stride", [] (RenderPsoKey& k) { k.dynamicStrides = 1u; } },
+    { "dynamic, constant",     "dynamic stride", [] (RenderPsoKey& k) { k.dynamicStrides = 1u; k.layouts[0].stride = 0u; k.layouts[0].stepFunction = 0u; } },
+    { "dynamic, instanced",    "dynamic stride", [] (RenderPsoKey& k) { k.dynamicStrides = 1u; k.layouts[0].stride = 0u; k.layouts[0].stepFunction = 2u; } },
+    { "dynamic, no layout",    "dynamic stride", [] (RenderPsoKey& k) { k.dynamicStrides = 1u << 9; } },
     { "alpha to coverage 2",   "topology or alpha to coverage", [] (RenderPsoKey& k) { k.alphaToCoverage = 2u; } },
     { "depth format",          "depth/stencil format", [] (RenderPsoKey& k) { k.depthFormat = uint32_t(MtlFormat::Depth32Float); } },
     { "stencil format",        "depth/stencil format", [] (RenderPsoKey& k) { k.stencilFormat = uint32_t(MtlFormat::Stencil8); } },
@@ -3499,6 +3510,8 @@ int main(int argc, char** argv) {
       execl(argv[0], argv[0], "timing", nullptr);
       g_failures++;
     }
+  } else {
+    testTimings();
   }
 
   if (g_failures) {

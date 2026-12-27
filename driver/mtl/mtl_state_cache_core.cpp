@@ -92,6 +92,8 @@ namespace dxvk::statecache {
           result[i] = field < offsetof(Layout, stepFunction) ? Strides : Steps;
         } else if (offset == offsetof(Key, attrCount) || offset == offsetof(Key, layoutCount)) {
           result[i] = Counts;
+        } else if (offset < offsetof(Key, colors)) {
+          result[i] = Strides;   // dynamicStrides
         } else if (offset >= offsetof(Key, colors) && offset < offsetof(Key, colorCount)) {
           const size_t field = (offset - offsetof(Key, colors)) % sizeof(Color);
           result[i] = field < offsetof(Color, blendEnabled) ? Formats : Blend;

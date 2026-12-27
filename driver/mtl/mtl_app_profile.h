@@ -67,6 +67,10 @@ namespace dxvk {
     // packed in their rings at 16 bytes, the alignment of the float4 the shaders read, instead of
     // 256 (D3D9ConstantBuffer::DetermineAlignment; C10). swtor: on; swg/generic: off.
     bool constUploadAlign16 = false;
+    // A per-vertex stream's stride goes to Metal with the buffer's bind instead of into the pipeline,
+    // so draws that differ only in it share one PSO and one state cache entry (psoDynamicStride,
+    // mtl_pso_key.h). swtor: on; swg/generic: off.
+    bool dynamicVertexStride = false;
   };
 
   // The fields' values of an app profile. Swg starts at Generic's defaults; a field changes there
@@ -87,6 +91,7 @@ namespace dxvk {
     p.dropUnusedDepthAttachment = swtor;
     p.foldDepthResolve    = swtor;
     p.constUploadAlign16  = swtor;
+    p.dynamicVertexStride = swtor;
     return p;
   }
 
@@ -167,6 +172,7 @@ namespace dxvk {
       { "frameFlushPacing",          p.frameFlushPacing },
       { "sceneScale",                p.sceneScale },
       { "foldDepthResolve",          p.foldDepthResolve },
+      { "dynamicVertexStride",       p.dynamicVertexStride },
     };
     std::string line = "d9mt: app profile fields:";
     const char* separator = " ";

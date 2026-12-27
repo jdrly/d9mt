@@ -47,8 +47,9 @@ namespace dxvk::backend {
     "psoAttributeFormatProduced() must list attributeFormat()'s outputs");
   static_assert(WMTBlendFactorOneMinusSource1Alpha == 18 && WMTBlendOperationMax == 4,
     "psoStateValid() blend ranges");
+  static_assert(kPsoStrideDynamic == WMTBufferLayoutStrideDynamic);
 
-  uint64_t RenderPsoKey::signature() {
+  uint64_t RenderPsoKey::signature(bool dynamicStrides) {
     // Every field and sub-field offset: a field moving inside the key, or
     // inside an attribute/layout/color record, changes the signature.
     const uint64_t layout[] = {
@@ -56,7 +57,7 @@ namespace dxvk::backend {
       offsetof(RenderPsoKey, vsCookie),    offsetof(RenderPsoKey, fsCookie),
       offsetof(RenderPsoKey, attrs),       offsetof(RenderPsoKey, layouts),
       offsetof(RenderPsoKey, attrCount),   offsetof(RenderPsoKey, layoutCount),
-      offsetof(RenderPsoKey, padding),
+      offsetof(RenderPsoKey, dynamicStrides),
       offsetof(RenderPsoKey, colors),      offsetof(RenderPsoKey, colorCount),
       offsetof(RenderPsoKey, sampleCount), offsetof(RenderPsoKey, topologyClass),
       offsetof(RenderPsoKey, alphaToCoverage),
@@ -76,7 +77,8 @@ namespace dxvk::backend {
       offsetof(PsoColorAttachment, alphaBlendOp),
       kPsoKeyMappingVersion,
     };
-    return statecache::fnv1a(layout, sizeof(layout));
+    const uint64_t h = statecache::fnv1a(layout, sizeof(layout));
+    return dynamicStrides ? statecache::fnv1a("dynamicStrides", 14u, h) : h;
   }
 
   Rc<RenderPsoCache::Entry> RenderPsoCache::Registry::adoptOrInsert(

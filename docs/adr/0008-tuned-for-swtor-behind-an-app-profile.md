@@ -107,7 +107,13 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   resolve, so the pass stores both when either must be stored. On GPUs that resolve through a resolve image, the copy out of it waits
   for the pass's end. Any other command ends the pass first;
 - `constUploadAlign16` (C10): shader constant and spec data uploads are packed at 16 bytes in their
-  rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`).
+  rings instead of 256 (`D3D9ConstantBuffer::DetermineAlignment`);
+- `dynamicVertexStride`: a per-vertex stream's stride goes to Metal with the buffer's bind
+  (`setAddress:attributeStride:atIndex:`, `MTLBufferLayoutStrideDynamic`) instead of into the
+  pipeline, so draws that differ only in it share one PSO and one state cache entry. Stride 0,
+  instance data and strides below the declaration's vertex size stay in the key
+  (`psoDynamicStride`, `driver/backend/mtl_pso_key.h`). The state cache's key signature differs
+  from the other app profiles' ([`state-cache.md`](../state-cache.md) §2).
 
 ### Update as of 2026-12-23
 
