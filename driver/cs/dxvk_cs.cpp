@@ -167,7 +167,8 @@ namespace dxvk {
       }
     }
 
-    if (synchronize) {
+    // Process exit has ended the CS thread: it executes nothing more
+    if (synchronize && likely(!this_thread::isInModuleDetachment())) {
       std::unique_lock<dxvk::mutex> lock(m_counterMutex);
 
       m_condOnSync.wait(lock, [this, queue, timeline] {
@@ -178,7 +179,7 @@ namespace dxvk {
 
 
   void DxvkCsThread::synchronize(uint64_t seq) {
-    if (seq > m_seqOrdered.load()) {
+    if (seq > m_seqOrdered.load() && likely(!this_thread::isInModuleDetachment())) {
       if (seq == SynchronizeAll)
         seq = m_queueOrdered.seqDispatch;
 

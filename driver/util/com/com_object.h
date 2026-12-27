@@ -4,6 +4,7 @@
 
 #include "com_include.h"
 
+#include "../thread.h"
 #include "../util_likely.h"
 
 namespace dxvk {
@@ -48,6 +49,10 @@ namespace dxvk {
       uint32_t refPrivate = --m_refPrivate;
       if (unlikely(!refPrivate)) {
         m_refPrivate += 0x80000000;
+        // Process exit: ExitProcess has ended every other thread, some holding a lock that a
+        // destructor would wait for forever. The object is left to the OS (#164).
+        if (unlikely(this_thread::isInModuleDetachment()))
+          return;
         delete this;
       }
     }

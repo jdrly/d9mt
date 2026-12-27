@@ -87,6 +87,10 @@ builds are tested, so a base from before the runner existed works too.
   once more, and the second run counts. `stats.txt` names it under `exit-kill-reruns`. If the
   second run draws other frames than the first, the program isn't deterministic: its line
   gets a `FAIL`, `stats.txt` names it under `rerun-differs`, and the runner exits 1.
+  The kill is wineserver's: `process_sigkill` ends the unix process about 0.48 s after its last
+  Windows thread, and until then macOS's own exit handlers run (CoreAnalytics' waits up to 0.3 s
+  for its daemon). d9mt does its exit work before that, at DLL detach. A driver that hangs at
+  detach never reaches the timer and shows as the runner's timeout (`rc=124`), not as 137.
 - `scripts/cmp-hash-runs.py` fails when a common program's frames differ (`code_mtlock` aside),
   a program is gone, head isn't clean, or head has a program not named in `--new`.
   `--allow-notclean` excuses a program only where base is unclean in the same way. With

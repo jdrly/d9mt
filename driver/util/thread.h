@@ -355,8 +355,11 @@ namespace dxvk {
 
     uint32_t get_id();
 
+    // Native tests only: set to act as a process in DLL_PROCESS_DETACH.
+    inline std::atomic<bool> g_moduleDetachment = { false };
+
     inline bool isInModuleDetachment() {
-      return false;
+      return g_moduleDetachment.load();
     }
   }
 #endif
