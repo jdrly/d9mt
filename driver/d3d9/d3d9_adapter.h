@@ -19,7 +19,6 @@ namespace dxvk {
 
     D3D9Adapter(
             D3D9InterfaceEx* pParent,
-      const D3D9ON12_ARGS*   p9On12Args,
             Rc<MtlInstance>  Instance,
             Rc<MtlAdapter>   Adapter,
             UINT             Ordinal,
@@ -95,15 +94,7 @@ namespace dxvk {
       return m_d3d9Formats->GetUnsupportedFormatInfo(Format);
     }
 
-    D3D9ON12_ARGS Get9On12Args() const {
-      return m_9On12Args;
-    }
-
-    void RefreshFormatsTable() const;
-
     bool IsExtended() const;
-
-    bool IsD3D8Compatible() const;
 
     force_inline void incRef() {
       m_refCount.fetch_add(1u);
@@ -158,7 +149,6 @@ namespace dxvk {
     uint32_t                      m_deviceId;
     std::string                   m_deviceDesc;
     std::string                   m_deviceDriver;
-    D3D9ON12_ARGS                 m_9On12Args = { };
 
     std::vector<D3DDISPLAYMODEEX>            m_modes;
     D3D9Format                               m_modeCacheFormat;

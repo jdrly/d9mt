@@ -53,8 +53,7 @@ namespace dxvk {
 
   void D3D9CommonBuffer::DemoteToBufferMode() {
     Rc<MtlBuffer> staging = CreateStagingBuffer();
-    if (unlikely(staging == nullptr || staging->mapPtr(0) == nullptr || m_allocation == nullptr
-              || m_allocation->mapPtr == nullptr)) {
+    if (unlikely(!HasBacking(staging, true))) {
       m_demotable = false;
       return;
     }
@@ -67,8 +66,6 @@ namespace dxvk {
     m_realAllocation = std::move(m_allocation);
     m_allocation     = m_stagingBuffer->storage();
     m_mapMode        = D3D9_COMMON_BUFFER_MAP_MODE_BUFFER;
-    m_demotable      = false;
-    m_seq            = 0u;
     m_uploaded       = true;
     m_dirtyRange.Clear();
   }
@@ -149,16 +146,7 @@ namespace dxvk {
   Rc<MtlBuffer> D3D9CommonBuffer::CreateBuffer() const {
     MtlBufferCreateInfo info;
     info.size      = m_desc.Size;
-    info.usage     = MtlUsage::None;
-    info.cpuAccess = MtlCpuAccess::None;
     info.requireHostMemory = true;
-
-    if (m_desc.Type == D3DRTYPE_VERTEXBUFFER) {
-      info.usage = info.usage | MtlUsage::VertexBuffer;
-    }
-    else if (m_desc.Type == D3DRTYPE_INDEXBUFFER) {
-      info.usage = info.usage | MtlUsage::IndexBuffer;
-    }
 
     if (m_mapMode == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT) {
       info.cpuAccess = MtlCpuAccess::Write;
@@ -184,7 +172,6 @@ namespace dxvk {
   Rc<MtlBuffer> D3D9CommonBuffer::CreateStagingBuffer() const {
     MtlBufferCreateInfo info;
     info.size      = m_desc.Size;
-    info.usage     = MtlUsage::Staging;
     info.cpuAccess = MtlCpuAccess::Write;
     info.category  = MtlMemCategory::VbIbStaging;
     info.requireHostMemory = true;

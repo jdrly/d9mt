@@ -114,7 +114,7 @@ namespace {
     return elapsedTicks > 0.0 ? elapsedNs / elapsedTicks : 0.0;
   }
 
-  /* The calling thread's description (SetThreadDescription, e.g. dxvk-cs) in UTF-8, or "-". */
+  /* The calling thread's description (SetThreadDescription, e.g. dxvk-cs) in UTF-8. */
   NOINSTR static void threadName(char* out, int size) {
     using GetThreadDescriptionProc = HRESULT (WINAPI *) (HANDLE, PWSTR*);
     static auto getDescription = reinterpret_cast<GetThreadDescriptionProc>(
@@ -126,8 +126,6 @@ namespace {
         out[0] = '\0';
       LocalFree(wide);
     }
-    if (!out[0])
-      std::snprintf(out, size, "-");
   }
 
   NOINSTR static void dump(ThreadState* ts, const char* when) {

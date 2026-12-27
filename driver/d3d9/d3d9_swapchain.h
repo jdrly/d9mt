@@ -27,8 +27,6 @@ namespace dxvk {
 
     uint64_t                       frameId = D3D9DeviceEx::MaxFrameLatency;
     Rc<sync::Fence>                frameLatencySignal;
-
-    uint32_t                       deviceResetCounter = 0u;
   };
 
   using D3D9SwapChainExBase = D3D9DeviceChild<IDirect3DSwapChain9Ex>;
@@ -40,8 +38,7 @@ namespace dxvk {
     D3D9SwapChainEx(
             D3D9DeviceEx*          pDevice,
             D3DPRESENT_PARAMETERS* pPresentParams,
-      const D3DDISPLAYMODEEX*      pFullscreenDisplayMode,
-            bool                   EnableLatencyTracking);
+      const D3DDISPLAYMODEEX*      pFullscreenDisplayMode);
 
     ~D3D9SwapChainEx();
 
@@ -126,11 +123,6 @@ namespace dxvk {
 
   private:
 
-    enum BindingIds : uint32_t {
-      Image = 0,
-      Gamma = 1,
-    };
-
     D3DPRESENT_PARAMETERS     m_presentParams;
     D3DGAMMARAMP              m_ramp;
 
@@ -176,9 +168,6 @@ namespace dxvk {
     bool                      m_displayRefreshRateDirty = true;
 
     bool                      m_warnedAboutGDIFallback = false;
-
-    bool                      m_latencyTracking = false;
-    Rc<MtlLatencyTracker>     m_latencyTracker = nullptr;
 
     // Hidden/minimized windows skip the present, so vsync no longer paces the
     // game; Present() then sleeps (outside the device lock) to this cadence.
@@ -231,21 +220,15 @@ namespace dxvk {
     // caps.
     bool UpdateFrameCap(uint32_t SyncInterval);
 
-    Rc<MtlPresenter> CreatePresenter(
-            HWND                Window,
-            Rc<sync::Signal>    Signal);
+    Rc<MtlPresenter> CreatePresenter(HWND Window);
 
     HRESULT CreateBackBuffers(
             uint32_t            NumBackBuffers,
             DWORD               Flags);
 
-    void DestroyLatencyTracker();
-
     void InitRamp();
 
     void UpdateTargetFrameRate(uint32_t SyncInterval);
-
-    double GetPresentMinimumDuration(uint32_t SyncInterval) const;
 
     uint32_t GetActualFrameLatency();
 
@@ -261,21 +244,11 @@ namespace dxvk {
 
     HRESULT LeaveFullscreenMode();
 
-    HRESULT ChangeDisplayMode(
-            D3DPRESENT_PARAMETERS*  pPresentParams,
-      const D3DDISPLAYMODEEX*       pFullscreenDisplayMode);
-
     HRESULT RestoreDisplayMode(HMONITOR hMonitor);
 
     void UpdatePresentRegion(const RECT* pSourceRect, const RECT* pDestRect);
 
     void UpdatePresentParameters();
-
-    MtlExtent2D GetPresentExtent();
-
-    std::string GetApiName();
-
-    bool IsDeviceReset(D3D9WindowContext* wctx);
 
     const Com<D3D9Surface, false>& GetFrontBuffer() const {
       return m_backBuffers.back();

@@ -197,7 +197,7 @@ namespace dxvk {
     std::vector<Record> records;       // of presents the stream hasn't handed out yet
     uint32_t skipFlushes = 0u;
 
-    void flushCommandList(const char*, std::nullptr_t, bool deferrable, rstats::Cause origin) {
+    void flushCommandList(const char*, bool deferrable, rstats::Cause origin) {
       CHECK(!deferrable && origin == rstats::Cause::SubmitDrawable);
       skipFlushes++;
     }

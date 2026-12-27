@@ -11,10 +11,12 @@
 //     flushDs=0.0/1.0 flushEndScene=1.0/0.0 flushTex=0.0/2.0 flushBuf=0.0/5.0 flushThrottle=0.0/0.0
 //     flushWait=0.0/0.0 flushQuery=0.0/0.0 flushPresent=1.0/0.0 flushOther=0.0/0.0 flushCapped=0.0
 //     | constVs=3100.0/2900.0 constPs=1500.0/1400.0 upVs=1500.0 upVsKiB=270.0 upVsPadKiB=6.0
-//     upPs=1500.0 upPsKiB=94.0 upPsPadKiB=12.0 upSpec=400.0 upSpecKiB=100.0 upWrap=0.40 | splitMiBSubmit=315.0 splitMiBXfer=0.0
-//     splitMiBClear=105.1 splitMiBOther=0.0 | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0
-//     clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0 | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
+//     upPs=1500.0 upPsKiB=94.0 upPsPadKiB=12.0 upSpec=400.0 upSpecKiB=100.0 upWrap=0.40
+//     | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
 //     demoted=0 readWait=0/0.00ms
+//
+// and an ELIG line with the front end's eligibility counts, ending in the split bytes and clear
+// paths (splitMiBSubmit to dsDrop below).
 //
 //   t           seconds since the first Present
 //   fps         Presents per second over the window
@@ -65,8 +67,7 @@
 //               type and the submissions still pending), or that the app profile's
 //               frameFlushPacing held back.
 //   flushCapped of the refused, those above the flush cap (the app profile's flushCap,
-//               d3d9.reproducibleCommandStream), which never flush. The tracker's
-//               estimated-cost escape never fires: d9mt passes it no cost.
+//               d3d9.reproducibleCommandStream), which never flush.
 //   constVs/Ps=writes/changed   per Present (d9mt #127): SetVertex/PixelShaderConstantF/I/B
 //               calls the device applied (not recorded into a state block), and those that
 //               changed a value (the others change nothing and upload nothing).
@@ -110,7 +111,7 @@
 //   lockStatic  of lockCs and lockGpu, the Locks of static buffers (DEFAULT pool, WRITEONLY
 //               without DYNAMIC). A Lock that needs no wait doesn't count. A buffer on the
 //               staging path (BUFFER mode: writes go to a CPU copy that Unlock uploads,
-//               flushBuf=) waits at Lock only for a pending readback (ProcessVertices)
+//               flushBuf=) waits at Lock only for a pending readback
 //   demoted     static buffers that went from direct mapping to the staging path
 //               (d9mt.writeOnlyDemoteLocks)
 //   readWait    readbacks that found the CS thread or the GPU not done (texture locks,
@@ -220,7 +221,7 @@
 // GPU time isn't reported: MTL4 command buffers have no GPUStartTime /
 // GPUEndTime (it would take MTL4CommitFeedback handlers in the bridge).
 //
-// Off (D9MT_PROFILE unset): never constructed or called. Header-only and
+// Off (D9MT_PROFILE unset): never called. Header-only and
 // dependency-free so the window logic and the format can be unit-tested
 // natively (test/native/stats_test.cpp).
 
@@ -239,9 +240,7 @@
 
 namespace dxvk::stats {
 
-  struct CompileTotals {
-    uint64_t shaders = 0u, psos = 0u, waits = 0u, waitsNs = 0u;
-  };
+  using CompileTotals = hitch::Profiler::CompileTotals;
 
   template<typename Device, typename Note>
   auto lockAndCount(Device& device, Note note) {
@@ -616,7 +615,7 @@ namespace dxvk::stats {
     };
     static_assert(sizeof(kOrigins) / sizeof(kOrigins[0]) == uint32_t(FlushOrigin::Count));
     static constexpr const char* kVerdicts[] = {
-      "AcceptExplicit", "AcceptStrong", "AcceptLowPending", "AcceptChunkDelta", "AcceptCost",
+      "AcceptExplicit", "AcceptStrong", "AcceptLowPending", "AcceptChunkDelta",
       "RefuseNoChunk", "RefuseCap", "RefuseHeld", "RefuseStrongDelta", "RefuseWeakDelta", "RefuseBacklog"
     };
     static_assert(sizeof(kVerdicts) / sizeof(kVerdicts[0]) == uint32_t(GpuFlushVerdict::Count));
@@ -628,7 +627,7 @@ namespace dxvk::stats {
         const FlushCounts::Hint& a = now.hints[o][v];
         const FlushCounts::Hint& b = last.hints[o][v];
         out.four(kOrigins[o], kVerdicts[v], a.n - b.n, a.promoted - b.promoted, a.chunks - b.chunks, a.pending - b.pending);
-        if (GpuFlushVerdict(v) <= GpuFlushVerdict::Cost)
+        if (GpuFlushVerdict(v) <= GpuFlushVerdict::ChunkDelta)
           forced -= a.n - b.n;
       }
       out.four(kOrigins[o], "Forced", forced, 0u, 0u, 0u);

@@ -3,11 +3,8 @@
 //     probability 0.5 +- 0.02, and every input bit must flip 0.5 +- 0.05 of the output bits.
 //  2. Real keys, from state cache files given as arguments (each entry's state bytes, the
 //     cookies from its shader SHA-1s): no full collision, and bucket counts (libstdc++'s
-//     hash % bucket_count, for 13, 97, 1031 and 8191 buckets) no worse than the byte-wise FNV's
-//     on the same keys or within the bound a random hash meets.
-//  3. ns per hash, old and new (information only; the window measures).
+//     hash % bucket_count, for 13, 97, 1031 and 8191 buckets) within the bound a random hash meets.
 //   pso_key_hash_test [state files...]
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -28,15 +25,6 @@ static int g_failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_failures++; } } while (0)
 
 static_assert(sizeof(RenderPsoKey) == RenderPsoKey::StateOffset + sc::KeyBytes, "state bytes = key minus cookies");
-
-// The hash before docs/pso-key-hash.md, for comparison.
-static size_t fnvHash(const RenderPsoKey& k) {
-  const uint8_t* p = reinterpret_cast<const uint8_t*>(&k);
-  uint64_t h = 0xcbf29ce484222325ull;
-  for (size_t i = 0u; i < sizeof(k); i++)
-    h = (h ^ p[i]) * 0x100000001b3ull;
-  return size_t(h ^ (h >> 32));
-}
 
 static RenderPsoKey randomKey(std::mt19937_64& rng) {
   RenderPsoKey k;
@@ -124,42 +112,20 @@ static void testRealKeys(const std::vector<RenderPsoKey>& all) {
   if (keys.size() < 50u) {
     std::printf("real keys: %zu distinct (too few for buckets; collisions only)\n", keys.size());
   }
-  std::vector<size_t> hNew, hOld;
-  for (const RenderPsoKey& k : keys) {
-    hNew.push_back(k.hash());
-    hOld.push_back(fnvHash(k));
-  }
-  const size_t collNew = keys.size() - std::set<size_t>(hNew.begin(), hNew.end()).size();
-  const size_t collOld = keys.size() - std::set<size_t>(hOld.begin(), hOld.end()).size();
-  std::printf("real keys: %zu distinct, full collisions new=%zu old=%zu\n", keys.size(), collNew, collOld);
-  CHECK(collNew == 0u);
+  std::vector<size_t> hashes;
+  for (const RenderPsoKey& k : keys)
+    hashes.push_back(k.hash());
+  const size_t collisions = keys.size() - std::set<size_t>(hashes.begin(), hashes.end()).size();
+  std::printf("real keys: %zu distinct, full collisions %zu\n", keys.size(), collisions);
+  CHECK(collisions == 0u);
   if (keys.size() < 50u)
     return;
   for (size_t m : { size_t(13u), size_t(97u), size_t(1031u), size_t(8191u) }) {
-    const double xn = chiSquare(hNew, m), xo = chiSquare(hOld, m);
+    const double chi2 = chiSquare(hashes, m);
     // A random hash: chi-square ~ (m - 1) +- sqrt(2 (m - 1)); 4 sigma.
     const double bound = double(m - 1u) + 4.0 * std::sqrt(2.0 * double(m - 1u));
-    std::printf("  buckets %5zu: chi2 new %.1f old %.1f (random-hash bound %.1f)\n", m, xn, xo, bound);
-    CHECK(xn <= std::max(xo, bound));
-  }
-}
-
-static void timing() {
-  std::mt19937_64 rng(7u);
-  std::vector<RenderPsoKey> ks;
-  for (int i = 0; i < 64; i++)
-    ks.push_back(randomKey(rng));
-  volatile size_t sink = 0u;
-  for (int pass = 0; pass < 2; pass++) {
-    const auto t0 = std::chrono::steady_clock::now();
-    size_t acc = 0u;
-    for (int r = 0; r < 20000; r++)
-      for (const RenderPsoKey& k : ks)
-        acc += pass ? fnvHash(k) : k.hash();
-    const auto t1 = std::chrono::steady_clock::now();
-    sink = sink + acc;
-    std::printf("timing: %s %.1f ns per hash (native)\n", pass ? "old byte-wise FNV" : "new word-wise",
-      double(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) / (20000.0 * 64.0));
+    std::printf("  buckets %5zu: chi2 %.1f (random-hash bound %.1f)\n", m, chi2, bound);
+    CHECK(chi2 <= bound);
   }
 }
 
@@ -172,7 +138,6 @@ int main(int argc, char** argv) {
   }
   if (!keys.empty())
     testRealKeys(keys);
-  timing();
   if (g_failures) {
     std::printf("pso_key_hash_test: %d FAILED\n", g_failures);
     return 1;

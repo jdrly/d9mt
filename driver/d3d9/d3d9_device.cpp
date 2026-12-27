@@ -1,6 +1,5 @@
 #include "d3d9_device.h"
 
-#include "d3d9_annotation.h"
 #include "d3d9_common_texture.h"
 #include "d3d9_interface.h"
 #include "d3d9_swapchain.h"
@@ -62,9 +61,7 @@ namespace dxvk {
     , m_csThread           ( dxvkDevice, dxvkDevice->createContext() )
     , m_csChunk            ( AllocCsChunk() )
     , m_submissionFence    ( new sync::Fence() )
-    , m_flushTracker       ( GetMaxFlushType() )
-    , m_d3d9On12Args       ( pAdapter->Get9On12Args() )
-    , m_d3d8Bridge         ( this ) {
+    , m_flushTracker       ( GetMaxFlushType() ) {
 
     m_dsGuard = DsDiscardGuard(m_d3d9Options.discardDepthAtPresent);
     m_flushPacer = FlushPacer(m_d3d9Options.frameFlushPacing);
@@ -80,8 +77,6 @@ namespace dxvk {
 
     if (canSWVP)
       Logger::info("D3D9DeviceEx: Using extended constant set for software vertex processing.");
-
-    m_annotation = new D3D9UserDefinedAnnotation(this);
 
     m_initializer      = new D3D9Initializer(this);
 
@@ -99,7 +94,7 @@ namespace dxvk {
 
     m_availableMemory = DetermineInitialTextureMemory();
     m_memStats = m_dxvkDevice->memoryProfile().statsInterval != 0u;
-    m_hitchMs  = hitch::thresholdFromEnv();
+    m_hitchMs  = compile_stats::hitchMs();
 
     m_stagingPool.setCapacity(m_dxvkDevice->memoryProfile().stagingBlocks);
     m_stagingMaxInFlight = MtlDeviceSize(env::is32BitHostPlatform()
@@ -123,7 +118,6 @@ namespace dxvk {
                 D3D9DeviceDirtyFlag::FFPixelShader,
                 D3D9DeviceDirtyFlag::FFViewport,
                 D3D9DeviceDirtyFlag::SharedPixelShaderData,
-                D3D9DeviceDirtyFlag::DepthBounds,
                 D3D9DeviceDirtyFlag::PointScale,
                 D3D9DeviceDirtyFlag::SpecializationEntries);
 
@@ -131,8 +125,6 @@ namespace dxvk {
 
     BindFFUbershader<D3D9ShaderType::VertexShader>();
     BindFFUbershader<D3D9ShaderType::PixelShader>();
-
-    m_unlockAdditionalFormats = m_parent->HasFormatsUnlocked();
 
     StartShaderStore();
   }
@@ -154,7 +146,7 @@ namespace dxvk {
 
     {
       ExitScope trace("cs-sync enter", "cs-sync leave");
-      ExecuteFlush(stats::FlushOrigin::Other, true);
+      ExecuteFlush(stats::FlushOrigin::Other);
       SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
     }
 
@@ -170,9 +162,6 @@ namespace dxvk {
         m_dxvkDevice->restoreLog().snapshot()));
       Logger::warn(m_xferStats.summary());
     }
-
-    if (m_annotation)
-      delete m_annotation;
 
     delete m_initializer;
 
@@ -195,12 +184,6 @@ namespace dxvk {
       *ppvObject = ref(this);
       return S_OK;
     }
-
-    if (riid == __uuidof(IDxvkD3D8Bridge)) {
-      *ppvObject = ref(&m_d3d8Bridge);
-      return S_OK;
-    }
-
 
     if (riid == __uuidof(IDirect3DDevice9Ex))
       return E_NOINTERFACE;
@@ -473,12 +456,9 @@ namespace dxvk {
       return hr;
     }
 
-    ExecuteFlush(stats::FlushOrigin::Other, true);
+    ExecuteFlush(stats::FlushOrigin::Other);
     SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
     BeginPresent();   // no hint is held until the next Present, as on a new device
-
-    if (m_d3d9Options.deferSurfaceCreation)
-      m_resetCtr++;
 
     return D3D_OK;
   }
@@ -570,7 +550,6 @@ namespace dxvk {
     desc.Discard            = FALSE;
     desc.MultiSample        = D3DMULTISAMPLE_NONE;
     desc.MultisampleQuality = 0;
-    desc.IsBackBuffer       = FALSE;
     desc.IsAttachmentOnly   = FALSE;
     desc.IsLockable         = Pool != D3DPOOL_DEFAULT
                             || (Usage & D3DUSAGE_DYNAMIC)
@@ -654,7 +633,6 @@ namespace dxvk {
     desc.Discard            = FALSE;
     desc.MultiSample        = D3DMULTISAMPLE_NONE;
     desc.MultisampleQuality = 0;
-    desc.IsBackBuffer       = FALSE;
     desc.IsAttachmentOnly   = FALSE;
     desc.IsLockable         = Pool != D3DPOOL_DEFAULT
                             || (Usage & D3DUSAGE_DYNAMIC);
@@ -717,7 +695,6 @@ namespace dxvk {
     desc.Discard            = FALSE;
     desc.MultiSample        = D3DMULTISAMPLE_NONE;
     desc.MultisampleQuality = 0;
-    desc.IsBackBuffer       = FALSE;
     desc.IsAttachmentOnly   = FALSE;
     desc.IsLockable         = Pool != D3DPOOL_DEFAULT
                             || (Usage & D3DUSAGE_DYNAMIC)
@@ -1026,7 +1003,6 @@ namespace dxvk {
     if (unlikely(srcTexInfo->IsAutomaticMip() && !dstTexInfo->IsAutomaticMip()))
       return D3DERR_INVALIDCALL;
 
-    const Rc<MtlTexture> dstImage  = dstTexInfo->GetImage();
     uint32_t srcMipLevels = srcTexInfo->IsAutomaticMip() ? 1 : srcTexInfo->Desc()->MipLevels;
     uint32_t dstMipLevels = dstTexInfo->IsAutomaticMip() ? 1 : dstTexInfo->Desc()->MipLevels;
     uint32_t arraySlices = std::min(srcTexInfo->Desc()->ArraySize, dstTexInfo->Desc()->ArraySize);
@@ -1055,9 +1031,6 @@ namespace dxvk {
     ProfApi(rstore::Api::UpdateTexture);
     for (uint32_t a = 0; a < arraySlices; a++) {
       const D3DBOX& box = srcTexInfo->GetDirtyBox(a);
-      { static int n=0; if (n++<8) Logger::info(str::format(
-          "D9MT-UPDTEX box L", box.Left, " T", box.Top, " R", box.Right,
-          " B", box.Bottom, " F", box.Front, " K", box.Back)); }
       if (box.Left >= box.Right || box.Top >= box.Bottom || box.Front >= box.Back)
         continue;
 
@@ -1154,15 +1127,11 @@ namespace dxvk {
     const MtlFormatInfo* srcFormatInfo = lookupFormatInfo(srcImage->info().format);
 
     const MtlSubresourceLayers srcSubresource = srcTexInfo->GetSubresourceFromIndex(srcFormatInfo->aspects, src->GetSubresource());
-    MtlSubresourceLayers srcSubresourceLayers = {
-      srcSubresource.aspects,
-      srcSubresource.mipLevel,
-      srcSubresource.baseLayer, 1 };
 
     EmitCs<CsFamily::Resource>([
       cBufferSlice  = std::move(dstBufferSlice),
       cImage        = srcImage,
-      cSubresources = srcSubresourceLayers,
+      cSubresources = srcSubresource,
       cLevelExtent  = srcTexExtent
     ] (MtlContext* ctx) {
       ctx->copyTextureToBuffer(cBufferSlice.buffer(), cBufferSlice.offset(),
@@ -1290,24 +1259,14 @@ namespace dxvk {
       fastPath       &=  (pDestRect->top      % dstFormatInfo->blockHeight == 0);
     }
 
-    MtlSubresourceLayers dstSubresourceLayers = {
-      dstSubresource.aspects,
-      dstSubresource.mipLevel,
-      dstSubresource.baseLayer, 1 };
-
-    MtlSubresourceLayers srcSubresourceLayers = {
-      srcSubresource.aspects,
-      srcSubresource.mipLevel,
-      srcSubresource.baseLayer, 1 };
-
     struct MtlBlitRegion {
       MtlSubresourceLayers dstSubresource;
       MtlSubresourceLayers srcSubresource;
       MtlOffset3D          dstOffsets[2];
       MtlOffset3D          srcOffsets[2];
     } blitInfo;
-    blitInfo.dstSubresource = dstSubresourceLayers;
-    blitInfo.srcSubresource = srcSubresourceLayers;
+    blitInfo.dstSubresource = dstSubresource;
+    blitInfo.srcSubresource = srcSubresource;
 
     blitInfo.dstOffsets[0] = pDestRect != nullptr
       ? MtlOffset3D{ int32_t(pDestRect->left), int32_t(pDestRect->top), 0 }
@@ -1436,7 +1395,7 @@ namespace dxvk {
             cRegion      = region
           ] (MtlContext* ctx) {
             ctx->resolveTexture(cDstImage, cSrcImage, cRegion, cSrcImage->info().format,
-              MtlResolveMode::Average, MtlResolveMode::SampleZero);
+              MtlResolveMode::Average);
           });
         } else {
           Rc<MtlTexture> resolved = srcTextureInfo->GetResolveImage();
@@ -1457,7 +1416,7 @@ namespace dxvk {
             cRegion    = region
           ] (MtlContext* ctx) {
             ctx->resolveTexture(cResolved, cSrcImage, cWhole, cSrcImage->info().format,
-              MtlResolveMode::Average, MtlResolveMode::SampleZero);
+              MtlResolveMode::Average);
             ctx->copyTexture(
               cDstImage, cRegion.dstSubresource, cRegion.dstOffset,
               cResolved, cRegion.srcSubresource, cRegion.srcOffset,
@@ -1520,7 +1479,7 @@ namespace dxvk {
           cRegion   = region
         ] (MtlContext* ctx) {
           ctx->resolveTexture(cDstImage, cSrcImage, cRegion, cSrcImage->info().format,
-            MtlResolveMode::Average, MtlResolveMode::SampleZero);
+            MtlResolveMode::Average);
         });
         srcImage = std::move(resolved);
       }
@@ -1536,8 +1495,7 @@ namespace dxvk {
       dstViewInfo.layerCount = blitInfo.dstSubresource.layerCount;
 
       MtlImageViewKey srcViewInfo;
-      srcViewInfo.viewType = blitInfo.srcSubresource.layerCount > 1u
-        ? MtlTextureViewType::e2DArray : MtlTextureViewType::e2D;
+      srcViewInfo.viewType = MtlTextureViewType::e2D;
       srcViewInfo.usage = MtlTextureUsageShaderRead;
       srcViewInfo.format = srcImage->info().format;
       srcViewInfo.aspects = blitInfo.srcSubresource.aspects;
@@ -1677,13 +1635,9 @@ namespace dxvk {
         return D3DERR_INVALIDCALL;
       ProfXfer(xfer::FillBc);
 
-      const uint32_t x1 = std::min(uint32_t(offset.x) + extent.width,  mipExtent.width);
-      const uint32_t y1 = std::min(uint32_t(offset.y) + extent.height, mipExtent.height);
-      if (uint32_t(offset.x) >= x1 || uint32_t(offset.y) >= y1)
-        return D3D_OK;
       const uint32_t bx0 = uint32_t(offset.x) / blockSize.width, by0 = uint32_t(offset.y) / blockSize.height;
-      const uint32_t bx1 = (x1 + blockSize.width - 1u) / blockSize.width;
-      const uint32_t by1 = (y1 + blockSize.height - 1u) / blockSize.height;
+      const uint32_t bx1 = (uint32_t(offset.x) + extent.width  + blockSize.width  - 1u) / blockSize.width;
+      const uint32_t by1 = (uint32_t(offset.y) + extent.height + blockSize.height - 1u) / blockSize.height;
       const uint32_t blocks = (bx1 - bx0) * (by1 - by0);
 
       ThrottleAllocation(stats::StagingUse::Fill);
@@ -1732,10 +1686,6 @@ namespace dxvk {
         cExtent     = extent,
         cClearValue = clearValue
       ] (MtlContext* ctx) {
-        MtlTextureUsage usage = MtlTextureUsageRenderTarget;
-
-        ctx->ensureTextureUsage(cImage, usage);
-
         MtlImageViewKey viewKey = { };
         viewKey.viewType = MtlTextureViewType::e2DArray;
         viewKey.format = cImage->info().format;
@@ -1948,15 +1898,14 @@ namespace dxvk {
     // Metal's depthBias is in units of r like Vulkan's (measured on Apple GPUs:
     // float depth r = 2^(exp(z)-23), i.e. 2^-24 for z in [0.5,1)). D3D9 bias is
     // absolute, so scale by 1/r of the actual Metal format; for float formats
-    // (D24S8 is backed by Depth32Float_Stencil8) use the [0.5,1) value, which
-    // is the force-unorm path. On float formats that is exact only for z in
-    // [0.5,1), so there the constant term goes into the vertex shader instead
-    // (BindDepthBias); the hardware scale stays for the paths that keep it.
+    // (D24S8 is backed by Depth32Float_Stencil8) use the [0.5,1) value. On
+    // float formats that is exact only for z in [0.5,1), so there the constant
+    // term goes into the vertex shader instead (BindDepthBias); the hardware
+    // scale stays for the paths that keep it.
     if (ds != nullptr) {
       const MtlFormat format = ds->GetCommonTexture()->GetFormatMapping().FormatColor;
-      const float rValue = GetDepthBufferRValue(format, 0, true, true);
-      // Tracked only with D9MT_DEPTH_BIAS_VS=1: off, it stays false and
-      // this function marks the depth bias exactly as it did before.
+      const float rValue = GetDepthBufferRValue(format);
+      // Tracked only with D9MT_DEPTH_BIAS_VS=1.
       const bool  isFloat = D3D9DepthBiasVsEnabled()
                          && (format == MtlFormat::Depth32Float
                           || format == MtlFormat::Depth32Float_Stencil8);
@@ -2774,7 +2723,6 @@ namespace dxvk {
           break;
 
         case D3DRS_SHADEMODE:
-          m_dirty.set(D3D9DeviceDirtyFlag::RasterizerState);
           // The PS function is chosen by the draw's effective flat.
           m_boundPs = nullptr;
           break;
@@ -2832,22 +2780,8 @@ namespace dxvk {
 
         case D3DRS_ADAPTIVETESS_X:
         case D3DRS_ADAPTIVETESS_Z:
-        case D3DRS_ADAPTIVETESS_W: {
-          const uint32_t vendorId = m_adapter->GetVendorId();
-
-          const bool nvdbEnabled = vendorId == nvidiaVendorId && IsNVDepthBoundsTestEnabled();
-
-          if (nvdbEnabled || m_nvdbEnabled) {
-            m_dirty.set(D3D9DeviceDirtyFlag::DepthBounds);
-
-            if (likely(IsZTestEnabled()))
-              m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
-
-            if (State == D3DRS_ADAPTIVETESS_X && nvdbEnabled != m_nvdbEnabled)
-              m_nvdbEnabled = nvdbEnabled;
-          }
+        case D3DRS_ADAPTIVETESS_W:
           break;
-        }
 
         default:
           static bool s_errorShown[256];
@@ -3303,7 +3237,7 @@ namespace dxvk {
       StartIndex = 0u;
     }
 
-    hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO && !isFan, true);
+    hr = PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO && !isFan);
     if (unlikely(FAILED(hr)))
       return hr;
 
@@ -3380,7 +3314,6 @@ namespace dxvk {
 
     EmitCs<CsFamily::Draw>([this,
       cBufferSlice  = std::move(upSlice.slice),
-      cPrimType     = PrimitiveType,
       cStride       = VertexStreamZeroStride,
       cVertexCount  = vertexCount
     ](MtlContext* ctx) mutable {
@@ -3424,7 +3357,7 @@ namespace dxvk {
     if (unlikely(!PrimitiveCount || !NumVertices))
       return D3D_OK;
 
-    HRESULT hr = PrepareDraw(PrimitiveType, false, false, true);
+    HRESULT hr = PrepareDraw(PrimitiveType, false, false);
     if (unlikely(FAILED(hr)))
       return hr;
 
@@ -3459,19 +3392,15 @@ namespace dxvk {
     EmitCs<CsFamily::Draw>([this,
       cVertexSize   = vertexBufferSize,
       cBufferSlice  = std::move(upSlice.slice),
-      cPrimType     = PrimitiveType,
-      cPrimCount    = PrimitiveCount,
       cIndexCount   = indexCount,
       cStride       = VertexStreamZeroStride,
       cInstanceCount = GetInstanceCount(),
       cIndexType    = DecodeIndexType(
                         static_cast<D3D9Format>(IndexDataFormat))
     ](MtlContext* ctx) {
-      auto drawInfo = GenerateDrawInfo(cPrimType, cPrimCount, cInstanceCount);
-
       MtlDrawIndexedArgs draw = { };
       draw.indexCount    = cIndexCount;
-      draw.instanceCount = drawInfo.instanceCount;
+      draw.instanceCount = (m_iaState.streamsInstanced & m_iaState.streamsUsed) ? cInstanceCount : 1u;
 
       ctx->bindVertexBuffer(0, cBufferSlice.subSlice(0, cVertexSize), cStride);
       ctx->bindIndexBuffer(cBufferSlice.subSlice(cVertexSize, cBufferSlice.length() - cVertexSize), cIndexType);
@@ -3511,97 +3440,11 @@ namespace dxvk {
         return D3DERR_INVALIDCALL;
     }
 
-    if (!SupportsSWVP()) {
-      static bool s_errorShown = false;
+    // No software vertex processing: the destination buffer keeps its contents.
+    static bool s_errorShown = false;
 
-      if (!std::exchange(s_errorShown, true))
-        Logger::err("D3D9DeviceEx::ProcessVertices: SWVP emu unsupported (vertexPipelineStoresAndAtomics)");
-
-      return D3D_OK;
-    }
-
-    if (unlikely(!VertexCount))
-      return D3D_OK;
-
-    D3D9CommonBuffer* dst  = static_cast<D3D9VertexBuffer*>(pDestBuffer)->GetCommonBuffer();
-    D3D9VertexDecl*   decl = static_cast<D3D9VertexDecl*>  (pVertexDecl);
-
-    bool dynamicSysmemVBOs;
-    uint32_t firstIndex     = 0;
-    int32_t baseVertexIndex = 0;
-    HRESULT hr = UploadPerDrawData(
-      SrcStartIndex,
-      VertexCount,
-      firstIndex,
-      0,
-      baseVertexIndex,
-      &dynamicSysmemVBOs,
-      nullptr,
-      nullptr
-    );
-    if (unlikely(FAILED(hr)))
-      return hr;
-
-    hr = PrepareDraw(D3DPT_FORCE_DWORD, !dynamicSysmemVBOs, false);
-    if (unlikely(FAILED(hr)))
-      return hr;
-
-    if (decl == nullptr) {
-      DWORD FVF = dst->Desc()->FVF;
-
-      auto iter = m_fvfTable.find(FVF);
-
-      if (iter == m_fvfTable.end()) {
-        decl = new D3D9VertexDecl(this, FVF);
-        m_fvfTable.insert(std::make_pair(FVF, decl));
-      }
-      else
-        decl = iter->second.ptr();
-    }
-
-    D3D9CompactVertexElements elements;
-    for (const D3DVERTEXELEMENT9& element : decl->GetElements()) {
-      elements.emplace_back(element);
-    }
-
-    uint32_t dstSliceOffset = DestIndex * decl->GetSize(0);
-    uint32_t dstSliceLength = VertexCount * decl->GetSize(0);
-
-    EmitCs<CsFamily::Resource>([this,
-      cVertexElements = std::move(elements),
-      cVertexCount    = VertexCount,
-      cStartIndex     = SrcStartIndex,
-      cInstanceCount  = GetInstanceCount(),
-      cBufferSlice    = dst->GetBufferSlice<D3D9_COMMON_BUFFER_TYPE_REAL>(dstSliceOffset, dstSliceLength)
-    ](MtlContext* ctx) mutable {
-      (void) ctx;
-      (void) cVertexElements; (void) cVertexCount; (void) cStartIndex;
-      (void) cInstanceCount;  (void) cBufferSlice;
-      Logger::warn("D3D9DeviceEx::ProcessVertices: SWVP stream-out unimplemented on Metal (PHASE-E)");
-    });
-
-    if (m_state.pixelShader != nullptr) {
-      BindShader<D3D9ShaderType::PixelShader>(
-        GetCommonShader(m_state.pixelShader));
-    } else {
-      m_dirty.set(D3D9DeviceDirtyFlag::FFPixelShader);
-      BindFFUbershader<D3D9ShaderType::PixelShader>();
-    }
-
-    if (dst->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_BUFFER) {
-      EmitCs<CsFamily::Resource>([
-        cSrcBuffer = dst->GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>(),
-        cDstBuffer = dst->GetBuffer<D3D9_COMMON_BUFFER_TYPE_MAPPING>(),
-        cOffset    = dstSliceOffset,
-        cCopySize  = dstSliceLength
-      ](MtlContext* ctx) {
-        ctx->copyBuffer(cDstBuffer, cOffset, cSrcBuffer, cOffset, cCopySize);
-      });
-    }
-
-    dst->SetNeedsReadback(true);
-    TrackBufferMappingBufferSequenceNumber(dst);
-    TrackDirectBufferUses(false);
+    if (!std::exchange(s_errorShown, true))
+      Logger::warn("D3D9DeviceEx::ProcessVertices: not implemented");
 
     return D3D_OK;
   }
@@ -3660,7 +3503,7 @@ namespace dxvk {
 
     if (unlikely(usesProgrammableVS != wasUsingProgrammableVS)) {
       if (usesProgrammableVS) {
-        BindShader<D3D9ShaderType::VertexShader>(GetCommonShader(m_state.vertexShader));
+        BindShader(GetCommonShader(m_state.vertexShader));
       } else {
         m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
         BindFFUbershader<D3D9ShaderType::VertexShader>();
@@ -3780,7 +3623,7 @@ namespace dxvk {
     const bool usesProgrammableVS = UseProgrammableVS();
 
     if (usesProgrammableVS) {
-      BindShader<D3D9ShaderType::VertexShader>(GetCommonShader(shader));
+      BindShader(GetCommonShader(shader));
     } else if (wasUsingProgrammableVS) {
       m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
       BindFFUbershader<D3D9ShaderType::VertexShader>();
@@ -4505,7 +4348,6 @@ namespace dxvk {
     desc.Discard            = FALSE;
     desc.MultiSample        = MultiSample;
     desc.MultisampleQuality = MultisampleQuality;
-    desc.IsBackBuffer       = FALSE;
     desc.IsAttachmentOnly   = TRUE;
     desc.IsLockable         = Lockable;
 
@@ -4566,7 +4408,6 @@ namespace dxvk {
     desc.Discard            = FALSE;
     desc.MultiSample        = D3DMULTISAMPLE_NONE;
     desc.MultisampleQuality = 0;
-    desc.IsBackBuffer       = FALSE;
     desc.IsAttachmentOnly   = TRUE;
     desc.IsLockable         = TRUE;
 
@@ -4644,7 +4485,6 @@ namespace dxvk {
     desc.Discard            = Discard;
     desc.MultiSample        = MultiSample;
     desc.MultisampleQuality = MultisampleQuality;
-    desc.IsBackBuffer       = FALSE;
     desc.IsAttachmentOnly   = TRUE;
     desc.IsLockable         = IsLockableDepthStencilFormat(desc.Format);
 
@@ -4731,7 +4571,7 @@ namespace dxvk {
     m_implicitSwapchain->Invalidate(pPresentationParameters->hDeviceWindow);
 
     try {
-      auto* swapchain = new D3D9SwapChainEx(this, pPresentationParameters, pFullscreenDisplayMode, false);
+      auto* swapchain = new D3D9SwapChainEx(this, pPresentationParameters, pFullscreenDisplayMode);
       *ppSwapChain = ref(swapchain);
       m_losableResourceCounter++;
     }
@@ -4911,11 +4751,6 @@ namespace dxvk {
   }
 
 
-  bool D3D9DeviceEx::SupportsSWVP() {
-    return true;
-  }
-
-
   bool D3D9DeviceEx::SupportsVCacheQuery() const {
     return m_adapter->GetVendorId() == uint32_t(MtlGpuVendor::Nvidia);
   }
@@ -4951,7 +4786,6 @@ namespace dxvk {
     if (unlikely(m_upBuffer == nullptr || size > UPBufferSize)) {
       MtlBufferCreateInfo info;
       info.size      = std::max(UPBufferSize, size);
-      info.usage     = MtlUsage::VertexBuffer | MtlUsage::IndexBuffer;
       info.cpuAccess = MtlCpuAccess::Write;
       info.category  = MtlMemCategory::UP;
       info.requireHostMemory = true;
@@ -4963,7 +4797,6 @@ namespace dxvk {
       if (size <= UPBufferSize) {
         m_upBuffer = std::move(buffer);
         m_upBufferAllocation = m_upBuffer->storage();
-        m_upBufferMapPtr = m_upBufferAllocation->mapPtr;
       } else {
         D3D9BufferSlice result;
         result.mapPtr = buffer->mapPtr(0);
@@ -4981,7 +4814,6 @@ namespace dxvk {
 
       m_upBufferOffset = 0;
       m_upBufferAllocation = slice;
-      m_upBufferMapPtr = slice->mapPtr;
 
       EmitCs<CsFamily::Resource>([
         cBuffer = m_upBuffer,
@@ -4995,7 +4827,7 @@ namespace dxvk {
 
     D3D9BufferSlice result;
     result.slice = MtlBufferSlice(m_upBuffer, m_upBufferAllocation, m_upBufferOffset, size);
-    result.mapPtr = reinterpret_cast<char*>(m_upBufferMapPtr) + m_upBufferOffset;
+    result.mapPtr = reinterpret_cast<char*>(m_upBufferAllocation->mapPtr) + m_upBufferOffset;
 
     m_upBufferOffset += alignedSize;
     return result;
@@ -5037,7 +4869,6 @@ namespace dxvk {
   // Before a charge. Counts only recorded bytes, which is what a flush signals: past the limit the
   // forced flush signals all of them, so the wait's target is always a submitted value.
   void D3D9DeviceEx::ThrottleAllocation(stats::StagingUse Use) {
-    // Memory profile: 90 MiB (30 per submission) on ultra/unlimited, as before.
     const MtlDeviceSize MaxMemoryInFlight = m_stagingMaxInFlight;
 
     const MtlDeviceSize MaxMemoryPerSubmission = MaxMemoryInFlight / 3u;
@@ -5050,7 +4881,7 @@ namespace dxvk {
       if (!force)
         ConsiderFlush(GpuFlushType::ImplicitSynchronization, stats::FlushOrigin::Throttle);
       else
-        ExecuteFlush(stats::FlushOrigin::Throttle, false);
+        ExecuteFlush(stats::FlushOrigin::Throttle);
 
       if (unlikely(hitch::g_enabled))
         m_stagingStats.counts.noteFlush(force, m_stagingMemorySignaled != signaled);
@@ -5139,12 +4970,12 @@ namespace dxvk {
         // (docs/g1-early-commit.md §4.5, §7).
         if ((m_dxvkDevice->carryOpen() || m_flushPacer.held())
          && Resource.trackingSerial() >= m_dxvkDevice->getNextSerial())
-          ExecuteFlush(stats::FlushOrigin::Wait, false);
+          ExecuteFlush(stats::FlushOrigin::Wait);
         else
           ConsiderFlush(GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::Wait);
         done = false;
       } else {
-        ExecuteFlush(stats::FlushOrigin::Wait, false);
+        ExecuteFlush(stats::FlushOrigin::Wait);
         csWaited |= SynchronizeCsThread(SequenceNumber);
         // the GPU may have retired it during the flush and the sync: then the wait returns at once
         gpuBlocked = counted && m_dxvkDevice->isResourceInUse(Resource);
@@ -5181,10 +5012,6 @@ namespace dxvk {
     if (FormatInfo != nullptr) {
       elementSize = FormatInfo->elementSize;
       MtlExtent3D blockSize = util::formatBlockSize(FormatInfo);
-      if (unlikely(FormatInfo->flags & MtlFormatFlagMultiPlane)) {
-        elementSize = FormatInfo->planes[0].elementSize;
-        blockSize = { FormatInfo->planes[0].blockWidth, FormatInfo->planes[0].blockHeight, 1u };
-      }
 
       offsets[0] = offsets[0] / blockSize.depth;
       offsets[1] = offsets[1] / blockSize.height;
@@ -5347,7 +5174,7 @@ namespace dxvk {
             region.extent         = cMainImage->mipLevelExtent(cSubresource.mipLevel);
 
             ctx->resolveTexture(cResolveImage, cMainImage, region, format,
-              MtlResolveMode::Average, MtlResolveMode::SampleZero);
+              MtlResolveMode::Average);
           });
         }
 
@@ -5381,15 +5208,8 @@ namespace dxvk {
       pLockedBox->RowPitch   = align(std::max(desc.Width >> MipLevel, 1u), 4);
       pLockedBox->SlicePitch = pLockedBox->RowPitch * std::max(desc.Height >> MipLevel, 1u);
     }
-    else if (likely(!(formatInfo->flags & MtlFormatFlagMultiPlane))) {
+    else {
       pLockedBox->RowPitch   = align(formatInfo->elementSize * blockCount.width, 4);
-      pLockedBox->SlicePitch = pLockedBox->RowPitch * blockCount.height;
-    } else {
-      auto plane = &formatInfo->planes[0];
-      uint32_t planeElementSize = plane->elementSize;
-      MtlExtent3D planeBlockSize = { plane->blockWidth, plane->blockHeight, 1u };
-      MtlExtent3D blockCount  = util::computeBlockCount(levelExtent, planeBlockSize);
-      pLockedBox->RowPitch   = align(planeElementSize * blockCount.width, 4);
       pLockedBox->SlicePitch = pLockedBox->RowPitch * blockCount.height;
     }
 
@@ -5585,7 +5405,6 @@ namespace dxvk {
       };
       SrcExtent.width += SrcOffset.x - alignedSrcOffset.x;
       SrcExtent.height += SrcOffset.y - alignedSrcOffset.y;
-      SrcExtent.depth += SrcOffset.z - alignedSrcOffset.z;
       MtlExtent3D extentBlockCount = util::computeBlockCount(SrcExtent, util::formatBlockSize(formatInfo));
       MtlExtent3D alignedExtent = util::computeBlockExtent(extentBlockCount, util::formatBlockSize(formatInfo));
 
@@ -5852,9 +5671,6 @@ namespace dxvk {
     auto srcSlice = pResource->GetMappedSlice();
 
     D3D9Range& range = pResource->DirtyRange();
-
-    if (unlikely(srcSlice == nullptr || srcSlice->mapPtr == nullptr))
-      return D3DERR_OUTOFVIDEOMEMORY;
 
     D3D9BufferSlice slice = AllocStagingBuffer(range.max - range.min);
     if (unlikely(slice.mapPtr == nullptr)) {
@@ -6194,21 +6010,6 @@ namespace dxvk {
   }
 
 
-  const D3D9ConstantBufferCopy* D3D9DeviceEx::GetOrCreateConstantLayout(
-          D3D9ConstantBufferLayout  FloatLayout,
-          D3D9ConstantBufferLayout  IntLayout,
-          D3D9ConstantBufferLayout  BoolLayout) {
-    std::lock_guard lock(m_constantLayoutMutex);
-
-    auto entry = m_constantLayouts.emplace(
-      std::move(FloatLayout),
-      std::move(IntLayout),
-      std::move(BoolLayout));
-
-    return &(*entry.first);
-  }
-
-
   void D3D9DeviceEx::InjectCsChunk(
           DxvkCsChunkRef&&            Chunk,
           bool                        Synchronize) {
@@ -6240,7 +6041,7 @@ namespace dxvk {
 
     GpuFlushDecision decision;
     const bool held  = m_flushPacer.hold(FlushType, Origin);
-    const bool flush = !held && m_flushTracker.considerFlush(FlushType, chunkId, submissionId, 0u,
+    const bool flush = !held && m_flushTracker.considerFlush(FlushType, chunkId, submissionId,
       unlikely(hitch::g_enabled) ? &decision : nullptr);
 
     if (unlikely(hitch::g_enabled)) {
@@ -6250,7 +6051,7 @@ namespace dxvk {
     }
 
     if (flush)
-      ExecuteFlush(Origin, false, AllowDefer);
+      ExecuteFlush(Origin, AllowDefer);
     else if (unlikely(hitch::g_enabled))
       m_flushCounts.noteRefused(Origin, FlushType > GetMaxFlushType());
   }
@@ -6292,16 +6093,16 @@ namespace dxvk {
 
     const uint64_t nowNs = hitch::nowNs();
     uint64_t frame = 0u;
-    hitch::FrameStats stats, every;
+    hitch::FrameStats every;
     if (m_hitch.endFrame(nowNs, compile,
-          dispatched > executed ? dispatched - executed : 0u, m_hitchMs, frame, stats, &every)) {
+          dispatched > executed ? dispatched - executed : 0u, m_hitchMs, frame, every)) {
       // the wall clock and the presenter's state: a hitch at a Space switch (the window left the
       // screen) tells itself apart from one on screen
       uint64_t vis = ~0ull;
       bool stalled = false;
       if (m_mostRecentlyUsedSwapchain == nullptr || !m_mostRecentlyUsedSwapchain->PresenterState(&vis, &stalled))
         vis = ~0ull;
-      Logger::warn(hitch::formatHitch(frame, stats) + hitch::stampSuffix(wallClockStamp(), vis, stalled));
+      Logger::warn(hitch::formatHitch(frame, every) + hitch::stampSuffix(wallClockStamp(), vis, stalled));
     }
 
     // PACE: the device's blocked time, from any thread (these don't nest in each other, nor in the
@@ -6325,11 +6126,6 @@ namespace dxvk {
     }
 
     if (m_statsWindow.addFrame(nowNs)) {
-      stats::CompileTotals ct;
-      ct.shaders = compile.shaders;
-      ct.psos    = compile.psos;
-      ct.waits   = compile.waits;
-      ct.waitsNs = compile.waitsNs;
       stats::Extra extra;
       extra.allocBytes = m_dxvkDevice->allocatedBytes();
       extra.att = !m_dxvkDevice->memoryProfile().attachmentOpt ? "off"
@@ -6351,7 +6147,7 @@ namespace dxvk {
         lw = m_lockWaits;
       }
       const double t = m_statsWindow.seconds(nowNs);
-      auto lines = m_statsWindow.take(nowNs, rs, ct, extra, fc, cc, lw);
+      auto lines = m_statsWindow.take(nowNs, rs, compile, extra, fc, cc, lw);
       Logger::warn(lines.stats + hitch::stampSuffix(wallClockStamp()));
       Logger::warn(lines.elig);
       for (const std::string& line : lines.causes)
@@ -6638,7 +6434,7 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::ExecuteFlush(stats::FlushOrigin Origin, bool Synchronize9On12, bool Deferrable) {
+  void D3D9DeviceEx::ExecuteFlush(stats::FlushOrigin Origin, bool Deferrable) {
     D3D9DeviceLock lock = LockDevice();
 
     if (unlikely(hitch::g_enabled))
@@ -6654,24 +6450,21 @@ namespace dxvk {
     EmitCs<CsFamily::Control, false>([
       cSubmissionFence  = m_submissionFence,
       cSubmissionId     = submissionId,
-      cSubmissionStatus = Synchronize9On12 ? &m_submitStatus : nullptr,
       cStagingBufferFence = m_stagingBufferFence,
       cStagingBufferAllocated = m_stagingMemorySignaled,
-      cDeferrable = Deferrable && !Synchronize9On12,
+      cDeferrable = Deferrable,
       cOrigin     = stats::submitCause(Origin)
     ] (MtlContext* ctx) {
       ctx->signal(cSubmissionFence, cSubmissionId);
       ctx->signal(cStagingBufferFence, cStagingBufferAllocated);
-      ctx->flushCommandList(nullptr, cSubmissionStatus, cDeferrable, cOrigin);
+      ctx->flushCommandList(nullptr, cDeferrable, cOrigin);
     });
 
     FlushCsChunk(Origin == stats::FlushOrigin::Present ? CsDispatch::Present : CsDispatch::Flush);
 
     m_flushSeqNum = m_csSeqNum;
     m_flushTracker.notifyFlush(m_flushSeqNum, submissionId);
-    m_flushDeferPending.store(Deferrable && !Synchronize9On12, std::memory_order_release);
-
-    (void) Synchronize9On12;
+    m_flushDeferPending.store(Deferrable, std::memory_order_release);
 
     m_initializer->NotifyContextFlush();
   }
@@ -6679,39 +6472,15 @@ namespace dxvk {
 
   void D3D9DeviceEx::Flush(stats::FlushOrigin Origin) {
     D3D9DeviceLock lock = LockDevice();
-    ExecuteFlush(Origin, false);
+    ExecuteFlush(Origin);
   }
 
 
-  void D3D9DeviceEx::FlushAndSync9On12() {
-    D3D9DeviceLock lock = LockDevice();
-    ExecuteFlush(stats::FlushOrigin::Other, true);
-  }
-
-
-  void D3D9DeviceEx::BeginFrame(Rc<MtlLatencyTracker> LatencyTracker, uint64_t FrameId) {
+  void D3D9DeviceEx::EndFrame() {
     D3D9DeviceLock lock = LockDevice();
 
-    EmitCs<CsFamily::Control, false>([
-      cTracker = std::move(LatencyTracker),
-      cFrameId = FrameId
-    ] (MtlContext* ctx) {
-      if (cTracker && cTracker->needsAutoMarkers())
-        ctx->beginLatencyTracking(cTracker, cFrameId);
-    });
-  }
-
-
-  void D3D9DeviceEx::EndFrame(Rc<MtlLatencyTracker> LatencyTracker) {
-    D3D9DeviceLock lock = LockDevice();
-
-    EmitCs<CsFamily::Control, false>([
-      cTracker = std::move(LatencyTracker)
-    ] (MtlContext* ctx) {
+    EmitCs<CsFamily::Control, false>([] (MtlContext* ctx) {
       ctx->endFrame();
-
-      if (cTracker && cTracker->needsAutoMarkers())
-        ctx->endLatencyTracking(cTracker);
     });
   }
 
@@ -6891,46 +6660,15 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::EmitFeedbackLoopBarriers() {
-    struct {
-      uint8_t RT : 1;
-      uint8_t DS : 1;
-    } hazardState;
-    hazardState.RT = m_textureSlotTracking.unresolvableHazardRT != 0;
-    hazardState.DS = m_textureSlotTracking.unresolvableHazardDS != 0;
-
-    EmitCs<CsFamily::Target>([
-      cHazardState = hazardState
-    ](MtlContext* ctx) {
-      MtlStageMask   srcStages = 0u;
-      MtlBarrierScope srcScope = 0u;
-
-      if (cHazardState.RT != 0) {
-        srcStages |= MtlStageFragment;
-        srcScope  |= MtlScopeRenderTgt;
-      }
-      if (cHazardState.DS != 0) {
-        srcStages |= MtlStageFragment;
-        srcScope  |= MtlScopeRenderTgt;
-      }
-
-      ctx->emitGraphicsBarrier(
-        srcStages, srcScope,
-        MtlStageFragment, MtlScopeTextures);
+    EmitCs<CsFamily::Target>([] (MtlContext* ctx) {
+      ctx->emitGraphicsBarrier();
     });
 
     for (uint32_t samplerIdx : bit::BitMask(m_textureSlotTracking.unresolvableHazardRT | m_textureSlotTracking.unresolvableHazardDS)) {
       auto tex = GetCommonTexture(m_state.textures[samplerIdx]);
 
-      if (unlikely(!tex->MarkTransitionedToHazardLayout())) {
-        EmitCs<CsFamily::Target>([
-          cImage  = tex->GetImage()
-        ] (MtlContext* ctx) mutable {
-          MtlTextureUsage usage = MtlTextureUsageRenderTarget | MtlTextureUsageShaderRead;
-          ctx->ensureTextureUsage(std::move(cImage), usage);
-        });
-
+      if (unlikely(!tex->MarkTransitionedToHazardLayout()))
         m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
-      }
     }
   }
 
@@ -7198,7 +6936,6 @@ namespace dxvk {
 
     auto allocate = [this](D3D9Surface* surface, Com<D3D9Surface, false>& shadow) {
       auto desc = *surface->GetCommonTexture()->Desc();
-      desc.IsBackBuffer = false;
       desc.IsLockable = false;
       desc.ImageUsage &= ~MtlTextureUsageShaderWrite;
       desc.sceneExtent = m_scene.scaled;
@@ -7538,8 +7275,6 @@ namespace dxvk {
                           NormalizeFactor(mode.alphaDstFactor()), mode.alphaBlendOp());
         }
 
-        mode.normalize();
-
         ctx->setBlendMode(i, mode);
       }
     });
@@ -7626,10 +7361,6 @@ namespace dxvk {
     state.setDepthClip(!(m_dbg.flags & d9mtdbg::DepthClamp));
     state.setFrontFace(MtlWinding::Clockwise);
     state.setPolygonMode(DecodeFillMode(D3DFILLMODE(rs[D3DRS_FILLMODE])));
-    state.setFlatShading(m_state.renderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT);
-    state.setSampleCount(m_state.renderStates[D3DRS_MULTISAMPLEANTIALIAS]
-      ? uint32_t(0u)
-      : uint32_t(1u));
 
     EmitCs<CsFamily::State>([
       cState  = state
@@ -7790,8 +7521,6 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::BindSampler(DWORD Sampler) {
-    m_samplerBindCount++;
-
     const D3D9CommonTexture* tex = GetCommonTexture(m_state.textures[Sampler]);
 
     EmitCs<CsFamily::Texture>([this,
@@ -7799,14 +7528,13 @@ namespace dxvk {
       cState      = D3D9SamplerInfo(m_state.samplerStates[Sampler]),
       cIsCube     = tex && tex->IsCube(),
       cIsMultiMip = tex && (tex->Desc()->MipLevels > 1u),
-      cIsDepth    = bool(m_textureSlotTracking.depth & (1u << Sampler)),
-      cBindId     = m_samplerBindCount
+      cIsDepth    = bool(m_textureSlotTracking.depth & (1u << Sampler))
     ] (MtlContext* ctx) {
       MtlSamplerKey key = { };
 
       key.minFilter = DecodeFilter(cState.minFilter);
       key.magFilter = DecodeFilter(cState.magFilter);
-      key.mipMode   = MtlSamplerMipMode(DecodeMipFilter(cState.mipFilter));
+      key.mipMode   = DecodeMipFilter(cState.mipFilter);
 
       if (cIsCube) {
         key.addressU = key.addressV = key.addressW = MtlSamplerAddressMode::ClampToEdge;
@@ -7849,8 +7577,6 @@ namespace dxvk {
 
       auto [stage, slot] = D3D9ShaderResourceMapping::getTextureSlotInfo(cSlot);
       ctx->bindSampler(stage, slot, m_dxvkDevice->createSampler(key));
-
-      (void) cBindId;
     });
   }
 
@@ -7902,8 +7628,6 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::UndirtySamplers(uint32_t mask) {
-    EnsureSamplerLimit();
-
     for (uint32_t i : bit::BitMask(mask))
       BindSampler(i);
 
@@ -7946,26 +7670,13 @@ namespace dxvk {
   }
 
 
-  D3D9DrawInfo D3D9DeviceEx::GenerateDrawInfo(
-          D3DPRIMITIVETYPE PrimitiveType,
-          UINT             PrimitiveCount,
-          UINT             InstanceCount) {
-    D3D9DrawInfo drawInfo;
-    drawInfo.vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
-    drawInfo.instanceCount = (m_iaState.streamsInstanced & m_iaState.streamsUsed)
-      ? InstanceCount
-      : 1u;
-    return drawInfo;
-  }
-
-
   uint32_t D3D9DeviceEx::GetInstanceCount() const {
     uint32_t instanceCount = std::max(m_state.streamFreq[0] & 0x7FFFFFu, 1u);
     return m_vbSlotTracking.instanced ? instanceCount : 1u;
   }
 
 
-  bool D3D9DeviceEx::EffectiveFlatShading(D3DPRIMITIVETYPE PrimitiveType, bool Indexed) {
+  bool D3D9DeviceEx::EffectiveFlatShading(D3DPRIMITIVETYPE PrimitiveType) {
     if (likely(m_state.renderStates[D3DRS_SHADEMODE] != D3DSHADE_FLAT))
       return false;
 
@@ -7981,9 +7692,7 @@ namespace dxvk {
         return true;
       // Triangle fans stay Gouraud: D3D9 takes fan triangle t's flat values
       // from vertex t+1, Metal from the first vertex of the expanded
-      // (0, t+1, t+2), the hub. Non-indexed fans join the list with the fan
-      // index rotation (t+1, t+2, 0) (#170); indexed fans would need it in their
-      // expansion (d3d9_fan_indices.h).
+      // (0, t+1, t+2), the hub.
       case D3DPT_TRIANGLEFAN:
       default:
         return false;
@@ -7991,7 +7700,7 @@ namespace dxvk {
   }
 
 
-  HRESULT D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO, bool Indexed) {
+  HRESULT D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO) {
     if (unlikely(hitch::g_enabled)) {
       ProfApi(rstore::Api::Draw);
       if (PrimitiveType != D3DPT_FORCE_DWORD)
@@ -8145,7 +7854,7 @@ namespace dxvk {
         m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
     }
 
-    const bool drawFlat = EffectiveFlatShading(PrimitiveType, Indexed);
+    const bool drawFlat = EffectiveFlatShading(PrimitiveType);
     BindProgrammablePixelShaderLinkage(drawFlat);
 
     uint32_t nullOrUnusedMask = ~usedSamplerMask | ~usedTextureMask;
@@ -8183,30 +7892,6 @@ namespace dxvk {
       }
     }
 
-    if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::DepthBounds))) {
-      m_dirty.clr(D3D9DeviceDirtyFlag::DepthBounds);
-
-      MtlDepthBounds db = { };
-      db.minDepth = 0.0f;
-      db.maxDepth = 1.0f;
-
-      if (m_nvdbEnabled) {
-        db.minDepth = std::clamp(bit::cast<float>(m_state.renderStates[D3DRS_ADAPTIVETESS_Z]), 0.0f, 1.0f);
-        db.maxDepth = std::clamp(bit::cast<float>(m_state.renderStates[D3DRS_ADAPTIVETESS_W]), 0.0f, 1.0f);
-
-        if (db.maxDepth < db.minDepth) {
-          db.minDepth = 0.0f;
-          db.maxDepth = 1.0f;
-        }
-      }
-
-      EmitCs<CsFamily::State>([
-        cDepthBounds = db
-      ] (MtlContext* ctx) {
-        ctx->setDepthBounds(cDepthBounds);
-      });
-    }
-
     if (m_dirty.test(D3D9DeviceDirtyFlag::SpecializationEntries) && unlikely(!BindSpecConstants()))
       return D3DERR_OUTOFVIDEOMEMORY;
 
@@ -8236,25 +7921,14 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::EnsureSamplerLimit() {
-  }
-
-
-  template <D3D9ShaderType ShaderStage>
   void D3D9DeviceEx::BindShader(
   const D3D9CommonShader*                 pShaderModule) {
-    if (ShaderStage == D3D9ShaderType::PixelShader)
-      m_boundPs = nullptr;
-
     auto shader = pShaderModule->GetShader();
-
 
     EmitCs<CsFamily::Shader>([
       cShader = std::move(shader)
     ] (MtlContext* ctx) mutable {
-      constexpr MtlShaderStage stage = ShaderStage == D3D9ShaderType::VertexShader
-        ? MtlShaderStage::Vertex : MtlShaderStage::Fragment;
-      ctx->bindShader(stage, std::move(cShader));
+      ctx->bindShader(MtlShaderStage::Vertex, std::move(cShader));
     });
   }
 
@@ -8520,7 +8194,7 @@ namespace dxvk {
     pQuery->NotifyEnd();
     if (unlikely(pQuery->IsEvent())) {
       pQuery->IsStalling()
-        ? ExecuteFlush(stats::FlushOrigin::Query, false)
+        ? ExecuteFlush(stats::FlushOrigin::Query)
         : ConsiderFlush(GpuFlushType::ImplicitStrongHint, stats::FlushOrigin::Query);
     } else if (pQuery->IsStalling()) {
       ConsiderFlush(GpuFlushType::ImplicitWeakHint, stats::FlushOrigin::Query);
@@ -8662,16 +8336,21 @@ namespace dxvk {
     const uint32_t intConstantCount   = analysis.GetImmediateConstants().intCount;
     const uint32_t boolConstantCount  = analysis.GetImmediateConstants().boolCount;
 
+    std::array<Sha1Data, 2> hashChunks = {{
+      { pShaderBytecode,  bytecodeLength },
+      { &m_shaderOptions, sizeof(m_shaderOptions) },
+    }};
+    Sha1Hash sha = Sha1Hash::compute(hashChunks.size(), hashChunks.data());
+
+    MtlShaderStage stage = ShaderType == D3D9ShaderType::PixelShader
+      ? MtlShaderStage::Fragment : MtlShaderStage::Vertex;
+    D3D9ShaderModuleKey key(stage, sha);
+
     if (!CanSWVP() && ShaderType == D3D9ShaderType::VertexShader) {
 
       if (unlikely(floatConstantCount > caps::MaxFloatConstantsVS)) {
-        std::array<Sha1Data, 2> chunks = {{
-          { pShaderBytecode,  bytecodeLength },
-          { &m_shaderOptions, sizeof(m_shaderOptions) },
-        }};
-        const std::string name = str::format("vs_",
-          D3D9ShaderModuleKey(MtlShaderStage::Vertex, Sha1Hash::compute(chunks.size(), chunks.data())).hash());
-        DebugWriteShaderAlways(name, pShaderBytecode, bytecodeLength);
+        const std::string name = str::format("vs_", key.hash());
+        DebugDumpRejectedShader(name, pShaderBytecode, bytecodeLength);
 
         if (!m_d3d9Options.allowOutOfRangeVsDefs || analysis.ReadsApiFloatConstantBeyondHw()) {
           Logger::err(str::format("CreateShaderModule: Invalid VS float constant index ", floatConstantCount,
@@ -8729,23 +8408,10 @@ namespace dxvk {
       }
     }
 
-    std::array<Sha1Data, 2> hashChunks = {{
-      { pShaderBytecode,  bytecodeLength },
-      { &m_shaderOptions, sizeof(m_shaderOptions) },
-    }};
-    Sha1Hash sha = Sha1Hash::compute(hashChunks.size(), hashChunks.data());
-
-    MtlShaderStage stage = ShaderType == D3D9ShaderType::PixelShader
-      ? MtlShaderStage::Fragment : MtlShaderStage::Vertex;
-    D3D9ShaderModuleKey key(stage, sha);
-
     D3D9CommonShader commonShader = { };
 
-    D3D9ShaderCreateInfo moduleInfo;
-    moduleInfo.shaderOptions                  = m_shaderOptions;
-
     HRESULT hr = m_shaderModules->GetShaderModule(this,
-      key, std::move(analysis), moduleInfo, pShaderBytecode, &commonShader);
+      key, std::move(analysis), m_shaderOptions, pShaderBytecode, &commonShader);
 
     if (FAILED(hr))
       return hr;
@@ -9206,8 +8872,7 @@ namespace dxvk {
       EmitCs<CsFamily::Geometry>([
         cPrimType = PrimType
       ] (MtlContext* ctx) {
-        auto iaState = DecodeInputAssemblyState(cPrimType);
-        ctx->setPrimitiveTopology(iaState.topology);
+        ctx->setPrimitiveTopology(DecodeInputAssemblyState(cPrimType));
       });
     }
   }
@@ -9314,7 +8979,7 @@ namespace dxvk {
         region.extent         = cDstImage->mipLevelExtent(cDstSubres.mipLevel);
 
         ctx->resolveTexture(cDstImage, cSrcImage, region, cSrcImage->info().format,
-          MtlResolveMode::SampleZero, MtlResolveMode::SampleZero);
+          MtlResolveMode::SampleZero);
       });
     }
 
@@ -9361,7 +9026,7 @@ namespace dxvk {
       cWhole     = whole
     ] (MtlContext* ctx) {
       ctx->resolveTexture(cResolved, cSrcImage, cWhole, cSrcImage->info().format,
-        MtlResolveMode::SampleZero, MtlResolveMode::SampleZero);
+        MtlResolveMode::SampleZero);
       ctx->copyTexture(
         cDstImage, cDstSubres, MtlOrigin { 0, 0, 0 },
         cResolved, cWhole.srcSubresource, MtlOrigin { 0, 0, 0 },
@@ -9632,7 +9297,6 @@ namespace dxvk {
 
     m_alphaTestEnabled = false;
     m_atocEnabled      = false;
-    m_nvdbEnabled      = false;
 
     m_dirty.set(D3D9DeviceDirtyFlag::PushDataShared,
                 D3D9DeviceDirtyFlag::PushDataVs,
@@ -9649,7 +9313,6 @@ namespace dxvk {
   HRESULT D3D9DeviceEx::ResetSwapChain(D3DPRESENT_PARAMETERS* pPresentationParameters, D3DDISPLAYMODEEX* pFullscreenDisplayMode) {
     fatal::breadcrumb("ResetSwapChain");
     D3D9Format backBufferFmt = EnumerateFormat(pPresentationParameters->BackBufferFormat);
-    bool unlockedFormats = m_parent->HasFormatsUnlocked();
 
     Logger::info(str::format(
       "D3D9DeviceEx::ResetSwapChain:\n",
@@ -9669,7 +9332,7 @@ namespace dxvk {
       return D3DERR_INVALIDCALL;
     }
 
-    if (backBufferFmt != D3D9Format::Unknown && !unlockedFormats) {
+    if (backBufferFmt != D3D9Format::Unknown) {
       if (!IsSupportedBackBufferFormat(backBufferFmt)) {
         Logger::err(str::format("D3D9DeviceEx::ResetSwapChain: Unsupported backbuffer format: ",
           EnumerateFormat(pPresentationParameters->BackBufferFormat)));
@@ -9683,7 +9346,7 @@ namespace dxvk {
         return hr;
     }
     else {
-      m_implicitSwapchain = new D3D9SwapChainEx(this, pPresentationParameters, pFullscreenDisplayMode, true);
+      m_implicitSwapchain = new D3D9SwapChainEx(this, pPresentationParameters, pFullscreenDisplayMode);
       m_mostRecentlyUsedSwapchain = m_implicitSwapchain.ptr();
     }
 
@@ -9701,7 +9364,6 @@ namespace dxvk {
       desc.Discard            = (pPresentationParameters->Flags & D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL) != 0;
       desc.MultiSample        = pPresentationParameters->MultiSampleType;
       desc.MultisampleQuality = pPresentationParameters->MultiSampleQuality;
-      desc.IsBackBuffer       = FALSE;
       desc.IsAttachmentOnly   = TRUE;
       desc.IsLockable         = IsLockableDepthStencilFormat(desc.Format);
 
@@ -9746,7 +9408,7 @@ namespace dxvk {
     if (FAILED(hr))
       return hr;
 
-    ExecuteFlush(stats::FlushOrigin::Other, false);
+    ExecuteFlush(stats::FlushOrigin::Other);
     SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
 
     // D9MT_RT_SAMPLE (util_rt_sample.h): a sampler of this thread, the render thread. Here, the
@@ -9875,23 +9537,6 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::NotifyWindowActivated(HWND window, bool activated) {
-    D3D9DeviceLock lock = LockDevice();
-
-    if (likely(!m_d3d9Options.deviceLossOnFocusLoss || IsExtended()))
-      return;
-
-    if (activated && m_deviceLostState == D3D9DeviceLostState::Lost) {
-      Logger::info("Device not reset");
-      m_deviceLostState = D3D9DeviceLostState::NotReset;
-    } else if (!activated && m_deviceLostState != D3D9DeviceLostState::Lost && m_fullscreenWindow == window) {
-      Logger::info("Device lost");
-      m_deviceLostState = D3D9DeviceLostState::Lost;
-      m_fullscreenWindow = NULL;
-    }
-  }
-
-
   bool D3D9DeviceEx::BindSpecConstants() {
     auto& buffer = GetConstantBuffer(CbvIndex::SpecData);
     auto specCbv = buffer.AllocTyped<D3D9SpecData>(1u);
@@ -9909,8 +9554,7 @@ namespace dxvk {
   GpuFlushType D3D9DeviceEx::GetMaxFlushType() const {
     /* The app profile's flushCap (flushCapStrong; swtor: on): upstream's cap
      * on tiling GPUs. Weak hints (a full CS chunk, SetDepthStencilSurface, the DONOTWAIT poll, ...)
-     * then no longer submit, except through GpuFlushTracker's estimated-cost escape
-     * (docs/g1-early-commit.md §7). */
+     * then no longer submit (docs/g1-early-commit.md §7). */
     if (m_d3d9Options.reproducibleCommandStream)
       return GpuFlushType::ExplicitFlush;
     else if (m_d3d9Options.flushCapStrong)
@@ -9929,80 +9573,7 @@ namespace dxvk {
       return false;
     }
 
-    union d3dkmt_desc desc;
-
-    D3DKMT_QUERYRESOURCEINFO query = { };
-    query.hDevice = 0u ;
-    query.hGlobalShare = reinterpret_cast<uintptr_t>(handle);
-    query.pPrivateRuntimeData = &desc;
-    query.PrivateRuntimeDataSize = sizeof(desc);
-
-    if (D3DKMTQueryResourceInfo(&query)) {
-      Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Failed to query resource: ", handle));
-    } else if (query.PrivateRuntimeDataSize < sizeof(desc.dxgi) || query.PrivateRuntimeDataSize > sizeof(desc)) {
-      Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Unexpected size: ", query.PrivateRuntimeDataSize));
-    } else {
-      D3DDDI_OPENALLOCATIONINFO2 alloc = { };
-      D3DKMT_OPENRESOURCE open = { };
-      open.hDevice = 0u ;
-      open.hGlobalShare = reinterpret_cast<uintptr_t>(handle);
-      open.NumAllocations = 1;
-      open.pOpenAllocationInfo2 = &alloc;
-      open.pPrivateRuntimeData = &desc;
-      open.PrivateRuntimeDataSize = query.PrivateRuntimeDataSize;
-
-      if (D3DKMTOpenResource2(&open)) {
-        Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Failed to open resource: ", handle));
-      } else {
-        D3DKMT_DESTROYALLOCATION destroy = { };
-        destroy.hDevice = 0u ;
-        destroy.hResource = open.hResource;
-        D3DKMTDestroyAllocation(&destroy);
-
-        if (desc.dxgi.size != sizeof(desc.d3d9) || desc.dxgi.version != 1) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Invalid size: ",
-                                   desc.dxgi.size, " or version: ", desc.dxgi.version));
-          return false;
-        }
-        if (desc.d3d9.type != type) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Invalid type: ", desc.d3d9.type));
-          return false;
-        }
-        if (desc.d3d9.dxgi.width != textureDesc.Width || desc.d3d9.dxgi.height != textureDesc.Height) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Invalid dimensions: ", desc.d3d9.dxgi.width, "x", desc.d3d9.dxgi.height));
-          return false;
-        }
-        if (desc.d3d9.format != static_cast<D3DFORMAT>(textureDesc.Format)) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Invalid format: ", desc.d3d9.format));
-          return false;
-        }
-        if (textureDesc.Usage & ~desc.d3d9.usage) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Invalid usage: ", desc.d3d9.usage));
-          return false;
-        }
-        if (type == D3DRTYPE_TEXTURE && desc.d3d9.texture.levels != textureDesc.MipLevels) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: Invalid mip levels: ", desc.d3d9.texture.levels));
-          return false;
-        }
-
-        Logger::debug(str::format("Found D3D9 desc: ", desc.d3d9.type));
-        Logger::debug(str::format("  dxgi.width: ", desc.d3d9.dxgi.width));
-        Logger::debug(str::format("  dxgi.height: ", desc.d3d9.dxgi.height));
-        Logger::debug(str::format("  format: ", desc.d3d9.format));
-        Logger::debug(str::format("  usage: ", desc.d3d9.usage));
-        if (desc.d3d9.type == D3DRTYPE_TEXTURE) {
-          Logger::debug(str::format("  texture.width: ", desc.d3d9.texture.width));
-          Logger::debug(str::format("  texture.height: ", desc.d3d9.texture.height));
-          Logger::debug(str::format("  texture.depth: ", desc.d3d9.texture.depth));
-          Logger::debug(str::format("  texture.levels: ", desc.d3d9.texture.levels));
-        } else if (desc.d3d9.type == D3DRTYPE_SURFACE) {
-          Logger::debug(str::format("  surface.width: ", desc.d3d9.surface.width));
-          Logger::debug(str::format("  surface.height: ", desc.d3d9.surface.height));
-        }
-        return true;
-      }
-    }
-
+    Logger::warn(str::format("D3D9DeviceEx::ValidateSharedTexture: sharing is not supported: ", handle));
     return true;
   }
 
@@ -10013,66 +9584,6 @@ namespace dxvk {
     if (!(reinterpret_cast<uintptr_t>(handle) & 0xc0000000)) {
       Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: not a D3DKMT handle: ", handle));
       return false;
-    }
-
-    union d3dkmt_desc desc;
-
-    D3DKMT_QUERYRESOURCEINFO query = { };
-    query.hDevice = 0u ;
-    query.hGlobalShare = reinterpret_cast<uintptr_t>(handle);
-    query.pPrivateRuntimeData = &desc;
-    query.PrivateRuntimeDataSize = sizeof(desc);
-
-    if (D3DKMTQueryResourceInfo(&query)) {
-      Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Failed to query resource: ", handle));
-    } else if (query.PrivateRuntimeDataSize < sizeof(desc.dxgi) || query.PrivateRuntimeDataSize > sizeof(desc)) {
-      Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Unexpected size: ", query.PrivateRuntimeDataSize));
-    } else {
-      D3DDDI_OPENALLOCATIONINFO2 alloc = { };
-      D3DKMT_OPENRESOURCE open = { };
-      open.hDevice = 0u ;
-      open.hGlobalShare = reinterpret_cast<uintptr_t>(handle);
-      open.NumAllocations = 1;
-      open.pOpenAllocationInfo2 = &alloc;
-      open.pPrivateRuntimeData = &desc;
-      open.PrivateRuntimeDataSize = query.PrivateRuntimeDataSize;
-
-      if (D3DKMTOpenResource2(&open)) {
-        Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Failed to open resource: ", handle));
-      } else {
-        D3DKMT_DESTROYALLOCATION destroy = { };
-        destroy.hDevice = 0u ;
-        destroy.hResource = open.hResource;
-        D3DKMTDestroyAllocation(&destroy);
-
-        if (desc.dxgi.size != sizeof(desc.d3d9) || desc.dxgi.version != 1) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Invalid size: ",
-                                   desc.dxgi.size, " or version: ", desc.dxgi.version));
-          return false;
-        }
-        if (desc.d3d9.type != bufferDesc.Type) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Invalid type: ", desc.d3d9.type));
-          return false;
-        }
-        if (desc.d3d9.dxgi.width != bufferDesc.Size || desc.d3d9.buffer.width != bufferDesc.Size) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Invalid dimensions: ", desc.d3d9.dxgi.width, "x", desc.d3d9.dxgi.height));
-          return false;
-        }
-        if (desc.d3d9.buffer.format != static_cast<UINT>(bufferDesc.Format)) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Invalid format: ", desc.d3d9.format));
-          return false;
-        }
-        if (bufferDesc.Usage & ~desc.d3d9.usage) {
-          Logger::warn(str::format("D3D9DeviceEx::ValidateSharedBuffer: Invalid usage: ", desc.d3d9.usage));
-          return false;
-        }
-
-        Logger::debug(str::format("Found D3D9 desc: ", desc.d3d9.type));
-        Logger::debug(str::format("  dxgi.width: ", desc.d3d9.buffer.width));
-        Logger::debug(str::format("  format: ", desc.d3d9.buffer.format));
-        Logger::debug(str::format("  usage: ", desc.d3d9.usage));
-        return true;
-      }
     }
 
     return true;

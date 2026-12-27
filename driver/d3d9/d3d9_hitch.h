@@ -17,14 +17,13 @@
 // visibility d9mt last saw, WMT_VISIBILITY_*: 0x3 = visible on the active Space; "?" before
 // the first check; stalled = presents skipped for want of a drawable). A HITCH at a Space
 // switch (vis 0x2/0x0, or stalled=1 with a "no drawable" line within ~200 ms) is the window
-// leaving the screen, not a stutter on screen (lane LW, 2026-11-02).
+// leaving the screen, not a stutter on screen.
 //
 // Header-only and dependency-free so the formatting and the frame logic can
 // be unit-tested natively (test/native/hitch_test.cpp).
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -70,13 +69,6 @@ namespace dxvk::hitch {
 
   inline uint64_t nowNs() {
     return cheap_clock::steadyNs();
-  }
-
-  // D9MT_HITCH_MS, default 50.
-  inline double thresholdFromEnv() {
-    const char* v = std::getenv("D9MT_HITCH_MS");
-    double ms = v ? std::strtod(v, nullptr) : 0.0;
-    return ms > 0.0 ? ms : 50.0;
   }
 
   // One frame's numbers, already converted to ms.
@@ -201,12 +193,11 @@ namespace dxvk::hitch {
         b.aux.fetch_add(aux, std::memory_order_relaxed);
     }
 
-    // Called once per Present, after it returned. Fills `out` and returns true
-    // if the frame (Present to Present) took at least the threshold. `every`, if
-    // given, gets every frame's numbers (PACE, d3d9_pace.h).
+    // Called once per Present, after it returned. Fills `out` with the frame's numbers (PACE,
+    // d3d9_pace.h) and returns true if it (Present to Present) took at least the threshold.
+    // The first frame has no previous Present and counts as 0 ms.
     bool endFrame(uint64_t nowNanos, const CompileTotals& compile,
-                  uint64_t csBehind, double thresholdMs, uint64_t& frameOut, FrameStats& out,
-                  FrameStats* every = nullptr) {
+                  uint64_t csBehind, double thresholdMs, uint64_t& frameOut, FrameStats& out) {
       const uint64_t frame = ++m_frame;
       const double dtMs = m_lastNs ? double(nowNanos - m_lastNs) * 1e-6 : 0.0;
       m_lastNs = nowNanos;
@@ -235,19 +226,9 @@ namespace dxvk::hitch {
       s.budgetHits   = compile.budgetHits - m_compile.budgetHits;
       m_compile = compile;
 
-      // The first frame has no previous Present.
-      const bool valid = frame >= 2u;
-      if (every) {
-        *every = s;
-        if (!valid)
-          every->dtMs = 0.0;
-      }
-      if (!valid || dtMs < thresholdMs)
-        return false;
-
       frameOut = frame;
       out = s;
-      return true;
+      return dtMs >= thresholdMs;
     }
 
   private:

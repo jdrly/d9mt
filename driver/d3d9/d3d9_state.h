@@ -400,15 +400,6 @@ namespace dxvk {
   static constexpr uint32_t D3D9MaxVertexBlendTransformsHw = 8u;
   static constexpr uint32_t D3D9MaxVertexBlendTransformsSw = 256u;
 
-  enum D3D9SharedPSStages {
-    D3D9SharedPSStages_Constant,
-    D3D9SharedPSStages_BumpEnvMat0,
-    D3D9SharedPSStages_BumpEnvMat1,
-    D3D9SharedPSStages_BumpEnvLScale,
-    D3D9SharedPSStages_BumpEnvLOffset,
-    D3D9SharedPSStages_Count,
-  };
-
   struct D3D9SharedPS {
     struct Stage {
       uint32_t Constant;

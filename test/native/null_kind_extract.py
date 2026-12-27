@@ -2,7 +2,7 @@
 """Cut #62's null-texture selection out of the backend sources for test/native/null_kind_test.cpp.
 
 From mtl_context_impl.h: the kNullCubeFirstSlot and kNull3DFirstSlot constants and
-nullTextureId()'s whole definition.
+nullTextureId()'s whole definition, with tableTextureKind()'s where it has one.
 From mtl_context_transfer.cpp: the statements that pick the argument table's texture slots to
 rewrite (fnId .. texMask). Each anchor must occur exactly once, else exit 2; the cut text is
 written unchanged into <out>/null_kind_extract.h, so the test compiles the production statements.
@@ -44,6 +44,9 @@ const3_line = impl[c3:impl.index('\n', c3)].strip()
 m = once(impl, 'uint64_t nullTextureId(uint32_t stage, uint32_t slot, const MtlShaderFunction* fn = nullptr) const {',
          'nullTextureId')
 method = braced(impl, m, 'nullTextureId')
+k = impl.find('uint8_t tableTextureKind(')
+if k >= 0:   # nullTextureId() maps the slot through it
+    method = braced(impl, k, 'tableTextureKind') + '\n  ' + method
 if 'kNull3DFirstSlot' not in method:
     fail('nullTextureId: expected kNull3DFirstSlot in the cut')
 planted = method.replace('kNull3DFirstSlot', 'kPlanted3DFirstSlot')

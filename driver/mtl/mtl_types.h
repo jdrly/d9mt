@@ -45,14 +45,6 @@ namespace dxvk {
     TriangleFan   = 5,
   };
 
-  struct MtlInputAssemblyState {
-    MtlInputAssemblyState() = default;
-    MtlInputAssemblyState(MtlPrimitiveTopology t, bool restart)
-    : topology(t), primitiveRestart(restart) { }
-    MtlPrimitiveTopology topology         = MtlPrimitiveTopology::TriangleList;
-    bool                 primitiveRestart = false;
-  };
-
   enum class MtlCompareFunction : uint32_t {
     Never        = 0,
     Less         = 1,
@@ -133,12 +125,6 @@ namespace dxvk {
   enum class MtlSamplerFilter : uint32_t {
     Nearest = 0,
     Linear  = 1,
-  };
-
-  enum class MtlSamplerMipFilter : uint32_t {
-    NotMipmapped = 0,
-    Nearest      = 1,
-    Linear       = 2,
   };
 
   enum class MtlFormat : uint32_t {
@@ -295,24 +281,17 @@ namespace dxvk {
     MtlTriangleFillMode fillMode    = MtlTriangleFillMode::Fill;
     MtlWinding          frontFace   = MtlWinding::Clockwise;
     bool                depthClip   = true;
-    bool                flatShading = false;
-    uint32_t            sampleCount = 0;
 
     void setCullMode(MtlCullMode m)         { cullMode = m; }
     void setPolygonMode(MtlTriangleFillMode m) { fillMode = m; }
     void setFrontFace(MtlWinding w)         { frontFace = w; }
     void setDepthClip(bool e)               { depthClip = e; }
-    void setFlatShading(bool e)             { flatShading = e; }
-    void setSampleCount(uint32_t n)         { sampleCount = n; }
   };
 
   struct MtlMultisampleState {
-    uint32_t sampleCount      = 1;
     uint32_t sampleMask       = 0xFFFFFFFFu;
     bool     alphaToCoverage  = false;
-    bool     alphaToOne       = false;
 
-    void setSampleCount(uint32_t n)     { sampleCount = n; }
     void setSampleMask(uint32_t m)      { sampleMask = m; }
     void setAlphaToCoverage(bool e)     { alphaToCoverage = e; }
   };
@@ -380,7 +359,6 @@ namespace dxvk {
     MtlBlendFactor    alphaSrcFactor() const { return alphaSrc; }
     MtlBlendFactor    alphaDstFactor() const { return alphaDst; }
     MtlBlendOperation alphaBlendOp()   const { return alphaOp; }
-    void normalize() { }
   };
 
   struct MtlColor4 {
@@ -400,12 +378,6 @@ namespace dxvk {
     // value pushed to its depth-bias push block); 0 = the hardware constant.
     // The backend applies it only for a VS with depthBiasHook.
     float vsConstant     = 0.0f;
-  };
-
-  struct MtlDepthBounds {
-    bool  enable   = false;
-    float minDepth = 0.0f;
-    float maxDepth = 1.0f;
   };
 
   struct MtlClearValue {
@@ -448,7 +420,6 @@ namespace dxvk {
 
   using MtlBarrierScope = uint32_t;
   constexpr MtlBarrierScope MtlScopeTextures   = 1u << 1;
-  constexpr MtlBarrierScope MtlScopeRenderTgt  = 1u << 2;
 
   using MtlFeedbackLoopMask = MtlAspectMask;
 
@@ -472,18 +443,9 @@ namespace dxvk {
     screen::Delivery* delivery = nullptr; // with screenStream (DELIVERY line)
   };
 
-  struct MtlSubmitStatus {
-    uint64_t submissionId = 0;
-    bool     completed    = false;
-  };
-
 
   enum class MtlUsage : uint32_t {
     None          = 0u,
-    VertexBuffer  = 1u << 0,
-    IndexBuffer   = 1u << 1,
-    UniformBuffer = 1u << 2,
-    Staging       = 1u << 3,
     Sampled       = 1u << 4,
     RenderTarget  = 1u << 5,
     DepthStencil  = 1u << 6,
@@ -553,14 +515,6 @@ namespace dxvk {
     MtlFormatFlagCompressed = 1u << 0,
     MtlFormatFlagDepth      = 1u << 1,
     MtlFormatFlagStencil    = 1u << 2,
-    MtlFormatFlagPacked     = 1u << 3,
-    MtlFormatFlagMultiPlane = 1u << 4,
-  };
-
-  struct MtlFormatPlane {
-    uint32_t elementSize = 0u;
-    uint32_t blockWidth  = 1u;
-    uint32_t blockHeight = 1u;
   };
 
   struct MtlFormatInfo {
@@ -569,7 +523,6 @@ namespace dxvk {
     uint32_t blockHeight = 1u;
     uint32_t flags       = MtlFormatFlagNone;
     MtlAspectMask aspects = MtlAspectColor;
-    MtlFormatPlane planes[1] = { };
   };
 
   const MtlFormatInfo* lookupFormatInfo(MtlFormat format);

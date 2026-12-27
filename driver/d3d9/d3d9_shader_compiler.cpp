@@ -22,18 +22,12 @@
 
 #include "d9mtair.h"
 
-#include <array>
 #include <limits>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
-#include <functional>
-#include <mutex>
-#include <unordered_map>
 
 extern "C" uint32_t D9MTAirCompile(struct d9mt_air_compile_params* params);
-extern "C" void     D9MTAirFree   (struct d9mt_air_free_params*    params);
 
 namespace dxvk {
 
@@ -54,9 +48,8 @@ namespace dxvk {
 
     D3D9ShaderLowerLegacyInputPass(
             dxbc_spv::ir::Builder&  builder,
-      const D3D9ShaderOptions&      options,
       const D3D9ShaderAnalysis&     analysis)
-    : m_builder(builder), m_options(options), m_analysis(analysis) { }
+    : m_builder(builder), m_analysis(analysis) { }
 
     void run() {
       using namespace dxbc_spv;
@@ -120,9 +113,8 @@ namespace dxvk {
       m_depthBiasRequested = true;
     }
 
-    /// The VS: whether phase A biased this shader's position (DESIGN: the
-    /// "hook"). false = the shader's IR is unchanged; the backend keeps the
-    /// hardware constant for it (fail-closed).
+    /// The VS: whether phase A biased this shader's position. false: the IR is unchanged, and
+    /// the backend keeps the hardware constant for it (fail-closed).
     bool depthBiasHook() const {
       return m_depthBiasHook;
     }
@@ -459,15 +451,12 @@ namespace dxvk {
     };
 
     dxbc_spv::ir::Builder&    m_builder;
-    D3D9ShaderOptions         m_options;
     const D3D9ShaderAnalysis& m_analysis;
 
     dxbc_spv::ir::ShaderStage m_shaderStage = {};
     dxbc_spv::ir::SsaDef      m_entryPoint = {};
     dxbc_spv::ir::SsaDef      m_clipPlaneCbv = {};
     dxbc_spv::ir::SsaDef      m_textureStageCbv = {};
-
-    dxbc_spv::ir::SsaDef      m_mergedCbv = {};
 
     dxbc_spv::ir::SsaDef      m_staticCbv = {};
     dxbc_spv::ir::SsaDef      m_dynamicCbv = {};
@@ -1404,16 +1393,6 @@ namespace dxvk {
       runPhaseA(options, bytecode);
     }
 
-    MtlShaderStage stage() const override {
-      return m_stage;
-    }
-
-    D3D9MetalShaderMasks masks() const override {
-      return D3D9MetalShaderMasks {
-        uint32_t(m_analysis.GetSamplerMask()),
-        uint32_t(m_analysis.GetRenderTargetMask()) };
-    }
-
     const std::vector<uint8_t>& serializedIr() const override {
       return m_ir;
     }
@@ -1427,41 +1406,17 @@ namespace dxvk {
 
       ir::Builder builder;
 
-      if (!buildFinalIr(paired, builder))
-        return { };
-
-      ir::Serializer ser(builder);
-      size_t irSize = ser.computeSerializedSize();
-
-      std::vector<uint8_t> irBuf(irSize);
-      if (!ser.serialize(irBuf.data(), irSize)) {
-        Logger::err(str::format("D3D9 AIR: failed to re-serialize IR for ", m_name));
-        return { };
-      }
-
-      return irBuf;
-    }
-
-  private:
-
-    /// The final IR of getFinalIr
-    bool buildFinalIr(const PairedStageIo& paired, dxbc_spv::ir::Builder& builder) const {
-      using namespace dxbc_spv;
-
-      if (m_ir.empty())
-        return false;
-
       ir::Deserializer deser(m_ir.data(), m_ir.size());
 
       if (!deser.deserialize(builder)) {
         Logger::err(str::format("D3D9 AIR: failed to deserialize IR for ", m_name));
-        return false;
+        return { };
       }
 
       ir::LowerIoPass ioPass(builder);
 
       if (m_stage == MtlShaderStage::Fragment
-       && paired.prevStageIr != nullptr && !paired.prevStageIr->empty()) {
+       && paired.prevStageIr != nullptr) {
         ir::Builder prevBuilder;
         ir::Deserializer prevDeser(paired.prevStageIr->data(), paired.prevStageIr->size());
 
@@ -1471,11 +1426,10 @@ namespace dxvk {
           ir::IoMap thisIn  = ir::IoMap::forInputs(builder);
 
           const bool compatible = ir::IoMap::checkCompatibility(prevStage, prevOut,
-            ir::ShaderStage::ePixel, thisIn, paired.matchSemantics);
+            ir::ShaderStage::ePixel, thisIn, true);
 
           if (!compatible) {
-            if (paired.matchSemantics)
-              ioPass.resolveSemanticIo(prevOut);
+            ioPass.resolveSemanticIo(prevOut);
 
             ioPass.resolveMismatchedIo(prevStage, prevOut);
           }
@@ -1495,13 +1449,20 @@ namespace dxvk {
           ioPass.enableFlatInterpolation(flatMask);
       }
 
-      return true;
+      ir::Serializer ser(builder);
+      size_t irSize = ser.computeSerializedSize();
+
+      std::vector<uint8_t> irBuf(irSize);
+      if (!ser.serialize(irBuf.data(), irSize)) {
+        Logger::err(str::format("D3D9 AIR: failed to re-serialize IR for ", m_name));
+        return { };
+      }
+
+      return irBuf;
     }
 
-  public:
-
     std::vector<uint8_t> compileMetallib(const std::vector<uint8_t>& irBuf,
-                                         D3D9CbvSlotMap*             outCbvMap) const override {
+                                         MtlShaderFunction*          pFn) const override {
       std::string entry = "main";
 
       // the unix side memcpys into PE-owned buffers (the PE side can't free
@@ -1520,8 +1481,6 @@ namespace dxvk {
       params.flags       = D9MT_AIR_FLAG_FOLD_SPEC
                          | (noAb ? 0u : D9MT_AIR_FLAG_ARG_BUFFER)
                          | (noInvariance ? D9MT_AIR_FLAG_NO_INVARIANCE : 0u);
-      params.spec_count  = 0u;
-      params.spec_data   = 0u;
       params.pe_metallib_buffer     = uint64_t(uintptr_t(metallib.data()));
       params.pe_metallib_capacity   = metallib.size();
       params.pe_reflection_buffer   = uint64_t(uintptr_t(reflection.data()));
@@ -1545,24 +1504,22 @@ namespace dxvk {
       metallib.resize(params.out_size);
       reflection.resize(params.out_reflection_size);
 
-      if (outCbvMap)
-        *outCbvMap = parseReflectionCbvMap(reflection);
+      parseReflection(reflection, pFn);
 
       return metallib;
     }
 
-    D3D9CbvSlotMap parseReflectionCbvMap(const std::vector<uint8_t>& blob) const {
+    void parseReflection(const std::vector<uint8_t>& blob, MtlShaderFunction* pFn) const {
       using Cbv = D3D9ShaderResourceMapping::CbvIndex;
-      D3D9CbvSlotMap map;
+      using AbWordKind = MtlShaderFunction::AbWordKind;
 
       if (blob.size() < sizeof(d9mt_air_reflection_header))
-        return map;
+        return;
 
       d9mt_air_reflection_header hdr = { };
       std::memcpy(&hdr, blob.data(), sizeof(hdr));
 
-      map.abUsed = hdr.uses_arg_buffer != 0u;
-      map.abTableIndex = hdr.arg_buffer_index;
+      pFn->abTableIndex = hdr.arg_buffer_index;
 
       size_t off = sizeof(hdr);
       for (uint32_t i = 0u; i < hdr.entry_count; i++) {
@@ -1574,28 +1531,28 @@ namespace dxvk {
         e.name[sizeof(e.name) - 1u] = '\0';
 
         if (e.flags & D9MT_AIR_ENTRY_IN_AB) {
-          if (map.abWords.size() <= e.index)
-            map.abWords.resize(e.index + 1u, { uint8_t(0xFFu), 0u, 0u });
+          if (pFn->abWords.size() <= e.index)
+            pFn->abWords.resize(e.index + 1u, { AbWordKind(0xFFu), 0u, 0u });
 
-          D3D9CbvSlotMap::AbWord w = { uint8_t(0xFFu), 0u, 0u };
+          MtlShaderFunction::AbWord w = { AbWordKind(0xFFu), 0u, 0u };
           if (e.kind == D9MT_AIR_BIND_BUFFER) {
-            w.kind = 0u;
+            w.kind = AbWordKind::Cbv;
             w.reg = e.reg_index != D9MT_AIR_NO_REG_INDEX
               ? uint8_t(e.reg_index) : uint8_t(0xFFu);
             if (e.reg_index != D9MT_AIR_NO_REG_INDEX
              && e.reg_index < uint32_t(Cbv::Count))
-              map.slot[e.reg_index] = int8_t(e.index);
+              pFn->cbvSlotMap[e.reg_index] = int8_t(e.index);
           } else if (e.kind == D9MT_AIR_BIND_SAMPLER) {
-            w.kind = 2u;
+            w.kind = AbWordKind::Sampler;
             w.reg = uint8_t(e.reg_index);
           } else if (e.kind == D9MT_AIR_BIND_TEXTURE_2D
                   || e.kind == D9MT_AIR_BIND_TEXTURE_CUBE
                   || e.kind == D9MT_AIR_BIND_TEXTURE_3D) {
-            w.kind = 1u;
+            w.kind = AbWordKind::Texture;
             w.reg = uint8_t(e.reg_index);
             w.dim = e.kind == D9MT_AIR_BIND_TEXTURE_CUBE ? 1u : e.kind == D9MT_AIR_BIND_TEXTURE_3D ? 2u : 0u;
           }
-          map.abWords[e.index] = w;
+          pFn->abWords[e.index] = w;
 
           Logger::debug(str::format("D3D9 AIR reflect ", m_name, ": AB word ",
             e.index, " kind=", e.kind, " reg=", int32_t(e.reg_index),
@@ -1605,8 +1562,8 @@ namespace dxvk {
 
         if (e.kind == D9MT_AIR_BIND_TEXTURE_2D || e.kind == D9MT_AIR_BIND_TEXTURE_CUBE
          || e.kind == D9MT_AIR_BIND_TEXTURE_3D) {
-          if (e.index < map.textureDim.size())
-            map.textureDim[e.index] = e.kind == D9MT_AIR_BIND_TEXTURE_CUBE ? 1u
+          if (e.index < pFn->textureDim.size())
+            pFn->textureDim[e.index] = e.kind == D9MT_AIR_BIND_TEXTURE_CUBE ? 1u
               : e.kind == D9MT_AIR_BIND_TEXTURE_3D ? 2u : 0u;
           continue;
         }
@@ -1615,14 +1572,15 @@ namespace dxvk {
           continue;
 
         if (e.reg_index != D9MT_AIR_NO_REG_INDEX && e.reg_index < uint32_t(Cbv::Count))
-          map.slot[e.reg_index] = int8_t(e.index);
+          pFn->cbvSlotMap[e.reg_index] = int8_t(e.index);
 
         Logger::debug(str::format("D3D9 AIR reflect ", m_name, ": buffer name='",
           e.name, "' metalSlot=", e.index, " size=", e.byte_size,
           " regIndex=", int32_t(e.reg_index)));
       }
 
-      return map;
+      if (!hdr.uses_arg_buffer)
+        pFn->abWords.clear();
     }
 
     bool valid() const {
@@ -1659,13 +1617,10 @@ namespace dxvk {
         return;
       }
 
-      D3D9ShaderLowerLegacyInputPass lowerLegacyPass(builder, options, m_analysis);
+      D3D9ShaderLowerLegacyInputPass lowerLegacyPass(builder, m_analysis);
 
-      // The depth-bias rewrite is opt-in (D9MT_DEPTH_BIAS_VS=1). With the
-      // switch off no VS is rewritten: its IR, and so its AIR cache key and
-      // its code, are the same as without the feature. With it on, the
-      // rewritten IR has its own AIR cache entries (the cache keys on the
-      // IR), so switching either way never reuses the other form.
+      // Off, the VS's IR is the same as without the feature; on, the rewritten IR has its own
+      // AIR cache entries (the cache keys on the IR), so the two forms never mix.
       const bool depthBiasVs = isVs && D3D9DepthBiasVsEnabled();
 
       if (depthBiasVs)
@@ -1680,9 +1635,7 @@ namespace dxvk {
 
       lowerLegacyPass.run();
 
-      // With the switch on, an unhooked VS keeps the hardware constant (the
-      // backend checks the hook bit): the night gate counts these lines
-      // (expected 0 for the corpus, apart from the test's marked shader).
+      // An unhooked VS keeps the hardware constant (the backend checks the hook bit).
       if (depthBiasVs) {
         m_depthBiasHook = lowerLegacyPass.depthBiasHook();
 

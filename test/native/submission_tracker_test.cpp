@@ -51,7 +51,6 @@ static std::atomic<int> g_fail = { 0 };
 static std::mutex              g_gpuMutex;
 static std::condition_variable g_gpuCond;
 static uint64_t                g_signaled  = 0u;   // value the "GPU" has reached
-static uint64_t                g_submitted = 0u;   // highest serial signalEvent was called for
 static std::atomic<uint64_t>   g_reads     = { 0u };  // MTLSharedEvent_signaledValue calls
 // The boundary case: after the g_boundaryAt-th timed-out slice, the "GPU" completes
 // g_boundaryValue on the 4th event read that follows (hung()'s final check), not before.
@@ -73,10 +72,7 @@ static std::vector<obj_handle_t> g_released;
 
 extern "C" {
 obj_handle_t MTLDevice_newSharedEvent(obj_handle_t) { return 0x5eu; }
-void MTL4CommandQueue_signalEvent(obj_handle_t, obj_handle_t, uint64_t value) {
-  std::lock_guard<std::mutex> l(g_gpuMutex);
-  g_submitted = value;
-}
+void MTL4CommandQueue_signalEvent(obj_handle_t, obj_handle_t, uint64_t) { }
 uint64_t MTLSharedEvent_signaledValue(obj_handle_t) {
   const uint64_t n = ++g_reads;
   std::lock_guard<std::mutex> l(g_gpuMutex);
@@ -92,7 +88,6 @@ bool MTLSharedEvent_waitUntilSignaledValue(obj_handle_t, uint64_t value, uint64_
     g_completeOnRead = g_reads.load() + 4u;
   return done;
 }
-void NSObject_release(obj_handle_t obj);
 }
 
 // Stress batches (handle kStress + serial) must never run before the GPU reached their serial.
@@ -107,9 +102,6 @@ extern "C" void NSObject_release(obj_handle_t obj) {
   }
   std::lock_guard<std::mutex> l(g_releaseMutex);
   g_released.push_back(obj);
-}
-
-extern "C" {
 }
 
 namespace dxvk::backend {
@@ -215,7 +207,7 @@ static void signalsWithoutCs() {
   // An app thread waits on a fence the tracker signals; the CS thread does nothing more after
   // the submit. Let the pump fall asleep first (empty lists), so the wake path is tested.
   SubmissionTracker t(0x1u);
-  g_signaled = 0u; g_submitted = 0u;
+  g_signaled = 0u;
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
   Rc<sync::Fence> fence = new sync::Fence(0u);

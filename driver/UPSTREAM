@@ -68,7 +68,7 @@ The two hang fixes landed in #139 (issue #72) and #138 (issue #73).
 
 Upstream commit and subject | d9mt PR | Source file | Literal
 7d248817 Revert "[d3d9] Return null vector when sampling null texture in fixed-function" | #37 | driver/d3d9/shaders/d3d9_fixed_function_frag.glsl | vec4 texVal = vec4(1.0f);
-d7ac2580 [d3d9] Ensure to always submit if ThrottleAllocation hits threshold | #138 | driver/d3d9/d3d9_device.cpp | ExecuteFlush(stats::FlushOrigin::Throttle, false);
+d7ac2580 [d3d9] Ensure to always submit if ThrottleAllocation hits threshold | #138 | driver/d3d9/d3d9_device.cpp | ExecuteFlush(stats::FlushOrigin::Throttle);
 7e03c549 [dxvk] Notify all threads waiting for the CS thread | #139 | driver/cs/dxvk_cs.cpp | m_condOnSync.notify_all();
 5cc97888 [d3d9] Correctly set up flat shading mask for SM 1/2 | #169 | driver/d3d9/d3d9_shader_analysis.cpp | FindLocationInFixedFunctionIO({ dxbc_spv::sm3::SemanticUsage::eColor, index })
 5870d2e2 [meta] Update dxbc-spirv | #168 | driver/d3d9/d3d9_shader_analysis.cpp | case RegisterType::eConst: {
@@ -107,7 +107,6 @@ Open
   a25e33e9, 68530156  GetRenderTargetData validation and multisampling
   b5bebe57  Halo lock-range profile
   1db34b56  Missing util includes
-  2d0499f5  64-bit std::max in util_unmap
 
 Open for later review
   6bc6d9ec, b2c2622c  Window handle changes on reset, including fullscreen

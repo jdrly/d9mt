@@ -24,11 +24,7 @@ namespace dxvk {
 
     bool hideNvidiaGpu;
 
-    bool hideNvkGpu;
-
     bool hideAmdGpu;
-
-    bool hideIntelGpu;
 
     int32_t presentInterval;
 
@@ -44,8 +40,6 @@ namespace dxvk {
 
     bool allowOutOfRangeVsDefs;
 
-    bool deferSurfaceCreation;
-
     int32_t samplerAnisotropy;
 
     // MB; -1 (default) = the memory profile's reportedVramMB (d9mt.reportedVramMB)
@@ -53,15 +47,11 @@ namespace dxvk {
 
     D3D9FloatEmulation d3d9FloatEmulation;
 
-    bool useFP16;
-
     bool supportCubeDepthFormats;
 
     bool supportDFFormats;
 
     bool supportX4R4G4B4;
-
-    bool useD32forD24;
 
     // works around a Sims 2 game bug that also occurs on native drivers
     bool disableA8RT;
@@ -76,8 +66,6 @@ namespace dxvk {
 
     // works around a Halo CE bug that hands cube textures to 2d/volume samplers
     bool forceSamplerTypeSpecConstants;
-
-    bool forceSampleRateShading;
 
     bool allowDiscard;
 
@@ -109,17 +97,11 @@ namespace dxvk {
 
     bool ignoreDefaultBufferLockRange;
 
-    bool seamlessCubes;
-
     float samplerLodBias;
 
     bool clampNegativeLodBias;
 
     int32_t textureMemory;
-
-    std::string shaderDumpPath;
-
-    bool deviceLossOnFocusLoss;
 
     bool countLosableResources;
 

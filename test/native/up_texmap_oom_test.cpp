@@ -38,20 +38,11 @@
 #include "../../driver/util/util_image_math.h"
 #include "../../driver/util/util_likely.h"
 
-static int g_fail = 0;
-#define CHECK(c) do { if (!(c)) { if (g_fail++ < 20) std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
-
 // ---- Win32 and the bridge ----------------------------------------------------------------
 
-#define MEM_COMMIT 0x1000u
-#define MEM_RESERVE 0x2000u
-#define MEM_RELEASE 0x8000u
 #define SEC_COMMIT 0x8000000u
-#define PAGE_READWRITE 0x04u
 #define FILE_MAP_ALL_ACCESS 0xf001fu
-#define STDMETHODCALLTYPE
 #define CONST const
-using SIZE_T = size_t;
 using HANDLE = void*;
 #define INVALID_HANDLE_VALUE (reinterpret_cast<HANDLE>(intptr_t(-1)))
 
@@ -62,7 +53,7 @@ static bool     g_failViews = false;       // MapViewOfFile
 static unsigned g_refused = 0u;            // what the injected failure hit
 
 static std::map<obj_handle_t, bool> g_gpu;
-static std::map<void*, std::unique_ptr<uint8_t[]>> g_host;
+#include "buffer_fakes.h"
 static int g_views = 0;
 
 static void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
@@ -74,10 +65,6 @@ static void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
   void* p = memory.get();
   g_host.emplace(p, std::move(memory));
   return p;
-}
-static int VirtualFree(void* p, size_t, unsigned) {
-  CHECK(g_host.erase(p) == 1u);
-  return 1;
 }
 
 struct SYSTEM_INFO { uint32_t dwAllocationGranularity; };
@@ -113,23 +100,11 @@ extern "C" obj_handle_t MTLDevice_newBuffer(obj_handle_t, WMTBufferInfo* info) {
   g_gpu[++next] = true;
   return next;
 }
-extern "C" void NSObject_retain(obj_handle_t) { CHECK(!"nothing here takes a second reference"); }
-extern "C" void NSObject_release(obj_handle_t h) { CHECK(g_gpu.erase(h) == 1u); }
-
-namespace dxvk::backend::lifetime {
-  const int g_mode = 0;
-  void checkReleaseSlow(obj_handle_t, const char*) { }
-}
 
 // ---- the backend -------------------------------------------------------------------------
 
 namespace dxvk {
   using rstats::CsFamily;
-  struct Logger {
-    static void warn(const std::string&) { }
-    static void err(const std::string&) { }
-  };
-  using mutex = std::mutex;
   namespace env { constexpr bool is32BitHostPlatform() { return sizeof(void*) == 4u; } }
   namespace prof { const bool g_profEnabled = false; }
 
@@ -160,25 +135,6 @@ namespace dxvk::backend {
     Rc<MtlAllocation> takeRecycledStorage() { return nullptr; }
   };
 
-  // Commands hold what they use here, so what is destroyed is freed at once.
-  struct Residency {
-    void allocCreated(obj_handle_t, uint64_t) { }
-    void allocDestroyed(obj_handle_t h, void* hostMem, uint64_t, uint64_t) {
-      NSObject_release(h);
-      if (hostMem)
-        VirtualFree(hostMem, 0, MEM_RELEASE);
-    }
-    void serialRetired(uint64_t) { }
-    bool beforeSubmit(uint64_t) { return true; }
-    void releaseCommitted(uint64_t) { }
-  };
-
-  struct Submissions {
-    void processRetirements() { }
-    uint64_t completedSerial() { return 0u; }
-    uint64_t nextSerial() { return 1u; }
-  };
-
   class MtlDeviceImpl : public MtlDevice {
   public:
     Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo& info) override;
@@ -196,13 +152,9 @@ namespace dxvk::backend {
     struct { obj_handle_t handle() const { return 1u; } } m_device;
     std::unique_ptr<Residency>   m_residency = std::make_unique<Residency>();
     std::unique_ptr<Submissions> m_tracker   = std::make_unique<Submissions>();
-    bool     m_labels = false;
+    struct { bool labels = false; } m_memProfile;
     uint64_t m_diagBuffersCreated = 0u, m_diagBuffersRenamed = 0u, m_diagBuffersRecycled = 0u;
   };
-
-  static WMTResourceOptions storageOptions(MtlCpuAccess access) {
-    return access == MtlCpuAccess::None ? WMTResourceStorageModePrivate : WMTResourceStorageModeShared;
-  }
 
   #include "backend.inc"
 }
@@ -270,7 +222,7 @@ namespace dxvk {
       for (size_t i = 0u; i < r.size(); i++)
         r[i] = read(constants, offset + 4u * i, 4u);
     }
-    void uploadBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize) { }
+    void copyBuffer(const Rc<MtlBuffer>&, MtlDeviceSize, const Rc<MtlBuffer>&, MtlDeviceSize, MtlDeviceSize) { }
 
     struct Stream { MtlBufferSlice slice; uint32_t stride = 0u; };
     std::array<Stream, caps::MaxStreams> streams;
@@ -315,7 +267,7 @@ namespace dxvk {
           s->refreshStorage();
     }
     void resolveTexture(const Rc<MtlTexture>&, const Rc<MtlTexture>&, const MtlResolveRegion&, MtlFormat,
-                        MtlResolveMode, MtlResolveMode) { }
+                        MtlResolveMode) { }
     void copyTextureToBuffer(const Rc<MtlBuffer>& buffer, MtlDeviceSize offset, uint32_t, uint32_t, MtlFormat,
                              const Rc<MtlTexture>& image, const MtlSubresourceLayers& layers, MtlOrigin, MtlExtent3D) {
       const auto& mip = static_cast<Image*>(image.ptr())->mips[layers.mipLevel];
@@ -524,18 +476,18 @@ namespace dxvk {
 
     // All that a failed draw must leave alone.
     struct State {
-      const void *upBuffer, *upStorage, *upMapping, *v0, *v1, *indices;
+      const void *upBuffer, *upStorage, *v0, *v1, *indices;
       uint64_t upOffset;
       size_t commands, gpu, host;
       int64_t bytes;
       bool operator == (const State& o) const {
-        return upBuffer == o.upBuffer && upStorage == o.upStorage && upMapping == o.upMapping && v0 == o.v0
+        return upBuffer == o.upBuffer && upStorage == o.upStorage && v0 == o.v0
           && v1 == o.v1 && indices == o.indices && upOffset == o.upOffset && commands == o.commands && gpu == o.gpu
           && host == o.host && bytes == o.bytes;
       }
     };
     State state() {
-      return { m_upBuffer.ptr(), m_upBufferAllocation.ptr(), m_upBufferMapPtr, m_state.vertexBuffers[0].vertexBuffer.ptr(),
+      return { m_upBuffer.ptr(), m_upBufferAllocation.ptr(), m_state.vertexBuffers[0].vertexBuffer.ptr(),
         m_state.vertexBuffers[1].vertexBuffer.ptr(), m_state.indices.ptr(), m_upBufferOffset, recorded(), g_gpu.size(),
         g_host.size(), Backend().bytes };
     }
@@ -565,7 +517,7 @@ namespace dxvk {
     struct CsChunk { void* pushData(CsData*, uint32_t) { return nullptr; } void notePush(CsFamily, uint32_t) { } } m_chunk;
 
     D3D9DeviceLock LockDevice() { return { }; }
-    HRESULT PrepareDraw(D3DPRIMITIVETYPE, bool UploadVBOs, bool UploadIBO, bool = false) {
+    HRESULT PrepareDraw(D3DPRIMITIVETYPE, bool UploadVBOs, bool UploadIBO) {
       #include "bind_dirty.inc"
       return D3D_OK;
     }
@@ -579,9 +531,6 @@ namespace dxvk {
         (MtlContext* ctx) mutable { ctx->bindIndexBuffer(std::move(slice), MtlIndexType::Uint16); });
     }
     static uint32_t GetVertexCount(D3DPRIMITIVETYPE type, UINT count) { return type == D3DPT_TRIANGLEFAN ? count + 2u : 3u * count; }
-    static MtlDrawArgs GenerateDrawInfo(D3DPRIMITIVETYPE type, UINT count, UINT instances) {
-      return { GetVertexCount(type, count), instances };
-    }
     uint32_t GetInstanceCount() const { return 1u; }
     void TrackDirectBufferUses(bool) { }
     void DebugOnDraw(D3DPRIMITIVETYPE, UINT, const char*, UINT) { }
@@ -606,7 +555,6 @@ namespace dxvk {
     Rc<MtlBuffer>      m_upBuffer;
     Rc<MtlAllocation>  m_upBufferAllocation;
     MtlDeviceSize      m_upBufferOffset = 0ull;
-    void*              m_upBufferMapPtr = nullptr;
     VertexDecl         m_decl;
     struct {
       VertexDecl* vertexDecl;
@@ -657,7 +605,6 @@ namespace dxvk {
   private:
     void InitDeviceLocalTexture(D3D9CommonTexture*) { device++; }
     void InitHostVisibleTexture(D3D9CommonTexture*, void*, void* p) { CHECK(p != nullptr); host++; }
-    void SyncSharedTexture(D3D9CommonTexture*) { }
   };
 
 }

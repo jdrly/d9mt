@@ -25,9 +25,8 @@ static int g_fail = 0;
 
 constexpr uint32_t kFamilies = uint32_t(CsFamily::Count), kDispatches = uint32_t(CsDispatch::Count);
 
-// The back end's counting; the other commands are the stub's.
+// The back end's counting; the other commands do nothing.
 struct Context : MtlContext {
-  Context() : MtlContext(nullptr) { }
   void noteCsChunk(const rstats::CsTally& tally, size_t slack) override {
     uint32_t bytes = 0u;
     for (uint32_t i = 0u; i < kFamilies; i++)

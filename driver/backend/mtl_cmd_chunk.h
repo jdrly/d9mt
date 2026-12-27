@@ -20,30 +20,6 @@ public:
   CmdChunk(const CmdChunk&) = delete;
   CmdChunk& operator = (const CmdChunk&) = delete;
 
-  CmdChunk(CmdChunk&& other) noexcept
-  : m_head(other.m_head), m_tail(other.m_tail),
-    m_blocks(std::move(other.m_blocks)),
-    m_activeBlock(other.m_activeBlock),
-    m_blockUsed(other.m_blockUsed) {
-    other.m_head = nullptr;
-    other.m_tail = nullptr;
-    other.m_activeBlock = 0u;
-    other.m_blockUsed = 0u;
-  }
-
-  CmdChunk& operator = (CmdChunk&& other) noexcept {
-    m_head        = other.m_head;
-    m_tail        = other.m_tail;
-    m_blocks      = std::move(other.m_blocks);
-    m_activeBlock = other.m_activeBlock;
-    m_blockUsed   = other.m_blockUsed;
-    other.m_head = nullptr;
-    other.m_tail = nullptr;
-    other.m_activeBlock = 0u;
-    other.m_blockUsed = 0u;
-    return *this;
-  }
-
   template<typename T>
   T* append(uint16_t cmdType) {
     void* mem = alloc(sizeof(T), alignof(T));
@@ -94,8 +70,6 @@ private:
         m_blocks.emplace_back(BlockSize);
       if (!m_blocks.empty() && m_blockUsed != 0u)
         m_activeBlock++;
-      if (m_activeBlock >= m_blocks.size())
-        m_blocks.emplace_back(BlockSize);
       offset = 0u;
     }
 

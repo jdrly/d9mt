@@ -7,19 +7,6 @@ namespace dxvk {
 
   D3D9Volume::D3D9Volume(
           D3D9DeviceEx*             pDevice,
-    const D3D9_COMMON_TEXTURE_DESC* pDesc,
-    const bool                      Extended)
-    : D3D9VolumeBase(
-        pDevice,
-        Extended,
-        new D3D9CommonTexture( pDevice, this, pDesc, D3DRTYPE_VOLUMETEXTURE, nullptr ),
-        0, 0,
-        nullptr,
-        nullptr) { }
-
-
-  D3D9Volume::D3D9Volume(
-          D3D9DeviceEx*             pDevice,
     const bool                      Extended,
           D3D9CommonTexture*        pTexture,
           UINT                      Face,

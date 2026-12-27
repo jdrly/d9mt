@@ -17,32 +17,8 @@ Each anchor must occur exactly once, or nothing is compiled and it exits 2.
 import pathlib
 import sys
 
-
-def fail(msg):
-    print(f"[buffer-create] {msg}", file=sys.stderr)
-    sys.exit(2)
-
-
-class Source:
-    def __init__(self, path):
-        self.path = path.resolve()
-        self.lines = path.read_text(encoding="utf-8").split("\n")
-
-    def text(self, first, last):
-        return f'#line {first + 1} "{self.path}"\n' + "\n".join(self.lines[first:last + 1]) + "\n"
-
-    def block(self, anchor, before=0):
-        hits = [n for n, l in enumerate(self.lines) if l.strip().startswith(anchor)]
-        if len(hits) != 1:
-            fail(f"{self.path.name}: {anchor!r}: {len(hits)} matches, need exactly 1")
-        depth, opened = 0, False
-        for n in range(hits[0], len(self.lines)):
-            code = self.lines[n].split("//", 1)[0]
-            depth += code.count("{") - code.count("}")
-            opened = opened or "{" in code
-            if opened and depth == 0:
-                return self.text(hits[0] - before, n)
-        fail(f"{self.path.name}: no closing brace after {anchor!r}")
+sys.path.insert(0, str(pathlib.Path(__file__).parent))   # python3 -I leaves it out
+from extract_lib import Source, fail
 
 
 def main():
@@ -72,7 +48,7 @@ def main():
 
     init = Source(drv / "d3d9/d3d9_initializer.cpp")
     write("initializer.inc", *(init.block(f"void D3D9Initializer::{f}(") for f in (
-        "InitBuffer", "InitDeviceLocalBuffer", "InitHostVisibleBuffer")))
+        "InitBuffer", "InitDeviceLocalBuffer")))
 
     device = Source(drv / "d3d9/d3d9_device.cpp")
     write("device.inc", *(device.block(f"HRESULT STDMETHODCALLTYPE D3D9DeviceEx::{f}(") for f in (

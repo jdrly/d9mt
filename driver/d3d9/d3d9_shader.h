@@ -28,36 +28,11 @@
 
 namespace dxvk {
 
-  struct D3D9MetalShaderMasks {
-    uint32_t samplerMask = 0u;
-    uint32_t rtMask      = 0u;
-  };
-
-  struct D3D9CbvSlotMap {
-    std::array<int8_t, 8> slot;
-    struct AbWord {
-      uint8_t kind;
-      uint8_t reg;
-      uint8_t dim = 0u;   // a texture's: 0 2D, 1 cube, 2 3D
-    };
-    bool                 abUsed = false;
-    uint8_t              abTableIndex = 21u;
-    std::vector<AbWord>  abWords;
-    // The kind of each argument-table texture slot the shader declares (as AbWord::dim);
-    // 0xFF: none declared (#62)
-    std::array<uint8_t, 16> textureDim;
-    D3D9CbvSlotMap() { slot.fill(int8_t(-1)); textureDim.fill(0xFFu); }
-  };
-
   class ID3D9MetalShaderBackend : public RcObject {
 
   public:
 
     virtual ~ID3D9MetalShaderBackend() { }
-
-    virtual MtlShaderStage stage() const = 0;
-
-    virtual D3D9MetalShaderMasks masks() const = 0;
 
     virtual const std::vector<uint8_t>& serializedIr() const = 0;
 
@@ -68,7 +43,6 @@ namespace dxvk {
 
     struct PairedStageIo {
       const std::vector<uint8_t>* prevStageIr    = nullptr;
-      bool                        matchSemantics = true;
       /// D3DSHADE_FLAT: the PS's colour inputs are flat (the analysis's
       /// flat shading mask). Only a flat function gets the mask; a Gouraud
       /// one keeps the inputs' own interpolation.
@@ -81,8 +55,9 @@ namespace dxvk {
     /// Thread-safe (the backend is immutable after construction).
     virtual std::vector<uint8_t> getFinalIr(const PairedStageIo& paired) const = 0;
 
+    /// Fills \c pFn's binding fields from the reflection; empty on failure.
     virtual std::vector<uint8_t> compileMetallib(const std::vector<uint8_t>& ir,
-                                                 D3D9CbvSlotMap*             outCbvMap) const = 0;
+                                                 MtlShaderFunction*          pFn) const = 0;
   };
 
   struct D3D9ShaderResourceMapping {
@@ -100,15 +75,6 @@ namespace dxvk {
       Count
     };
 
-    static constexpr uint32_t computeTextureBinding(D3D9ShaderType shaderType, uint32_t index) {
-      auto base = (shaderType == D3D9ShaderType::VertexShader) ? FirstVSSamplerSlot : 0u;
-      return base + index;
-    }
-
-    static constexpr uint32_t getSwvpBufferIndex() {
-      return caps::MaxTextures;
-    }
-
     static constexpr std::pair<MtlStageMask, uint32_t> getTextureSlotInfo(uint32_t index) {
       return IsVSSampler(index)
         ? std::make_pair(MtlStageVertex,   index - FirstVSSamplerSlot)
@@ -117,7 +83,7 @@ namespace dxvk {
   };
 
   static_assert(D3D9ShaderResourceMapping::CbvIndex::Count <= 8,
-                "D3D9CbvSlotMap must hold every CbvIndex");
+                "MtlShaderFunction::cbvSlotMap must hold every CbvIndex");
 
   struct D3D9ShaderOptions {
     bool isSWVP;
@@ -126,10 +92,6 @@ namespace dxvk {
   };
 
   static_assert(sizeof(D3D9ShaderOptions) == 3u);
-
-  struct D3D9ShaderCreateInfo {
-    D3D9ShaderOptions shaderOptions;
-  };
 
   struct D3D9ShaderModuleKey {
     D3D9ShaderModuleKey() = default;
@@ -254,7 +216,7 @@ namespace dxvk {
             D3D9DeviceEx*             pDevice,
       const D3D9ShaderModuleKey&      ShaderKey,
             D3D9ShaderAnalysis&&      Analysis,
-      const D3D9ShaderCreateInfo&     ModuleInfo,
+      const D3D9ShaderOptions&        ShaderOptions,
       const void*                     pShaderBytecode);
 
     Rc<MtlShaderFunction> GetShader() const {
@@ -425,7 +387,7 @@ namespace dxvk {
             D3D9DeviceEx*           pDevice,
       const D3D9ShaderModuleKey&    ShaderKey,
             D3D9ShaderAnalysis&&    ShaderAnalysis,
-      const D3D9ShaderCreateInfo&   ModuleInfo,
+      const D3D9ShaderOptions&      ShaderOptions,
       const void*                   pShaderBytecode,
             D3D9CommonShader*       pShader);
 

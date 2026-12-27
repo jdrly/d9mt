@@ -35,7 +35,6 @@ namespace dxvk {
 
   D3D9Adapter::D3D9Adapter(
           D3D9InterfaceEx* pParent,
-    const D3D9ON12_ARGS*   p9On12Args,
           Rc<MtlInstance>  Instance,
           Rc<MtlAdapter>   Adapter,
           UINT             Ordinal,
@@ -48,9 +47,6 @@ namespace dxvk {
     m_modeCacheFormat (D3D9Format::Unknown) {
     CacheIdentifierInfo();
     m_d3d9Formats = std::make_unique<D3D9MtlFormatTable>(this, m_parent->GetOptions());
-
-    if (p9On12Args)
-      m_9On12Args = *p9On12Args;
   }
 
 
@@ -169,11 +165,6 @@ namespace dxvk {
       return D3DERR_NOTAVAILABLE;
     }
 
-    if (unlikely(CheckFormat == D3D9Format::NVDB && surface))
-      return (!isD3D8Compatible && false && isNvidia)
-        ? D3D_OK
-        : D3DERR_NOTAVAILABLE;
-
     if (unlikely(CheckFormat == D3D9Format::R2VB && surface)) {
       if (!isD3D8Compatible && isAmd)
         Logger::info("D3D9Adapter::CheckDeviceFormat: Render to vertex buffer (R2VB) is unsupported");
@@ -185,7 +176,7 @@ namespace dxvk {
         ? D3D_OK
         : D3DERR_NOTAVAILABLE;
 
-    if (unlikely(CheckFormat == D3D9Format::CENT && surface))
+    if (unlikely((CheckFormat == D3D9Format::NVDB || CheckFormat == D3D9Format::CENT) && surface))
       return D3DERR_NOTAVAILABLE;
 
     if (unlikely(Usage & D3DUSAGE_DMAP)) {
@@ -263,17 +254,12 @@ namespace dxvk {
 
     // Metal exposes one MSAA sample-count ceiling per device, shared by color and depth,
     // unlike Vulkan's per-format split.
-    const uint32_t maxSamples = std::max(1u, m_caps.maxSampleCount);
-    uint32_t availableFlags = 0u;
-    for (uint32_t s = 1u; s <= maxSamples; s <<= 1)
-      availableFlags |= s;
-
-    if (!(availableFlags & sampleCount))
+    if (sampleCount > m_caps.maxSampleCount)
       return D3DERR_NOTAVAILABLE;
 
     if (pQualityLevels != nullptr) {
       if (MultiSampleType == D3DMULTISAMPLE_NONMASKABLE)
-        *pQualityLevels = 32 - bit::lzcnt(availableFlags);
+        *pQualityLevels = 32 - bit::lzcnt(m_caps.maxSampleCount);
       else
         *pQualityLevels = 1;
     }
@@ -700,18 +686,8 @@ namespace dxvk {
   }
 
 
-  void D3D9Adapter::RefreshFormatsTable() const {
-    m_d3d9Formats->RefreshFormatSupport(this);
-  }
-
-
   bool D3D9Adapter::IsExtended() const {
     return m_parent->IsExtended();
-  }
-
-
-  bool D3D9Adapter::IsD3D8Compatible() const {
-    return m_parent->IsD3D8Compatible();
   }
 
 
@@ -828,49 +804,21 @@ namespace dxvk {
     if (!options.customDeviceDesc.empty())
       m_deviceDesc = options.customDeviceDesc;
 
-    if (options.customVendorId < 0) {
-      bool isNonclassicalVendorId = m_vendorId != uint32_t(MtlGpuVendor::Nvidia) &&
-                                    m_vendorId != uint32_t(MtlGpuVendor::Amd) &&
-                                    m_vendorId != uint32_t(MtlGpuVendor::Intel);
+    if (options.customVendorId < 0 && options.hideAmdGpu) {
+      const bool hideNvidiaGpu = options.hideNvidiaGpu;
 
-      if (isNonclassicalVendorId)
-        Logger::info(str::format("D3D9: Detected nonclassical vendor ID: 0x", std::hex, m_vendorId));
+      m_vendorId = hideNvidiaGpu ? 0xdead : uint32_t(MtlGpuVendor::Nvidia);
 
-      uint32_t     fallbackVendor = 0xdead;
-      uint32_t     fallbackDevice = 0xbeef;
-      const char*  fallbackDesc   = "Generic Graphics Card";
+      if (options.customDeviceId < 0)
+        m_deviceId = hideNvidiaGpu ? 0xbeef : 0x2487;
 
-      if (!options.hideAmdGpu) {
-        fallbackVendor = uint32_t(MtlGpuVendor::Amd);
-        fallbackDevice = 0x73df;
-        fallbackDesc   = "AMD Radeon RX 6700 XT";
-      } else if (!options.hideNvidiaGpu) {
-        fallbackVendor = uint32_t(MtlGpuVendor::Nvidia);
-        fallbackDevice = 0x2487;
-        fallbackDesc   = "NVIDIA GeForce RTX 3060";
-      }
+      if (options.customDeviceDesc.empty())
+        m_deviceDesc = hideNvidiaGpu ? "Generic Graphics Card" : "NVIDIA GeForce RTX 3060";
 
-      bool hideNvidiaGpu = options.hideNvidiaGpu;
-
-      bool hideGpu = (m_vendorId == uint32_t(MtlGpuVendor::Nvidia) && hideNvidiaGpu)
-                  || (m_vendorId == uint32_t(MtlGpuVendor::Amd) && options.hideAmdGpu)
-                  || (m_vendorId == uint32_t(MtlGpuVendor::Intel) && options.hideIntelGpu)
-                  || isNonclassicalVendorId;
-
-      if (hideGpu) {
-        m_vendorId = fallbackVendor;
-
-        if (options.customDeviceId < 0)
-          m_deviceId = fallbackDevice;
-
-        if (options.customDeviceDesc.empty())
-          m_deviceDesc = fallbackDesc;
-
-        Logger::info(str::format("D3D9: Hiding actual GPU, reporting:\n",
-                                 "  vendor ID: 0x", std::hex, m_vendorId, "\n",
-                                 "  device ID: 0x", std::hex, m_deviceId, "\n",
-                                 "  device description: ", m_deviceDesc, "\n"));
-      }
+      Logger::info(str::format("D3D9: Hiding actual GPU, reporting:\n",
+                               "  vendor ID: 0x", std::hex, m_vendorId, "\n",
+                               "  device ID: 0x", std::hex, m_deviceId, "\n",
+                               "  device description: ", m_deviceDesc, "\n"));
     }
 
     m_deviceDriver = GetDriverDLL(MtlGpuVendor(m_vendorId));

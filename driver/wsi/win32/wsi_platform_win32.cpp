@@ -4,10 +4,6 @@
 
 namespace dxvk::wsi {
 
-  std::vector<const char *> Win32WsiDriver::getInstanceExtensions() {
-    return { };
-  }
-
   static bool createWin32WsiDriver(WsiDriver **driver) {
     *driver = new Win32WsiDriver();
     return true;

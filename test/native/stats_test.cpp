@@ -1,7 +1,6 @@
 // Native unit test for the D9MT_PROFILE STATS line (no Wine, no Metal):
 //   clang++ -std=c++17 -I driver/d3d9 test/native/stats_test.cpp -o /tmp/st && /tmp/st
 #include "d3d9_stats.h"
-#include "../backend/mtl_texture_kind.h"
 #include "d3d9_flush_pacing.h"
 #include "../../driver/util/util_flush.cpp"
 #include "../backend/mtl_profiler_scope.h"
@@ -107,7 +106,7 @@ struct FlushFrames {
   void consider(GpuFlushType type, Origin origin) {
     GpuFlushDecision decision;
     const bool held  = pacer.hold(type, origin);
-    const bool flushes = !held && tracker.considerFlush(type, chunk, uint32_t(submission), 0u, &decision);
+    const bool flushes = !held && tracker.considerFlush(type, chunk, uint32_t(submission), &decision);
     if (held)
       decision = tracker.describe(GpuFlushVerdict::Held, chunk, uint32_t(submission));
     CHECK(decision.accepted() == flushes);
@@ -215,12 +214,12 @@ static void testFlushPacing() {
 struct PlainTracker {
   GpuFlushType maxType, missed = GpuFlushType::None;
   uint64_t chunk = 0u, submission = 0u;
-  bool consider(GpuFlushType type, uint64_t chunkId, uint32_t complete, uint64_t cost) {
+  bool consider(GpuFlushType type, uint64_t chunkId, uint32_t complete) {
     const uint32_t chunks = uint32_t(chunkId - chunk);
     if (!chunks)
       return false;
     if (type > maxType)
-      return cost >= 1500u;
+      return false;
     type = std::min(type, missed);
     if (type != GpuFlushType::ImplicitSynchronization)
       missed = type;
@@ -241,11 +240,11 @@ static void testFlushVerdicts() {
     Sync = GpuFlushType::ImplicitSynchronization, Explicit = GpuFlushType::ExplicitFlush;
   // One hint, chunks after the last flush, with pending submissions.
   const auto one = [] (GpuFlushType type, uint32_t chunks, uint32_t pending, Verdict verdict,
-                       GpuFlushType cap = GpuFlushType::ImplicitWeakHint, uint64_t cost = 0u) {
+                       GpuFlushType cap = GpuFlushType::ImplicitWeakHint) {
     GpuFlushTracker tracker(cap);
     tracker.notifyFlush(100u, 50u);
     GpuFlushDecision d;
-    const bool flushed = tracker.considerFlush(type, 100u + chunks, 50u - pending, cost, &d);
+    const bool flushed = tracker.considerFlush(type, 100u + chunks, 50u - pending, &d);
     CHECK(d.verdict == verdict && d.accepted() == flushed && !d.promoted);
     CHECK(d.chunks == chunks && d.pending == pending);
   };
@@ -264,18 +263,17 @@ static void testFlushVerdicts() {
   one(Weak, 0u, 0u, Verdict::NoChunk);
   one(Weak, 0u, 0u, Verdict::Cap, Strong);
   one(Weak, 30u, 0u, Verdict::Cap, Strong);
-  one(Weak, 30u, 0u, Verdict::Cost, Strong, GpuCostEstimate::MaxCostPerSubmission);
 
   // A refused strong hint promotes the weak ones after it, until a flush.
   GpuFlushTracker t(Weak);
   GpuFlushDecision d;
-  CHECK(!t.considerFlush(Strong, 1u, 0u, 0u, &d) && d.verdict == Verdict::StrongDelta && !d.promoted);
-  CHECK(!t.considerFlush(Strong, 2u, 0u, 0u, &d) && d.verdict == Verdict::StrongDelta && !d.promoted);
-  CHECK(!t.considerFlush(Weak, 2u, 0u, 0u, &d) && d.verdict == Verdict::StrongDelta && d.promoted);
-  CHECK(t.considerFlush(Sync, 2u, 0u, 0u, &d) && d.verdict == Verdict::LowPending && !d.promoted);
-  CHECK(t.considerFlush(Weak, 3u, 0u, 0u, &d) && d.verdict == Verdict::Strong && d.promoted);
+  CHECK(!t.considerFlush(Strong, 1u, 0u, &d) && d.verdict == Verdict::StrongDelta && !d.promoted);
+  CHECK(!t.considerFlush(Strong, 2u, 0u, &d) && d.verdict == Verdict::StrongDelta && !d.promoted);
+  CHECK(!t.considerFlush(Weak, 2u, 0u, &d) && d.verdict == Verdict::StrongDelta && d.promoted);
+  CHECK(t.considerFlush(Sync, 2u, 0u, &d) && d.verdict == Verdict::LowPending && !d.promoted);
+  CHECK(t.considerFlush(Weak, 3u, 0u, &d) && d.verdict == Verdict::Strong && d.promoted);
   t.notifyFlush(3u, 1u);
-  CHECK(!t.considerFlush(Weak, 6u, 0u, 0u, &d) && d.verdict == Verdict::WeakDelta && !d.promoted);
+  CHECK(!t.considerFlush(Weak, 6u, 0u, &d) && d.verdict == Verdict::WeakDelta && !d.promoted);
 
   // Asking for the verdict changes no answer.
   std::mt19937 rng(1u);
@@ -287,10 +285,9 @@ static void testFlushVerdicts() {
       chunk += rng() % 3u;
       complete += rng() % 8u == 0u && complete < submission ? 1u : 0u;
       const GpuFlushType type = GpuFlushType(rng() % 16u ? 1u + rng() % 3u : 0u);
-      const uint64_t cost = rng() % 32u ? 0u : 1500u;
-      const bool flushed = plain.consider(type, chunk, uint32_t(complete), cost);
-      CHECK(with.considerFlush(type, chunk, uint32_t(complete), cost, &d) == flushed && d.accepted() == flushed);
-      CHECK(without.considerFlush(type, chunk, uint32_t(complete), cost) == flushed);
+      const bool flushed = plain.consider(type, chunk, uint32_t(complete));
+      CHECK(with.considerFlush(type, chunk, uint32_t(complete), &d) == flushed && d.accepted() == flushed);
+      CHECK(without.considerFlush(type, chunk, uint32_t(complete)) == flushed);
       CHECK(with.getPendingType() == plain.missed && without.getPendingType() == plain.missed);
       if (flushed) {
         with.notifyFlush(chunk, ++submission);
@@ -376,7 +373,7 @@ static void testPackAndCarryLines() {
       fields += std::count(line.begin(), line.end(), '=') - 2u;
     }
   }
-  CHECK(fields == 15u + 14u * 10u + 11u * 12u);
+  CHECK(fields == 15u + 14u * 10u + 11u * 11u);
 }
 
 static void checkLines(const stats::Window::Lines& lines) {

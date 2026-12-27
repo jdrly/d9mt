@@ -21,12 +21,6 @@ namespace dxvk::wsi {
           uint32_t* pWidth,
           uint32_t* pWeight);
 
-  void resizeWindow(
-          HWND             hWindow,
-          DxvkWindowState* pState,
-          uint32_t         width,
-          uint32_t         weight);
-
   void saveWindowState(
           HWND             hWindow,
           DxvkWindowState* pState,
@@ -37,23 +31,6 @@ namespace dxvk::wsi {
           DxvkWindowState* pState,
           bool             restoreCoordinates);
 
-  bool setWindowMode(
-          HMONITOR         hMonitor,
-          HWND             hWindow,
-          DxvkWindowState* pState,
-    const WsiMode&         mode);
-
-  bool enterFullscreenMode(
-          HMONITOR         hMonitor,
-          HWND             hWindow,
-          DxvkWindowState* pState,
-          [[maybe_unused]]
-          bool             modeSwitch);
-
-  bool leaveFullscreenMode(
-          HWND             hWindow,
-          DxvkWindowState* pState);
-
   bool restoreDisplayMode();
 
   HMONITOR getWindowMonitor(HWND hWindow);
@@ -61,12 +38,5 @@ namespace dxvk::wsi {
   bool isWindow(HWND hWindow);
 
   bool isMinimized(HWND hWindow);
-
-  bool isOccluded(HWND hWindow);
-
-  void updateFullscreenWindow(
-          HMONITOR hMonitor,
-          HWND     hWindow,
-          bool     forceTopmost);
 
 }

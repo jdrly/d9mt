@@ -16,11 +16,8 @@ namespace dxvk::backend {
    * every time, so every presented frame carries a canary (MtlContextImpl::armCanary). One that
    * doesn't present (a mid-frame flush, or every one while the presents are skipped: an
    * occluded window, a benchmark) gets one on every 4th, and only once no canary of any kind
-   * was armed for kOwnGapNs. So:
-   *  - in a game that presents: none (every presented frame carries a canary);
-   *  - otherwise: the next eligible (every-4th) submit after those 250 ms. 250 ms is the
-   *    minimum spacing, not the maximum delay: that is 250 ms plus the time to the next
-   *    eligible submit, as long as submissions continue (no later work: no later mark).
+   * was armed for kOwnGapNs: none in a game that presents, else the next eligible submit after
+   * those 250 ms. 250 ms is the minimum spacing, not the maximum delay.
    *
    * The trade-off, accepted for a diagnostic that only logs: a GPU fault discards the faulting
    * command buffer and those queued after it. The canary reports a sampled command buffer that
@@ -29,7 +26,7 @@ namespace dxvk::backend {
    * completes; one whose discarded command buffers all fall between two samples (no presents;
    * it ends and the GPU recovers before the next mark) isn't. A game that presents samples
    * every frame, by copy or not. A queue that never completes again (a hang) gives no LOST
-   * line at all: main ends the process then (#53, D9MT-GPU-HUNG); a build without #53 stalls.
+   * line at all; D9MT-GPU-HUNG covers that (#53).
    */
   class CanaryGate {
 

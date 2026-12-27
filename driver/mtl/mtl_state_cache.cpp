@@ -245,7 +245,7 @@ namespace dxvk {
       return ok;
     }
 
-    bool writeAtomic(const std::string& path, const std::vector<uint8_t>& data) {
+    bool writeAtomic(const std::string& path, const void* data, size_t size, bool durable) {
       const std::string tmp = path + ".tmp-" + std::to_string(::GetCurrentProcessId()) + "-" + std::to_string(++g_tmpSeq);
       const std::wstring wtmp = widen(tmp);
 
@@ -256,17 +256,17 @@ namespace dxvk {
 
       bool ok = true;
       size_t done = 0u;
-      while (ok && done < data.size()) {
+      while (ok && done < size) {
         DWORD n = 0u;
-        ok = ::WriteFile(h, data.data() + done, DWORD(data.size() - done), &n, nullptr) && n;
+        ok = ::WriteFile(h, static_cast<const uint8_t*>(data) + done, DWORD(size - done), &n, nullptr) && n;
         done += n;
       }
 
-      ok = ok && ::FlushFileBuffers(h);
+      ok = ok && (!durable || ::FlushFileBuffers(h));
       ::CloseHandle(h);
 
       ok = ok && ::MoveFileExW(wtmp.c_str(), widen(path).c_str(),
-        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        MOVEFILE_REPLACE_EXISTING | (durable ? MOVEFILE_WRITE_THROUGH : 0u));
 
       if (!ok)
         ::DeleteFileW(wtmp.c_str());
@@ -305,25 +305,6 @@ namespace dxvk {
 
     void removeFile(const std::string& path) {
       ::DeleteFileW(widen(path).c_str());
-    }
-
-    /// The guard's small files (marker, trip count), replaced atomically:
-    /// written to a temp file, then renamed over the old one, so a crash
-    /// mid-write leaves the old file, never a torn one. No flush: they only
-    /// have to survive the process, not the OS (the page cache keeps them).
-    bool writeSmallFileAtomic(const std::string& path, const std::string& text) {
-      const std::string tmp = path + ".tmp-" + std::to_string(::GetCurrentProcessId()) + "-" + std::to_string(++g_tmpSeq);
-      const std::wstring wtmp = widen(tmp);
-      HANDLE h = ::CreateFileW(wtmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (h == INVALID_HANDLE_VALUE)
-        return false;
-      DWORD n = 0u;
-      bool ok = ::WriteFile(h, text.data(), DWORD(text.size()), &n, nullptr) && n == text.size();
-      ::CloseHandle(h);
-      ok = ok && ::MoveFileExW(wtmp.c_str(), widen(path).c_str(), MOVEFILE_REPLACE_EXISTING);
-      if (!ok)
-        ::DeleteFileW(wtmp.c_str());
-      return ok;
     }
 
     /// Opens the journal for appends (docs/state-cache-journal.md §3). Our header: Ready.
@@ -501,7 +482,7 @@ namespace dxvk {
       return ok;
     }
 
-    bool writeAtomic(const std::string& path, const std::vector<uint8_t>& data) {
+    bool writeAtomic(const std::string& path, const void* data, size_t size, bool durable) {
       const std::string tmp = path + ".tmp-" + std::to_string(::getpid()) + "-" + std::to_string(++g_tmpSeq);
       const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
       if (fd < 0)
@@ -509,13 +490,13 @@ namespace dxvk {
 
       bool ok = true;
       size_t done = 0u;
-      while (ok && done < data.size()) {
-        const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+      while (ok && done < size) {
+        const ssize_t n = ::write(fd, static_cast<const uint8_t*>(data) + done, size - done);
         ok = n > 0;
         done += ok ? size_t(n) : 0u;
       }
 
-      ok = ok && !::fsync(fd);
+      ok = ok && (!durable || !::fsync(fd));
       ok = !::close(fd) && ok;
       ok = ok && !::rename(tmp.c_str(), path.c_str());
 
@@ -556,19 +537,6 @@ namespace dxvk {
 
     void removeFile(const std::string& path) {
       ::unlink(path.c_str());
-    }
-
-    bool writeSmallFileAtomic(const std::string& path, const std::string& text) {
-      const std::string tmp = path + ".tmp-" + std::to_string(::getpid()) + "-" + std::to_string(++g_tmpSeq);
-      FILE* f = std::fopen(tmp.c_str(), "wb");
-      if (!f)
-        return false;
-      bool ok = std::fwrite(text.data(), 1u, text.size(), f) == text.size();
-      ok = !std::fclose(f) && ok;
-      ok = ok && !::rename(tmp.c_str(), path.c_str());
-      if (!ok)
-        ::unlink(tmp.c_str());
-      return ok;
     }
 
     // As the Win32 openJournalFile.
@@ -662,6 +630,14 @@ namespace dxvk {
     void nameThread(const char*) { }
 
 #endif
+
+    /// The guard's small files (marker, trip count), replaced atomically:
+    /// written to a temp file, then renamed over the old one, so a crash
+    /// mid-write leaves the old file, never a torn one. No flush: they only
+    /// have to survive the process, not the OS (the page cache keeps them).
+    bool writeSmallFileAtomic(const std::string& path, const std::string& text) {
+      return writeAtomic(path, text.data(), text.size(), false);
+    }
 
     ShaderRef shaderRef(MtlShaderStage stage, const MtlShaderStateId& id) {
       ShaderRef ref;
@@ -1650,7 +1626,7 @@ namespace dxvk {
     uint32_t written = 0u, capped = 0u;
     const std::vector<uint8_t> bytes = serializeShaders(list, m_config.shaderStoreBytes, written, capped);
 
-    if (!writeAtomic(path, bytes)) {
+    if (!writeAtomic(path, bytes.data(), bytes.size(), true)) {
       stopShaderStore();
       Logger::warn(str::format("STATECACHE shaders write failed: ", m_config.displayPath, ".shaders"));
       return;
@@ -1873,7 +1849,7 @@ namespace dxvk {
     const auto now = Clock::now();
     m_lastWrite = now;
 
-    if (!writeAtomic(m_config.file, bytes)) {
+    if (!writeAtomic(m_config.file, bytes.data(), bytes.size(), true)) {
       if (journalLocked)
         unlockJournal(journalFd);
       if (++m_writeFailures <= 3u)

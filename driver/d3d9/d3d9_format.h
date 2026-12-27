@@ -192,20 +192,12 @@ namespace dxvk {
     const MtlFormatInfo* GetUnsupportedFormatInfo(
       D3D9Format            Format) const;
 
-    void RefreshFormatSupport(
-      const D3D9Adapter*          pParent);
-
   private:
 
     bool m_isExtended;
 
     bool m_dfSupport;
     bool m_x4r4g4b4Support;
-    bool m_w11v11u10Support;
-    bool m_d16lockableSupport;
-
-    bool m_d32flockableSupport;
-    bool m_d24fs8Support;
   };
 
   inline bool IsFourCCFormat(D3D9Format format) {

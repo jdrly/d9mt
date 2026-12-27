@@ -13,10 +13,9 @@ namespace dxvk {
           GpuFlushType          flushType,
           uint64_t              chunkId,
           uint32_t              lastCompleteSubmissionId,
-          uint64_t              estimatedCost,
           GpuFlushDecision*     decision) {
     const GpuFlushType missedType = m_lastMissedType;
-    const GpuFlushVerdict verdict = evaluate(flushType, chunkId, lastCompleteSubmissionId, estimatedCost);
+    const GpuFlushVerdict verdict = evaluate(flushType, chunkId, lastCompleteSubmissionId);
 
     if (decision) {
       *decision = describe(verdict, chunkId, lastCompleteSubmissionId);
@@ -24,7 +23,7 @@ namespace dxvk {
         && (verdict == GpuFlushVerdict::Strong || verdict == GpuFlushVerdict::StrongDelta);
     }
 
-    return verdict <= GpuFlushVerdict::Cost;
+    return verdict <= GpuFlushVerdict::ChunkDelta;
   }
 
 
@@ -43,8 +42,7 @@ namespace dxvk {
   GpuFlushVerdict GpuFlushTracker::evaluate(
           GpuFlushType          flushType,
           uint64_t              chunkId,
-          uint32_t              lastCompleteSubmissionId,
-          uint64_t              estimatedCost) {
+          uint32_t              lastCompleteSubmissionId) {
     constexpr uint32_t minPendingSubmissions = 2;
 
     constexpr uint32_t minChunkCount =  3u;
@@ -52,13 +50,11 @@ namespace dxvk {
 
     uint32_t chunkCount = uint32_t(chunkId - m_lastFlushChunkId);
 
-    if (!chunkCount)
-      return flushType > m_maxType ? GpuFlushVerdict::Cap : GpuFlushVerdict::NoChunk;
+    if (flushType > m_maxType)
+      return GpuFlushVerdict::Cap;
 
-    if (flushType > m_maxType) {
-      return estimatedCost >= GpuCostEstimate::MaxCostPerSubmission
-        ? GpuFlushVerdict::Cost : GpuFlushVerdict::Cap;
-    }
+    if (!chunkCount)
+      return GpuFlushVerdict::NoChunk;
 
     flushType = std::min(flushType, m_lastMissedType);
 

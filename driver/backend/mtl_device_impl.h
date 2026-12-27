@@ -139,7 +139,6 @@ namespace dxvk::backend {
 
     Rc<MtlContext> createContext() override;
 
-    uint64_t getCompletedSerial() override;
     bool     isSerialComplete(uint64_t serial) override;
     uint64_t getNextSerial() override;
     void     waitForIdle() override;
@@ -199,8 +198,6 @@ namespace dxvk::backend {
       return true;
     }
 
-    // 0 = off (D9MT_MEMSTATS), else the DIAG interval in frames.
-    uint32_t memStatsInterval() const { return m_memStatsInterval; }
     std::string memStatsLine(uint64_t frame);
 
   private:
@@ -210,8 +207,6 @@ namespace dxvk::backend {
     std::atomic<int64_t> m_memBytes[size_t(MtlMemCategory::Count)] = { };
     std::atomic<int64_t> m_memCount[size_t(MtlMemCategory::Count)] = { };
     std::atomic<int64_t> m_recycledBytes { 0 };
-    uint32_t             m_memStatsInterval = 0u;
-    bool                 m_labels = false;
     // Samplers get the key's LOD bias (Apple10, not turned off: mtl_sampler_bias.h).
     bool                 m_samplerLodBias = false;
 
@@ -254,8 +249,6 @@ namespace dxvk::backend {
 
   };
 
-  // Defined inline (weak comdat) so every TU constructing MtlTextureImpl
-  // shares one definition instead of emitting conflicting strong symbols.
   inline MtlTextureImpl::~MtlTextureImpl() {
     if (residencyDevice && owned) {
       residencyDevice->memSub(info.category, bytes);

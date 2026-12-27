@@ -475,10 +475,6 @@ namespace dxvk {
     (void)pParent;
     m_dfSupport           = options.supportDFFormats;
     m_x4r4g4b4Support     = options.supportX4R4G4B4;
-    m_w11v11u10Support    = false;
-    m_d16lockableSupport  = true;
-    m_d32flockableSupport = true;
-    m_d24fs8Support       = true;
   }
 
   D3D9_MTL_FORMAT_MAPPING D3D9MtlFormatTable::GetFormatMapping(
@@ -488,10 +484,7 @@ namespace dxvk {
     if (Format == D3D9Format::X4R4G4B4 && !m_x4r4g4b4Support)
       return D3D9_MTL_FORMAT_MAPPING();
 
-    if (Format == D3D9Format::W11V11U10 && !m_w11v11u10Support)
-      return D3D9_MTL_FORMAT_MAPPING();
-
-    if (Format == D3D9Format::D16_LOCKABLE && !m_d16lockableSupport)
+    if (Format == D3D9Format::W11V11U10)
       return D3D9_MTL_FORMAT_MAPPING();
 
     if (Format == D3D9Format::DF16 && !m_dfSupport)
@@ -499,13 +492,6 @@ namespace dxvk {
 
     if (Format == D3D9Format::DF24 && !m_dfSupport)
       return D3D9_MTL_FORMAT_MAPPING();
-
-    if (Format == D3D9Format::D32F_LOCKABLE && !m_d32flockableSupport)
-      return D3D9_MTL_FORMAT_MAPPING();
-
-    if (Format == D3D9Format::D24FS8 && !m_d24fs8Support)
-      return D3D9_MTL_FORMAT_MAPPING();
-
 
     return mapping;
   }
@@ -521,8 +507,6 @@ namespace dxvk {
     static const MtlFormatInfo p8            = { 1, 1, 1, MtlFormatFlagNone,    MtlAspectColor   };
     static const MtlFormatInfo w11v11u10     = { 4, 1, 1, MtlFormatFlagNone,    MtlAspectColor   };
     static const MtlFormatInfo cxv8u8        = { 2, 1, 1, MtlFormatFlagNone,    MtlAspectColor   };
-    static const MtlFormatInfo d16_lockable  = { 2, 1, 1, MtlFormatFlagDepth,   MtlAspectDepth   };
-    static const MtlFormatInfo d32f_lockable = { 4, 1, 1, MtlFormatFlagDepth,   MtlAspectDepth   };
     static const MtlFormatInfo d32_lockable  = { 4, 1, 1, MtlFormatFlagDepth,   MtlAspectDepth   };
     static const MtlFormatInfo s8_lockable   = { 1, 1, 1, MtlFormatFlagStencil, MtlAspectStencil };
     static const MtlFormatInfo unknown       = {};
@@ -554,12 +538,6 @@ namespace dxvk {
         return &cxv8u8;
 
 
-      case D3D9Format::D16_LOCKABLE:
-        return &d16_lockable;
-
-      case D3D9Format::D32F_LOCKABLE:
-        return &d32f_lockable;
-
       case D3D9Format::D32_LOCKABLE:
         if (m_isExtended)
           return &d32_lockable;
@@ -577,10 +555,5 @@ namespace dxvk {
     }
   }
 
-
-  void D3D9MtlFormatTable::RefreshFormatSupport(
-    const D3D9Adapter*          pParent) {
-    (void)pParent;
-  }
 
 }

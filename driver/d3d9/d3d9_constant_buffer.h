@@ -12,8 +12,7 @@ namespace dxvk {
   class D3D9DeviceEx;
 
   class D3D9ConstantBuffer {
-    static constexpr MtlDeviceSize ShaderConstSize = 1024ull << 10;
-    static constexpr MtlDeviceSize MiscSize        = 1024ull << 10;
+    static constexpr MtlDeviceSize BufferSize      = 1024ull << 10;
     // constUploadAlign16's alignment (DetermineAlignment)
     static constexpr MtlDeviceSize Align16         = 16ull;
 
@@ -61,7 +60,6 @@ namespace dxvk {
 
     Kind                  m_kind    = {};
     MtlDeviceSize         m_size    = 0ull;
-    MtlUsage              m_usage   = MtlUsage::None;
     MtlStageMask          m_stages  = 0u;
     MtlDeviceSize         m_align   = 0ull;
     MtlCpuAccess          m_memType = MtlCpuAccess::None;
@@ -82,14 +80,6 @@ namespace dxvk {
             MtlDeviceSize       Offset,
             MtlDeviceSize       Size,
             bool                Discard);
-
-    static MtlDeviceSize DetermineSize(
-            Kind                CbvType);
-
-    static MtlUsage DetermineUsage(
-            D3D9DeviceEx*       pDevice,
-            Kind                CbvType,
-            MtlDeviceSize       Size);
 
     static MtlStageMask DetermineStages(
             Kind                CbvType);

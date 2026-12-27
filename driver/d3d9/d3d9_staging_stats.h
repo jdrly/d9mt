@@ -15,7 +15,7 @@
 //               A DISCARD asks for the range it locks and is charged the whole buffer: the rename
 //               retires all of the old backing.
 //   discard     DISCARD Lock of a directly mapped buffer
-//   discardRb   ... of a buffer with a pending readback (ProcessVertices)
+//   discardRb   ... of a buffer with a pending readback
 //   tex, fill   texture uploads; ColorFill of a block-compressed surface
 //   bufUnlock, bufDraw, bufPreload   FlushBuffer from Unlock, from a draw, from PreLoad
 //   hint        flushes the throttle asked for past a third of the window: accepted/refused by

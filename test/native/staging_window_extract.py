@@ -17,7 +17,6 @@ Writes the driver's own definitions, unchanged, each with a #line back to its so
   color_fill.inc      ColorFill's upload of a compressed fill (d3d9/d3d9_device.cpp)
   update_texture.inc  UpdateTexture's copies and what follows them (d3d9/d3d9_device.cpp)
   preload.inc         the PreLoad functions (d3d9/d3d9_common_buffer.cpp, d3d9/d3d9_common_texture.cpp)
-  bridge.inc          the D3D8 bridge's UpdateTextureFromBuffer (d3d9/d3d9_bridge.cpp)
   range.inc           struct D3D9Range (d3d9/d3d9_common_buffer.h)
   buffer_state.inc    D3D9CommonBuffer's DiscardMapSlice, SetUploadPending, TakeFirstUpload and
                       NeedsUpload (d3d9/d3d9_common_buffer.h)
@@ -30,40 +29,8 @@ import pathlib
 import re
 import sys
 
-
-def fail(msg):
-    print(f"[staging-window] {msg}", file=sys.stderr)
-    sys.exit(2)
-
-
-class Source:
-    def __init__(self, path):
-        self.path = path.resolve()
-        self.lines = path.read_text(encoding="utf-8").split("\n")
-
-    def find(self, anchor):
-        hits = [n for n, l in enumerate(self.lines) if l.strip().startswith(anchor)]
-        if len(hits) != 1:
-            fail(f"{self.path.name}: {anchor!r}: {len(hits)} matches, need exactly 1")
-        return hits[0]
-
-    def end(self, start):
-        """The line that closes the first brace opened from lines[start] on."""
-        depth, opened = 0, False
-        for n in range(start, len(self.lines)):
-            code = self.lines[n].split("//", 1)[0]
-            depth += code.count("{") - code.count("}")
-            opened = opened or "{" in code
-            if opened and depth == 0:
-                return n
-        fail(f"{self.path.name}: no closing brace after line {start + 1}")
-
-    def text(self, first, last):
-        return f'#line {first + 1} "{self.path}"\n' + "\n".join(self.lines[first:last + 1]) + "\n"
-
-    def block(self, anchor, before=0):
-        start = self.find(anchor)
-        return self.text(start - before, self.end(start))
+sys.path.insert(0, str(pathlib.Path(__file__).parent))   # python3 -I leaves it out
+from extract_lib import Source, fail
 
 
 def main():
@@ -123,8 +90,6 @@ def main():
         device.find("for (uint32_t a = 0; a < arraySlices; a++) {"), device.find("MarkTextureMipsDirty(dstTexInfo);")))
     (out / "lock_readback.inc").write_text(device.text(
         device.find("bool renderable = desc.Usage"), device.find("needsReadback &= pResource->GetImage()")))
-    (out / "bridge.inc").write_text(
-        Source(drv / "d3d9/d3d9_bridge.cpp").block("HRESULT DxvkD3D8Bridge::UpdateTextureFromBuffer("))
     texture = Source(drv / "d3d9/d3d9_common_texture.cpp")
     (out / "preload.inc").write_text(
         Source(drv / "d3d9/d3d9_common_buffer.cpp").block("void D3D9CommonBuffer::PreLoad() {")
@@ -149,8 +114,8 @@ def main():
         if emit is None or emit.group() != "EmitStagingCs(":
             fail(f"the caller at line {text.count(chr(10), 0, at) + 1} doesn't use EmitStagingCs")
     draws = [m for m in re.finditer(r"^ *(.*)\bPrepareDraw\(.*\);\n(.*)\n(.*)\n", text, re.M)]
-    if len(draws) != 5:
-        fail(f"{len(draws)} PrepareDraw callers, expected 5")
+    if len(draws) != 4:
+        fail(f"{len(draws)} PrepareDraw callers, expected 4")
     for m in draws:
         if [g.strip() for g in m.groups()] not in (
                 [hr, "if (unlikely(FAILED(hr)))", "return hr;"] for hr in ("HRESULT hr =", "hr =")):

@@ -312,11 +312,11 @@ fi
 # --- CORE source list (must compile) --------------------------------------
 # util
 CORE=()
-for f in "$DRV"/util/*.cpp "$DRV"/util/sync/*.cpp "$DRV"/util/log/*.cpp \
+for f in "$DRV"/util/*.cpp "$DRV"/util/log/*.cpp \
          "$DRV"/util/config/*.cpp "$DRV"/util/com/*.cpp "$DRV"/util/sha1/*.cpp; do
   CORE+=("$f")
 done
-# wsi: monitor/window only (wsi_edid.cpp needs libdisplay-info — Phase C).
+# wsi: monitor/window only.
 CORE+=("$DRV"/wsi/wsi_platform.cpp "$DRV"/wsi/win32/wsi_monitor_win32.cpp \
        "$DRV"/wsi/win32/wsi_platform_win32.cpp "$DRV"/wsi/win32/wsi_window_win32.cpp)
 # cs + mtl seam.
@@ -324,13 +324,12 @@ CORE+=("$DRV"/cs/dxvk_cs.cpp)
 # dxvk_allocator: the page/pool allocator backing MemoryFilePool (util_unmap.cpp).
 # Vulkan-free (pure bit/page math); copied from upstream to the driver tree.
 CORE+=("$DRV"/dxvk/dxvk_allocator.cpp)
-CORE+=("$DRV"/mtl/mtl_context_stub.cpp "$DRV"/mtl/mtl_format.cpp \
+CORE+=("$DRV"/mtl/mtl_format.cpp \
        "$DRV"/mtl/mtl_presenter_stub.cpp "$DRV"/mtl/mtl_device_stub.cpp \
        "$DRV"/mtl/mtl_memory_profile.cpp)
 # Pipeline state cache (docs/state-cache.md): file format/index core + threads.
 CORE+=("$DRV"/mtl/mtl_state_cache_core.cpp "$DRV"/mtl/mtl_state_cache.cpp)
-# backend/: the Metal 4 backend. It overrides the mtl/ stubs, which supply the MtlContext and
-# MtlDevice vtable bodies for the methods it leaves to the base.
+# backend/: the Metal 4 backend. mtl/ holds the interfaces it implements.
 CORE+=("$DRV"/backend/mtl_context_record.cpp "$DRV"/backend/mtl_context_transfer.cpp \
        "$DRV"/backend/mtl_pso_cache.cpp "$DRV"/backend/mtl_presenter_impl.cpp \
        "$DRV"/backend/mtl_device_impl.cpp "$DRV"/backend/mtl_ring.cpp \
@@ -348,19 +347,17 @@ CORE+=("$DRV"/d3d9/d3d9_common_buffer.cpp "$DRV"/d3d9/d3d9_common_texture.cpp)
 CORE+=("$DRV"/d3d9/d3d9_buffer.cpp "$DRV"/d3d9/d3d9_surface.cpp \
        "$DRV"/d3d9/d3d9_volume.cpp "$DRV"/d3d9/d3d9_texture.cpp \
        "$DRV"/d3d9/d3d9_cursor.cpp)
-CORE+=("$DRV"/d3d9/d3d9_swvp_emu.cpp "$DRV"/d3d9/d3d9_annotation.cpp)
+CORE+=("$DRV"/d3d9/d3d9_annotation.cpp)
 CORE+=("$DRV"/d3d9/d3d9_query.cpp "$DRV"/d3d9/d3d9_initializer.cpp)
 CORE+=("$DRV"/d3d9/d3d9_constant_buffer.cpp)
 CORE+=("$DRV"/d3d9/d3d9_adapter.cpp "$DRV"/d3d9/d3d9_multithread.cpp \
        "$DRV"/d3d9/d3d9_stateblock.cpp "$DRV"/d3d9/d3d9_vertex_declaration.cpp \
        "$DRV"/d3d9/d3d9_monitor.cpp)
 CORE+=("$DRV"/d3d9/d3d9_device.cpp "$DRV"/d3d9/d3d9_debug.cpp)
-#   d3d9_bridge      : DxvkD3D8Bridge/InterfaceBridge (VkOffset3D->MtlOrigin).
-#   d3d9_window      : HookWindowProc/ResetWindowProc/D3D9WindowMessageFilter/
-#                      ActivateFocusWindow used by swapchain + interface.
+#   d3d9_window      : ActivateFocusWindow, used by the interface.
 #   d3d9_com_guid    : logQueryInterfaceError and operator<<(GUID), which com_guid.h declares.
 CORE+=("$DRV"/d3d9/d3d9_state.cpp "$DRV"/d3d9/d3d9_options.cpp \
-       "$DRV"/d3d9/d3d9_bridge.cpp "$DRV"/d3d9/d3d9_window.cpp \
+       "$DRV"/d3d9/d3d9_window.cpp \
        "$DRV"/d3d9/d3d9_com_guid.cpp "$DRV"/d3d9/d3d9_shader_validator.cpp)
 # swapchain (MtlPresenter) + interface/main (the 20 d3d9.def COM exports).
 CORE+=("$DRV"/d3d9/d3d9_swapchain.cpp "$DRV"/d3d9/d3d9_interface.cpp "$DRV"/d3d9/d3d9_main.cpp)
@@ -531,7 +528,7 @@ LINK_LOG="$BUILD/d3d9-link.log"
 if "$MINGW" -shared -static -static-libgcc -static-libstdc++ -o "$BUILD/d3d9.dll" \
       -Wl,--enable-stdcall-fixup -Wl,--no-insert-timestamp -Wl,--image-base,"$IMAGE_BASE" \
       "$D3D9DEF" "${OBJS[@]}" "$DXBCSM3_LIB" "$WMIMP" \
-      -lgdi32 -luser32 -lole32 -lsetupapi 2>"$LINK_LOG"; then
+      -lgdi32 -luser32 -lole32 2>"$LINK_LOG"; then
   echo "  d3d9.dll LINKED: $BUILD/d3d9.dll ($(wc -c < "$BUILD/d3d9.dll") bytes)"
   if [ "$ARCH" != arm64ec ]; then  # check-arm64ec.py prints that build's
     nexp="$("$MINGW_PREFIX-objdump" -p "$BUILD/d3d9.dll" | grep -cE 'Export RVA' || true)"

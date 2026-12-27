@@ -6,16 +6,6 @@
 
 namespace dxvk {
 
-  struct GpuCostEstimate {
-    static constexpr uint64_t Dispatch              = 4u;
-    static constexpr uint64_t DispatchIndirect      = 5u;
-    static constexpr uint64_t RenderPass            = 10u;
-    static constexpr uint64_t Transfer              = 2u;
-
-    static constexpr uint64_t MaxCostPerSubmission  = 1'500u;
-  };
-
-
   enum class GpuFlushType : uint32_t {
     ExplicitFlush           = 0,
     ImplicitSynchronization = 1,
@@ -33,7 +23,6 @@ namespace dxvk {
     Strong,         // a strong hint (or a promoted weak one) with enough chunks
     LowPending,     // few submissions pending
     ChunkDelta,     // more pending, but enough chunks for them
-    Cost,           // above the cap, by the estimated cost
     // refused
     NoChunk,        // nothing recorded since the last flush
     Cap,            // the type is above the cap
@@ -51,7 +40,7 @@ namespace dxvk {
     uint32_t        pending  = 0u;      // submissions
 
     bool accepted() const {
-      return verdict <= GpuFlushVerdict::Cost;
+      return verdict <= GpuFlushVerdict::ChunkDelta;
     }
   };
 
@@ -70,7 +59,6 @@ namespace dxvk {
             GpuFlushType          flushType,
             uint64_t              chunkId,
             uint32_t              lastCompleteSubmissionId,
-            uint64_t              estimatedCost,
             GpuFlushDecision*     decision = nullptr);
 
     GpuFlushDecision describe(
@@ -87,8 +75,7 @@ namespace dxvk {
     GpuFlushVerdict evaluate(
             GpuFlushType          flushType,
             uint64_t              chunkId,
-            uint32_t              lastCompleteSubmissionId,
-            uint64_t              estimatedCost);
+            uint32_t              lastCompleteSubmissionId);
 
     GpuFlushType  m_maxType               = GpuFlushType::ImplicitWeakHint;
     GpuFlushType  m_lastMissedType        = GpuFlushType::None;

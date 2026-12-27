@@ -19,25 +19,15 @@ namespace dxvk {
   class MtlAllocation;
 
   struct MtlBufferHandle {
-    MtlObjectHandle buf        = MtlNullHandle;
-    uint32_t        generation = 0u;
+    MtlObjectHandle buf = MtlNullHandle;
 
     explicit operator bool () const { return buf != MtlNullHandle; }
-    bool operator == (const MtlBufferHandle& o) const {
-      return buf == o.buf && generation == o.generation;
-    }
-    bool operator != (const MtlBufferHandle& o) const { return !(*this == o); }
   };
 
   struct MtlTextureHandle {
-    MtlObjectHandle tex        = MtlNullHandle;
-    uint32_t        generation = 0u;
+    MtlObjectHandle tex = MtlNullHandle;
 
     explicit operator bool () const { return tex != MtlNullHandle; }
-    bool operator == (const MtlTextureHandle& o) const {
-      return tex == o.tex && generation == o.generation;
-    }
-    bool operator != (const MtlTextureHandle& o) const { return !(*this == o); }
   };
 
   // Holds an Rc to the logical buffer plus a snapshot of its physical backing
@@ -154,7 +144,6 @@ namespace dxvk {
       Rc<MtlAllocation> prev = std::move(m_storage);
       m_storage = std::move(next);
       handle = m_storage->handle;
-      handle.generation = prev ? prev->handle.generation + 1u : 0u;
       return prev;
     }
 
@@ -214,11 +203,10 @@ namespace dxvk {
 
   class MtlTexture : public MtlResource {
   public:
-    MtlTextureHandle texture        = { };
-    MtlTextureHandle resolveTexture = { };
-    MtlFormat        format         = MtlFormat::Invalid;
-    MtlSize          extent         = { };
-    MtlImageInfo     m_info         = { };
+    MtlTextureHandle texture = { };
+    MtlFormat        format  = MtlFormat::Invalid;
+    MtlSize          extent  = { };
+    MtlImageInfo     m_info  = { };
 
     const MtlImageInfo& info() const { return m_info; }
 
@@ -244,10 +232,7 @@ namespace dxvk {
     Rc<MtlTexture>   image  = nullptr;
   };
 
-  class MtlSamplerState : public MtlResource {
-  public:
-    MtlObjectHandle sampler = MtlNullHandle;
-  };
+  class MtlSamplerState : public MtlResource { };
 
 
   class MtlStagingBuffer : public RcObject {

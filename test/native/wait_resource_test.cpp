@@ -62,13 +62,13 @@ namespace dxvk {
     // open while an older submission holds the resource. The same two for a held flush hint.
     enum class Carry { None, Holds, Older, HintHolds, HintOlder } carry = Carry::None;
     size_t            next = 0u;
-    std::string       log;
+    std::vector<std::string> events;
     uint64_t          syncedTo = 0u;
 
     bool read() {
       const bool busy = script[next < script.size() ? next : script.size() - 1u];
       next++;
-      log += busy ? "R1 " : "R0 ";
+      events.push_back(busy ? "R1" : "R0");
       return busy;
     }
   };
@@ -82,7 +82,7 @@ namespace dxvk {
     uint64_t getNextSerial() const {
       return w->carry == World::Carry::Older || w->carry == World::Carry::HintOlder ? 2u : 1u;
     }
-    void waitForResource(const MtlResource&) { w->log += "W "; }
+    void waitForResource(const MtlResource&) { w->events.push_back("W"); }
     FrontendStats& frontendStats() { return fs; }
   };
 
@@ -99,9 +99,9 @@ namespace dxvk {
     hitch::Profiler       m_hitch;
     stats::LockWaitCounts m_lockWaits;
 
-    bool SynchronizeCsThread(uint64_t seq) { w->log += "S "; w->syncedTo = seq; return false; }
-    void ExecuteFlush(stats::FlushOrigin, bool) { w->log += "F "; }
-    void ConsiderFlush(GpuFlushType, stats::FlushOrigin) { w->log += "H "; }
+    bool SynchronizeCsThread(uint64_t seq) { w->events.push_back("S"); w->syncedTo = seq; return false; }
+    void ExecuteFlush(stats::FlushOrigin) { w->events.push_back("F"); }
+    void ConsiderFlush(GpuFlushType, stats::FlushOrigin) { w->events.push_back("H"); }
 
     bool WaitForResource(const MtlResource& Resource, uint64_t SequenceNumber, DWORD MapFlags,
                          stats::LockWait What);
@@ -112,17 +112,6 @@ namespace dxvk {
 }
 
 using namespace dxvk;
-
-static std::vector<std::string> events(const std::string& log) {
-  std::vector<std::string> e;
-  size_t p = 0u;
-  while (p < log.size()) {
-    const size_t q = log.find(' ', p);
-    e.push_back(log.substr(p, q - p));
-    p = q + 1u;
-  }
-  return e;
-}
 
 // The contract for one call; prints the case when it doesn't hold.
 static void check(const std::vector<bool>& script, bool profiled, bool doNotWait, World::Carry carry) {
@@ -142,7 +131,7 @@ static void check(const std::vector<bool>& script, bool profiled, bool doNotWait
   const bool done = dev.WaitForResource(MtlResource(), Seq, doNotWait ? D3DLOCK_DONOTWAIT : 0u,
                                         stats::LockWait::Buffer);
 
-  const std::vector<std::string> e = events(w.log);
+  const std::vector<std::string>& e = w.events;
   int lastSync = -1, firstFlush = -1;
   for (int i = 0; i < int(e.size()); i++) {
     if (e[i] == "S") lastSync = i;
@@ -180,10 +169,11 @@ static void check(const std::vector<bool>& script, bool profiled, bool doNotWait
     }
   }
   if (!ok) {
-    std::string s;
+    std::string s, log;
     for (bool b : script) s += b ? "busy " : "idle ";
+    for (const std::string& event : e) log += event + " ";
     std::printf("FAIL readings [%s] profiled=%d donotwait=%d carry=%d: returned %s, events: %s\n",
-                s.c_str(), int(profiled), int(doNotWait), int(carry), done ? "true" : "false", w.log.c_str());
+                s.c_str(), int(profiled), int(doNotWait), int(carry), done ? "true" : "false", log.c_str());
     g_fail++;
   }
 }
@@ -202,7 +192,6 @@ int main() {
                                       World::Carry::HintHolds, World::Carry::HintOlder })
             check(script, profiled, doNotWait, carry);
     }
-  hitch::g_enabled = false;
 
   std::printf("%s: %ld cases, %d failures\n", g_fail ? "FAILED" : "OK", g_cases, g_fail);
   return g_fail ? 1 : 0;

@@ -80,12 +80,6 @@ namespace dxvk {
     AddRef ? castedPtr->AddRefPrivate() : castedPtr->ReleasePrivate();
   }
 
-  HRESULT DisassembleShader(
-    const void*      pShader,
-          BOOL       EnableColorCode,
-          char*      pComments,
-          ID3DBlob** ppDisassembly);
-
   HRESULT DecodeMultiSampleType(
           D3DMULTISAMPLE_TYPE       MultiSample,
           DWORD                     MultisampleQuality,
@@ -93,20 +87,8 @@ namespace dxvk {
 
   MtlFormat GetPackedDepthStencilFormat(D3D9Format Format);
 
-  MtlTextureUsage GetImageFormatFeatures(DWORD Usage);
-
-  MtlTextureUsage GetImageUsageFlags(DWORD Usage);
-
   inline MtlFormat PickSRGB(MtlFormat format, MtlFormat srgbFormat, bool srgb) {
     return srgb ? srgbFormat : format;
-  }
-
-  constexpr MtlStageMask GetShaderStage(D3D9ShaderType ShaderType) {
-    switch (ShaderType) {
-      case D3D9ShaderType::VertexShader: return MtlStageVertex;
-      case D3D9ShaderType::PixelShader:  return MtlStageFragment;
-      default:                           return MtlStageMask(0);
-    }
   }
 
   inline uint32_t GetTransformIndex(D3DTRANSFORMSTATETYPE Type) {
@@ -131,7 +113,7 @@ namespace dxvk {
 
   uint32_t GetVertexCount(D3DPRIMITIVETYPE type, UINT count);
 
-  MtlInputAssemblyState DecodeInputAssemblyState(D3DPRIMITIVETYPE type);
+  MtlPrimitiveTopology DecodeInputAssemblyState(D3DPRIMITIVETYPE type);
 
   MtlBlendFactor DecodeBlendFactor(D3DBLEND BlendFactor, bool IsAlpha);
 
@@ -141,10 +123,10 @@ namespace dxvk {
     return Filter > D3DTEXF_POINT ? MtlSamplerFilter::Linear : MtlSamplerFilter::Nearest;
   }
 
-  inline MtlSamplerMipFilter DecodeMipFilter(D3DTEXTUREFILTERTYPE Filter) {
+  inline MtlSamplerMipMode DecodeMipFilter(D3DTEXTUREFILTERTYPE Filter) {
     if (Filter == D3DTEXF_NONE)
-      return MtlSamplerMipFilter::NotMipmapped;
-    return Filter > D3DTEXF_POINT ? MtlSamplerMipFilter::Linear : MtlSamplerMipFilter::Nearest;
+      return MtlSamplerMipMode::None;
+    return Filter > D3DTEXF_POINT ? MtlSamplerMipMode::Linear : MtlSamplerMipMode::Nearest;
   }
 
   inline MtlSamplerAddressMode DecodeAddressMode(D3DTEXTUREADDRESS Mode) {
@@ -198,31 +180,8 @@ namespace dxvk {
 
   void ConvertRect(RECT rect, MtlOrigin& offset, MtlSize& extent);
 
-  void ConvertRect(RECT rect, MtlOffset2D& offset, MtlExtent2D& extent);
-
-  inline float GetDepthBufferRValue(MtlFormat Format, int32_t vendorId, bool exact, bool forceUnorm) {
-    switch (Format) {
-      case MtlFormat::Depth16Unorm:
-        return (vendorId == 0x10de && !exact) ? float(1 << 15) : float(1 << 16);
-
-      case MtlFormat::Depth24Unorm_Stencil8:
-        return (vendorId == 0x10de && !exact) ? float(1 << 23) : float(1 << 24);
-
-      default:
-      case MtlFormat::Depth32Float_Stencil8:
-      case MtlFormat::Depth32Float:
-        return forceUnorm ? float(1 << 24) : float(1 << 23);
-    }
-  }
-
-  template<typename T>
-  UINT CompactSparseList(T* pData, UINT Mask) {
-    uint32_t count = 0;
-
-    for (uint32_t id : bit::BitMask(Mask))
-      pData[count++] = pData[id];
-
-    return count;
+  inline float GetDepthBufferRValue(MtlFormat Format) {
+    return Format == MtlFormat::Depth16Unorm ? float(1 << 16) : float(1 << 24);
   }
 
   inline bool IsPoolManaged(D3DPOOL Pool) {
@@ -316,12 +275,6 @@ namespace dxvk {
       DXVK_TSS_CONSTANT       = 31,
       DXVK_TSS_COUNT          = 32
   };
-
-  constexpr uint32_t DXVK_TSS_TCI_PASSTHRU                      = 0x00000000;
-  constexpr uint32_t DXVK_TSS_TCI_CAMERASPACENORMAL             = 0x00010000;
-  constexpr uint32_t DXVK_TSS_TCI_CAMERASPACEPOSITION           = 0x00020000;
-  constexpr uint32_t DXVK_TSS_TCI_CAMERASPACEREFLECTIONVECTOR   = 0x00030000;
-  constexpr uint32_t DXVK_TSS_TCI_SPHEREMAP                     = 0x00040000;
 
   inline D3D9TextureStageStateTypes RemapTextureStageStateType(D3DTEXTURESTAGESTATETYPE Type) {
     return D3D9TextureStageStateTypes(Type - 1);

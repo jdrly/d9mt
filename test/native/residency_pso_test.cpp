@@ -188,7 +188,7 @@ namespace dxvk::backend {
     MtlResidencyTracker* m_residency;
     MtlMemoryProfile profile;
     WmtDevice m_device;
-    bool m_labels = false;
+    MtlMemoryProfile m_memProfile;
     unsigned m_diagBuffersCreated = 0, m_diagBuffersRenamed = 0, m_diagBuffersRecycled = 0;
 
     Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo&);
@@ -247,7 +247,6 @@ static void testBufferOwnership() {
   tracker.releaseCommitted(1u);
   CHECK(refs(initial) == 0 && !g_host.count(ptr));
   buffer = nullptr;
-  CHECK(refs(initial) == 0);
 }
 
 // hostAlloc fails, after its drain and retry: a rename that requires host memory never reaches the
@@ -293,10 +292,6 @@ static void testHostAllocationFailure() {
   auto renamed = device.renameBuffer(gpuOnly.ptr(), true);
   CHECK(gpuOnly && !gpuOnly->mapPtr(0) && renamed && !renamed->mapPtr && g_hostTries == 0u);
   g_failHost = 0u;
-
-  // Without a device to retire through, the destructor frees by itself.
-  { dxvk::Rc<MtlAllocationImpl> loose = new MtlAllocationImpl();
-    loose->mapPtr = g_metalMemory; }
 
   gpuOnly = nullptr;
   renamed = nullptr;

@@ -7,15 +7,9 @@
 
 #include "d3d9_ff_metallib.h"
 
-#include "../util/log/log.h"
-#include "../util/util_string.h"
-
 namespace dxvk {
 
   void D3D9FFShaderModuleSet::Initialize(const Rc<MtlDevice>& device) {
-    if (device == nullptr)
-      return;
-
     using CbvIndex = D3D9ShaderResourceMapping::CbvIndex;
 
     m_vs = device->createShaderFunction(
@@ -23,7 +17,6 @@ namespace dxvk {
       g_ffVsMetallibCompat, size_t(g_ffVsMetallibCompatSize));
     if (m_vs != nullptr) {
       m_vs->entryName = "ffVsMain";
-      m_vs->cbvSlotMap = { { -1, -1, -1, -1, -1, -1, -1, -1 } };
       m_vs->cbvSlotMap[CbvIndex::SpecData]          = 0;
       m_vs->cbvSlotMap[CbvIndex::VSFixedFunction]   = 1;
       m_vs->cbvSlotMap[CbvIndex::VSClipPlanes]      = 2;
@@ -38,7 +31,6 @@ namespace dxvk {
       g_ffFsMetallibCompat, size_t(g_ffFsMetallibCompatSize));
     if (m_fs != nullptr) {
       m_fs->entryName = "ffFsMain";
-      m_fs->cbvSlotMap = { { -1, -1, -1, -1, -1, -1, -1, -1 } };
       m_fs->cbvSlotMap[CbvIndex::SpecData] = 0;
       m_fs->cbvSlotMap[CbvIndex::PSShared] = 1;
       m_fs->stateId.origin = uint8_t(statecache::Origin::FixedFunction);
@@ -53,7 +45,6 @@ namespace dxvk {
       g_ffFsFlatMetallibCompat, size_t(g_ffFsFlatMetallibCompatSize));
     if (m_fsFlat != nullptr) {
       m_fsFlat->entryName = "ffFsMainFlat";
-      m_fsFlat->cbvSlotMap = { { -1, -1, -1, -1, -1, -1, -1, -1 } };
       m_fsFlat->cbvSlotMap[CbvIndex::SpecData] = 0;
       m_fsFlat->cbvSlotMap[CbvIndex::PSShared] = 1;
       m_fsFlat->stateId.origin = uint8_t(statecache::Origin::FixedFunction);

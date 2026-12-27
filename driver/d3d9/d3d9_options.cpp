@@ -38,9 +38,7 @@ namespace dxvk {
     this->customDeviceDesc              = config.getOption<std::string> ("d3d9.customDeviceDesc");
 
     this->hideNvidiaGpu                 = config.getOption<Tristate>    ("d3d9.hideNvidiaGpu",                 Tristate::Auto) == Tristate::True;
-    this->hideNvkGpu                    = config.getOption<Tristate>    ("d3d9.hideNvkGpu",                    Tristate::Auto) == Tristate::True;
     this->hideAmdGpu                    = config.getOption<Tristate>    ("d3d9.hideAmdGpu",                    Tristate::Auto) == Tristate::True;
-    this->hideIntelGpu                  = config.getOption<Tristate>    ("d3d9.hideIntelGpu",                  Tristate::True) == Tristate::True;
     this->maxFrameLatency               = config.getOption<int32_t>     ("d3d9.maxFrameLatency",               0);
     this->maxFrameRate                  = config.getOption<int32_t>     ("dxvk.maxFrameRate",
                                           config.getOption<int32_t>     ("d3d9.maxFrameRate",                  0));
@@ -49,17 +47,14 @@ namespace dxvk {
     this->dpiAware                      = config.getOption<bool>        ("d3d9.dpiAware",                      true);
     this->lenientClear                  = config.getOption<bool>        ("d3d9.lenientClear",                  false);
     this->allowOutOfRangeVsDefs         = config.getOption<bool>        ("d3d9.allowOutOfRangeVsDefs",         false);
-    this->deferSurfaceCreation          = config.getOption<bool>        ("d3d9.deferSurfaceCreation",          false);
     this->samplerAnisotropy             = config.getOption<int32_t>     ("d3d9.samplerAnisotropy",             -1);
     this->maxAvailableMemory            = config.getOption<int32_t>     ("d3d9.maxAvailableMemory",            -1);
     this->supportCubeDepthFormats       = config.getOption<bool>        ("d3d9.supportCubeDepthFormats",       false);
     this->supportDFFormats              = config.getOption<bool>        ("d3d9.supportDFFormats",              true);
     this->supportX4R4G4B4               = config.getOption<bool>        ("d3d9.supportX4R4G4B4",               true);
-    this->useD32forD24                  = config.getOption<bool>        ("d3d9.useD32forD24",                  false);
     this->disableA8RT                   = config.getOption<bool>        ("d3d9.disableA8RT",                   false);
     this->memoryTrackTest               = config.getOption<bool>        ("d3d9.memoryTrackTest",               false);
     this->forceSamplerTypeSpecConstants = config.getOption<bool>        ("d3d9.forceSamplerTypeSpecConstants", false);
-    this->forceSampleRateShading        = config.getOption<bool>        ("d3d9.forceSampleRateShading",        false);
     this->forceAspectRatio              = config.getOption<std::string> ("d3d9.forceAspectRatio",              "");
     this->forceRefreshRate              = config.getOption<int32_t>     ("d3d9.forceRefreshRate",              0u);
     this->modeCountCompatibility        = config.getOption<bool>        ("d3d9.modeCountCompatibility",        false);
@@ -70,9 +65,7 @@ namespace dxvk {
     this->allowDirectBufferMapping      = config.getOption<bool>        ("d3d9.allowDirectBufferMapping",      true);
     this->forceDrawTimeBufferUpload     = config.getOption<bool>        ("d3d9.forceDrawTimeBufferUpload",     false);
     this->ignoreDefaultBufferLockRange  = config.getOption<bool>        ("d3d9.ignoreDefaultBufferLockRange",  false);
-    this->seamlessCubes                 = config.getOption<bool>        ("d3d9.seamlessCubes",                 false);
     this->textureMemory                 = config.getOption<int32_t>     ("d3d9.textureMemory",                 100) << 20;
-    this->deviceLossOnFocusLoss         = config.getOption<bool>        ("d3d9.deviceLossOnFocusLoss",         false);
     this->samplerLodBias                = config.getOption<float>       ("d3d9.samplerLodBias",                0.0f);
     this->clampNegativeLodBias          = config.getOption<bool>        ("d3d9.clampNegativeLodBias",          false);
     this->countLosableResources         = config.getOption<bool>        ("d3d9.countLosableResources",         true);
@@ -86,24 +79,13 @@ namespace dxvk {
     this->shaderModel = dxvk::clamp(this->shaderModel, 0u, 3u);
     this->samplerLodBias = dxvk::fclamp(this->samplerLodBias, -2.0f, 1.0f);
 
-    // Metal is a single known backend with no VK_DRIVER_ID quirk probe to query
-    bool hasMulz = false;
     std::string floatEmulation = Config::toLower(config.getOption<std::string>("d3d9.floatEmulation", "auto"));
     if (floatEmulation == "strict") {
       this->d3d9FloatEmulation = D3D9FloatEmulation::Strict;
     } else if (floatEmulation == "false") {
       this->d3d9FloatEmulation = D3D9FloatEmulation::Disabled;
-    } else if (floatEmulation == "true") {
+    } else {
       this->d3d9FloatEmulation = D3D9FloatEmulation::Enabled;
-    } else {
-      this->d3d9FloatEmulation = hasMulz ? D3D9FloatEmulation::Strict : D3D9FloatEmulation::Enabled;
-    }
-
-    Tristate useFP16 = config.getOption<Tristate>("d3d9.useFP16", Tristate::False);
-    if (useFP16 == Tristate::Auto) {
-      this->useFP16 = !hasMulz;
-    } else {
-      this->useFP16 = useFP16 == Tristate::True;
     }
 
     // Memory profile (d9mt.writeOnlyDirect / D9MT_WRITEONLY_DIRECT override it).
@@ -111,8 +93,6 @@ namespace dxvk {
     this->trackDirectBufferUses  = device == nullptr || !device->memoryProfile().legacy
                                 || this->writeOnlyDirectMapping;
     this->writeOnlyDemoteLocks   = device != nullptr ? device->memoryProfile().writeOnlyDemoteLocks : 0u;
-
-    this->shaderDumpPath = env::getEnvVar("DXVK_SHADER_DUMP_PATH");
 
     // The flush cap, the app profile's flushCap (docs/g1-early-commit.md
     // §7), for the device's options only (the interface's have no device and no flush tracker).

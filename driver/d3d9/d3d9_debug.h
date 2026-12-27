@@ -51,7 +51,6 @@ namespace dxvk {
     uint32_t    drawIdx       = 0u;
 
     // Frame dump
-    bool        dumpArmed     = false;
     bool        dumping       = false;
     std::FILE*  dumpFile      = nullptr;
     uint32_t    dumpCounter   = 0u;

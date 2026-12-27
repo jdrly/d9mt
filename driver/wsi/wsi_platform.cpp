@@ -48,23 +48,11 @@ namespace dxvk::wsi {
     }
   }
 
-  std::vector<const char *> getInstanceExtensions() {
-    return s_driver->getInstanceExtensions();
-  }
-
   void getWindowSize(
           HWND      hWindow,
           uint32_t* pWidth,
           uint32_t* pHeight) {
     s_driver->getWindowSize(hWindow, pWidth, pHeight);
-  }
-
-  void resizeWindow(
-          HWND             hWindow,
-          DxvkWindowState* pState,
-          uint32_t         width,
-          uint32_t         height) {
-    s_driver->resizeWindow(hWindow, pState, width, height);
   }
 
   void saveWindowState(
@@ -79,29 +67,6 @@ namespace dxvk::wsi {
           DxvkWindowState* pState,
           bool             restoreCoordinates) {
     s_driver->restoreWindowState(hWindow, pState, restoreCoordinates);
-  }
-
-  bool setWindowMode(
-          HMONITOR         hMonitor,
-          HWND             hWindow,
-          DxvkWindowState* pState,
-    const WsiMode&         mode) {
-    return s_driver->setWindowMode(hMonitor, hWindow, pState, mode);
-  }
-
-  bool enterFullscreenMode(
-          HMONITOR         hMonitor,
-          HWND             hWindow,
-          DxvkWindowState* pState,
-          [[maybe_unused]]
-          bool             modeSwitch) {
-    return s_driver->enterFullscreenMode(hMonitor, hWindow, pState, modeSwitch);
-  }
-
-  bool leaveFullscreenMode(
-          HWND             hWindow,
-          DxvkWindowState* pState) {
-    return s_driver->leaveFullscreenMode(hWindow, pState);
   }
 
   bool restoreDisplayMode() {
@@ -120,27 +85,8 @@ namespace dxvk::wsi {
     return s_driver->isMinimized(hWindow);
   }
 
-  bool isOccluded(HWND hWindow) {
-    return s_driver->isOccluded(hWindow);
-  }
-
-  void updateFullscreenWindow(
-          HMONITOR hMonitor,
-          HWND     hWindow,
-          bool     forceTopmost) {
-    s_driver->updateFullscreenWindow(hMonitor, hWindow, forceTopmost);
-  }
-
   HMONITOR getDefaultMonitor() {
     return s_driver->getDefaultMonitor();
-  }
-
-  HMONITOR enumMonitors(uint32_t index) {
-    return s_driver->enumMonitors(index);
-  }
-
-  HMONITOR enumMonitors(const LUID *adapterLUID[], uint32_t numLUIDs, uint32_t index) {
-    return s_driver->enumMonitors(adapterLUID, numLUIDs, index);
   }
 
   bool getDisplayName(
@@ -172,10 +118,6 @@ namespace dxvk::wsi {
           HMONITOR         hMonitor,
           WsiMode*         pMode) {
     return s_driver->getDesktopDisplayMode(hMonitor, pMode);
-  }
-
-  WsiEdidData getMonitorEdid(HMONITOR hMonitor) {
-    return s_driver->getMonitorEdid(hMonitor);
   }
 
 }

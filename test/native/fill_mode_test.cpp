@@ -7,8 +7,6 @@
 //  B. wireframe draws: the encoder is in Lines exactly for them, back in Fill after, over
 //     several encoders, a fresh encoder after a Lines draw included;
 //  C. a run of the same mode sends one command, not one per flush.
-// Built with -DFILL_MODE_TEST_OLD, no fill mode is ever sent (the code before #161): B fails there,
-// which is what #161 fixes.
 //   clang++ -std=c++17 -I driver/backend test/native/fill_mode_test.cpp -o /tmp/fmt && /tmp/fmt
 #include "mtl_fill_mode.h"
 
@@ -37,13 +35,11 @@ struct Context {
   bool draw(bool lines) {
     const bool first = !dynValid;
     dynValid = true;
-#ifndef FILL_MODE_TEST_OLD
     if (fillModeNeedsCommand(first, lines, lastFillLines)) {
       encoderLines = lines;
       commands++;
     }
     lastFillLines = lines;
-#endif
     return encoderLines == lines;
   }
 };

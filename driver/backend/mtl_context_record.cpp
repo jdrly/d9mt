@@ -9,12 +9,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <map>
 #include <memory>
-#include <tuple>
 
 #include "../util/log/log.h"
 #include "../util/util_exit_trace.h"
+#include "../util/util_cheap_clock.h"
 #include "../util/util_env.h"
 #include "../util/util_string.h"
 #include "../util/util_d9mt_debug.h"
@@ -38,7 +37,7 @@ namespace dxvk::backend {
   }
 
   MtlContextImpl::MtlContextImpl(Rc<MtlDeviceImpl> device)
-  : MtlContext(device), m_device(std::move(device)),
+  : m_device(std::move(device)),
     m_psoCache(m_device->wmtCompiler(), m_device.ptr(), &m_device->m_psoRegistry, &m_device->residency()) {
     const auto lines = m_device->overlayConfig().lines;
     m_countDrawArgs = prof::g_profEnabled || (lines & overlay::Draws);
@@ -88,7 +87,6 @@ namespace dxvk::backend {
        * constant blocks fit. A stream left unbound under a per-vertex layout reads
        * stride x index past its end, as it read past address 0 before. */
       bi.size      = 64u << 10;
-      bi.usage     = MtlUsage::VertexBuffer | MtlUsage::UniformBuffer;
       bi.cpuAccess = MtlCpuAccess::Write;
       m_nullBuffer = m_device->createBuffer(bi);
       if (m_nullBuffer != nullptr) {
@@ -130,17 +128,7 @@ namespace dxvk::backend {
       if (m_nullSampler != nullptr)
         m_nullSamplerId = static_cast<MtlSamplerStateImpl*>(m_nullSampler.ptr())->gpuResourceId; }
 
-    WMTArgTableInfo ati = {};
-    ati.max_buffers                = 31u;
-    ati.max_textures               = kTableTextures;
-    ati.max_samplers               = 16u;
-    ati.initialize_bindings        = 1u;
-    ati.support_attribute_strides  = 1u;
-    ArgTablePair pair;
-    pair.table[0] = WmtArgTable::adopt(MTLDevice_newArgumentTable(dev, &ati));
-    pair.table[1] = WmtArgTable::adopt(MTLDevice_newArgumentTable(dev, &ati));
-    initNullBindings(pair);
-    m_argTables.push_back(std::move(pair));
+    m_argTables.push_back(createArgumentTablePair());
 
     m_allocators.push_back(WmtAllocator::adopt(MTLDevice_newCommandAllocator(dev)));
     m_allocatorSerial.push_back(0u);
@@ -308,7 +296,6 @@ namespace dxvk::backend {
         std::remove("C:\\d9mt-test\\GPUCAP");
         Logger::info("D9MT-GPUCAPTURE trigger hit — starting capture");
         gpuCaptureStart(device, s_gpuCaptureCommits);
-        Logger::info("D9MT-GPUCAPTURE startCapture returned");
       }
     }
   }
@@ -453,7 +440,6 @@ namespace dxvk::backend {
     if (waitCompleted)
       m_device->submissions().waitFor(serial);
 
-    m_cmdbuf.reset();
     m_dirty = DirtyEverything;
 
     // Ring slices are only valid in the command buffer that allocated them
@@ -484,11 +470,6 @@ namespace dxvk::backend {
   static uint64_t canaryTestFault() {
     static const uint64_t s_n = std::strtoull(env::getEnvVar("D9MT_GPU_CANARY_TEST_FAULT").c_str(), nullptr, 10);
     return s_n;
-  }
-
-  static uint64_t canaryNowNs() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::steady_clock::now().time_since_epoch()).count());
   }
 
   // The canary slot of the command buffer being recorded: its offset in the canary buffer,
@@ -535,7 +516,7 @@ namespace dxvk::backend {
       offset = 1ull << 40;
     }
     s = { m_currentSerial, m_attFrame, reason, offset };
-    m_canaryGate.armed(canaryNowNs());
+    m_canaryGate.armed(cheap_clock::steadyNs());
     return offset;
   }
 
@@ -545,19 +526,10 @@ namespace dxvk::backend {
   // every later encoder too, so the next command buffer could only start once this one is
   // done (+12 % in a GPU-bound 4K bench). The fill can therefore run before this command
   // buffer's other work ends. Such an encoder costs GPU time of its own (bindbench without
-  // presents, two submits a frame: +2 %; bench_draws present, occluded: +1.5 % with one on
-  // every 4th). A command buffer that presents without the copy's canary (a scaled blit,
-  // MetalFX) gets one every time: every presented frame carries a canary, as a copy present's
-  // does (at most one tiny encoder a frame, in games whose window isn't the back buffer's size).
-  // One that doesn't present (a mid-frame flush, or every one while the presents are skipped)
-  // gets one only on every kCanaryEvery-th, and only once no canary of any kind was armed for
-  // 250 ms (CanaryGate): none in a game that presents, and otherwise the next eligible submit
-  // after those 250 ms, as long as submissions continue.
-  // The trade-off (mtl_canary_gate.h): without presents, a fault whose discarded command
-  // buffers all fall between two of these samples isn't reported; a burst longer than the
-  // spacing is, once a sampled command buffer of it completes (a queue that never completes
-  // again shows no LOST line; #53's D9MT-GPU-HUNG covers that on main). And without present
-  // marks, "no mark of 64" (Failed) takes 16 s or more.
+  // presents, two submits a frame: +2 %). A command buffer that presents without the copy's
+  // canary gets one every time, one that doesn't present only when mtl_canary_gate.h allows it,
+  // whose trade-off is described there. Without present marks, "no mark of 64" (Failed) takes
+  // 16 s or more.
   void MtlContextImpl::armCanary() {
     const char* reason = m_submitReason ? m_submitReason : "flush";
     m_submitReason = nullptr;
@@ -570,7 +542,7 @@ namespace dxvk::backend {
     if (!presents) {
       if (m_canaryOwn++ % kCanaryEvery != 0u)
         return;
-      if (!m_canaryGate.ownDue(canaryNowNs()))
+      if (!m_canaryGate.ownDue(cheap_clock::steadyNs()))
         return;
     }
     const uint64_t offset = canarySlot(reason);
@@ -629,7 +601,7 @@ namespace dxvk::backend {
     m_canaryChecked = completed;
   }
 
-  void MtlContextImpl::flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable,
+  void MtlContextImpl::flushCommandList(const char* reason, bool deferrable,
                                         rstats::Cause origin) {
     const rstats::CarryOutcome outcome = deferrable ? judgeCarry() : rstats::CarryOutcome::NotDeferrable;
     if (unlikely(prof::g_profEnabled))
@@ -637,19 +609,11 @@ namespace dxvk::backend {
                          m_cmdbuf && m_prefixWork);
     if (outcome == rstats::CarryOutcome::Carried) {
       carryOpenPass();
-      if (status) {
-        status->submissionId = m_currentSerial;
-        status->completed    = false;
-      }
       return;
     }
     m_submitReason = reason;
     submit(false, origin);
     beginRecording();
-    if (status) {
-      status->submissionId = m_currentSerial;
-      status->completed    = false;
-    }
   }
 
   void MtlContextImpl::endFrame() {
@@ -678,7 +642,7 @@ namespace dxvk::backend {
     m_waitBudget.onFrameEnd();
 
     static uint64_t s_diagFrame = 0u;
-    if (const uint32_t memEvery = m_device->memStatsInterval(); unlikely(memEvery)
+    if (const uint32_t memEvery = m_device->memoryProfile().statsInterval; unlikely(memEvery)
      && (s_diagFrame + 1u) % memEvery == 0u)
       Logger::warn(m_device->memStatsLine(s_diagFrame + 1u));
     if ((++s_diagFrame & 0xFFu) == 0u) {
@@ -751,9 +715,6 @@ namespace dxvk::backend {
   }
 
 
-  static bool sameAttachment(const Rc<MtlTextureView>& a,
-                             const Rc<MtlTextureView>& b);
-
   void MtlContextImpl::bindRenderTargets(MtlRenderTargets&& targets, MtlFeedbackLoopMask feedbackLoop) {
     const bool noSameViewSkip = d9mtdbg::flags() & d9mtdbg::NoSameViewSkip;
     auto sameViews = [] (const MtlRenderTargets& a, const MtlRenderTargets& b) {
@@ -790,20 +751,15 @@ namespace dxvk::backend {
      *  - the feedback-loop mask is compared;
      *  - clears, copies, blits, MSAA resolves (resolveTexture /
      *    resolveDepthStencil) and partial clears end the pass themselves
-     *    (clearRenderTarget / prepareDirectEncode);
+     *    (clearRenderTarget / prepareDirectEncode; not a depth-stencil clear
+     *    inpassClear draws inside the pass);
      *  - occlusion queries need no split: the visibility buffer is attached
      *    to every encoder and Begin/End re-arm the mode inside the pass.
      * Pending (not yet materialized) clears stay pending and fold into the
      * load action; every consumer of those targets flushes them first. */
     if (!noSameViewSkip && (m_pass.active || m_pass.pending)
-     && uint32_t(feedbackLoop) == m_passFeedbackLoop
-     && m_pass.targets.depthStencil == targets.depthStencil) {
-      bool same = true;
-      for (uint32_t i = 0u; same && i < MtlRenderTargets::MaxColorTargets; i++)
-        same = m_pass.targets.color[i] == targets.color[i];
-      if (same)
-        return;
-    }
+     && uint32_t(feedbackLoop) == m_passFeedbackLoop && sameViews(m_pass.targets, targets))
+      return;
     const uint32_t openFeedbackLoop = m_passFeedbackLoop;
     m_passFeedbackLoop = uint32_t(feedbackLoop);
 
@@ -1039,15 +995,8 @@ namespace dxvk::backend {
 
     PendingPass saved = std::move(m_pass);
     m_pass = PendingPass();
-    if (clear & MtlAspectColor) {
-      m_pass.targets.color[0] = view;
-      m_pass.clearColor[0] = true;
-      m_pass.clearValues[0] = value;
-    } else {
-      m_pass.targets.depthStencil = view;
-      if (clear & MtlAspectDepth)   { m_pass.clearDepth = true;   m_pass.depthClear = value.depth; }
-      if (clear & MtlAspectStencil) { m_pass.clearStencil = true; m_pass.stencilClear = value.stencil; }
-    }
+    (clear & MtlAspectColor ? m_pass.targets.color[0] : m_pass.targets.depthStencil) = view;
+    foldClear(m_pass, view, clear, value);
     m_pass.pending = true;
     prof::bump(prof::CntPassCloseClear);
     if (unlikely(prof::g_profEnabled))
@@ -1165,8 +1114,7 @@ namespace dxvk::backend {
 
     const float params[8] = { 0.f, 0.f, 0.f, 0.f, depth, 0.f, 0.f, 0.f };
     RingSlice rs = m_device->uploadRing().allocate(sizeof(params), 256u);
-    if (rs.cpuPtr)
-      std::memcpy(rs.cpuPtr, params, sizeof(params));
+    std::memcpy(rs.cpuPtr, params, sizeof(params));
     obj_handle_t table = selectBlitArgTable();
     MTL4ArgumentTable_setAddress(table, rs.gpuAddress, 0u);
 
@@ -1495,9 +1443,7 @@ namespace dxvk::backend {
 
     /* Metal 4 does no implicit render-pass transition: a later encoder that
      * samples or copies this attachment must be ordered after these writes. */
-    emitProducerBarrier(m_pass.encoder, uint64_t(WMTStageFragment));
-    MTLCommandEncoder_endEncoding(m_pass.encoder);
-    NSObject_release(m_pass.encoder);
+    endEncoder(m_pass.encoder, uint64_t(WMTStageFragment));
     m_pass.encoder = 0;
     m_pass.active = false;
     m_pass.pending = true;
@@ -1642,23 +1588,19 @@ namespace dxvk::backend {
     public:
       explicit AttTimer(uint64_t* acc) : m_acc(acc && !s_depth++ ? acc : nullptr), m_on(acc != nullptr) {
         if (m_acc)
-          m_t0 = now();
+          m_t0 = cheap_clock::steadyNs();
       }
       ~AttTimer() { stop(); }
       // Ends the scope early (before work the pass needs either way).
       void stop() {
         if (m_acc)
-          *m_acc += now() - m_t0;
+          *m_acc += cheap_clock::steadyNs() - m_t0;
         if (m_on)
           s_depth--;
         m_acc = nullptr;
         m_on  = false;
       }
     private:
-      static uint64_t now() {
-        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-          std::chrono::steady_clock::now().time_since_epoch()).count());
-      }
       static inline thread_local uint32_t s_depth = 0u;
       uint64_t* m_acc;
       bool      m_on;
@@ -1981,6 +1923,7 @@ namespace dxvk::backend {
         if (!skip)
           m_rs[rstats::DsDropped]++;
       }
+      uint64_t loadBytes = 0u;
       for (uint32_t s = 0u; s < m_pass.att.size(); s++) {
         const AttSlot& a = m_pass.att[s];
         if (!a.used)
@@ -1988,6 +1931,8 @@ namespace dxvk::backend {
         saved += attopt::bytesSaved(a.in, a.d, attBytes(imgs[s < kAttDepth ? s : 4u], s), skip);
         if (skip)
           continue;
+        if (a.d.load == attopt::Load::Load)
+          loadBytes += attBytes(imgs[s < kAttDepth ? s : 4u], s);
         m_rs[a.d.load == attopt::Load::Load  ? rstats::LoadLoad
            : a.d.load == attopt::Load::Clear ? rstats::LoadClear : rstats::LoadDontCare]++;
         m_rs[a.d.store == attopt::Store::Store ? rstats::StoreStore : rstats::StoreDontCare]++;
@@ -1995,16 +1940,10 @@ namespace dxvk::backend {
           prof::bump(prof::CntStoreDontCare);
       }
       m_rs[rstats::BytesSaved] += uint64_t(saved);
-      if (skip) {
+      if (skip)
         m_rs[rstats::PassesSkipped]++;
-      } else {
-        uint64_t loadBytes = 0u;
-        for (uint32_t s = 0u; s < m_pass.att.size(); s++) {
-          if (m_pass.att[s].used && m_pass.att[s].d.load == attopt::Load::Load)
-            loadBytes += attBytes(imgs[s < kAttDepth ? s : 4u], s);
-        }
+      else
         splitCheck(loadBytes);
-      }
     }
 
     if (unlikely(dbg & d9mtdbg::AttTrace)) {
@@ -2103,8 +2042,6 @@ namespace dxvk::backend {
 
 
   bool MtlContextImpl::attSampled(const MtlTexture* img) const {
-    if (img == nullptr)
-      return false;
     if (static_cast<const MtlTextureImpl*>(img)->attSampledEpoch == m_pass.epoch)
       return true;
     for (const auto& b : m_bindings) {
@@ -2175,8 +2112,6 @@ namespace dxvk::backend {
 
 
   void MtlContextImpl::attWrite(const MtlTexture* img, rstore::Reason why) {
-    if (img == nullptr)
-      return;
     // Partial writes keep the rest of the contents: make memory hold them first.
     attRead(img, why);
     attOverwrite(img);
@@ -2248,9 +2183,7 @@ namespace dxvk::backend {
     }
 
     obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
-    emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-    MTLCommandEncoder_endEncoding(enc);
-    NSObject_release(enc);
+    endEncoder(enc, uint64_t(WMTStageFragment));
     m_keepAlive.push_back(Rc<MtlTexture>(t));
 
     uint8_t restored = 0u;
@@ -2258,29 +2191,22 @@ namespace dxvk::backend {
     if (clearDepth)   { t->attDepth.content   = attopt::Content::Cleared; restored |= rstore::AspectDepth; }
     if (clearStencil) { t->attStencil.content = attopt::Content::Cleared; restored |= rstore::AspectStencil; }
 
+    rstore::Key k;
+    k.format  = uint32_t(t->format);
+    k.width   = t->extent.width;
+    k.height  = t->extent.height;
+    k.aspects = restored;
+    k.reason  = why;
+    k.api     = rstore::Api(m_apiTag < uint32_t(rstore::Api::Count) ? m_apiTag : 0u);
     if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::Restores]++;
       m_rs[rstats::BytesSaved] -= bytes;
-      rstore::Key k;
-      k.format  = uint32_t(t->format);
-      k.width   = t->extent.width;
-      k.height  = t->extent.height;
-      k.aspects = restored;
-      k.reason  = why;
-      k.api     = rstore::Api(m_apiTag < uint32_t(rstore::Api::Count) ? m_apiTag : 0u);
       m_device->restoreLog().add(k);
     }
 
     // att_trace: the restores share the pass decisions' line budget.
     if (unlikely(d9mtdbg::flags() & d9mtdbg::AttTrace) && m_attTraceOn && m_attTraceBudget) {
       m_attTraceBudget--;
-      rstore::Key k;
-      k.format  = uint32_t(t->format);
-      k.width   = t->extent.width;
-      k.height  = t->extent.height;
-      k.aspects = restored;
-      k.reason  = why;
-      k.api     = rstore::Api(m_apiTag < uint32_t(rstore::Api::Count) ? m_apiTag : 0u);
       Logger::warn(str::format("D9MT-ATT restore after pass=", m_attEpoch, " ", rstore::describe(k),
         m_apiTag ? "" : " (api tags need D9MT_PROFILE)"));
     }
@@ -2417,10 +2343,6 @@ namespace dxvk::backend {
     m_dirty |= DirtyDepthBias;
   }
 
-  void MtlContextImpl::setDepthBounds(MtlDepthBounds bounds) {
-    /* accepted but intentionally a no-op: Metal has no depth-bounds test */
-  }
-
   void MtlContextImpl::bindVertexBuffer(uint32_t binding, MtlBufferSlice&& slice, uint32_t stride) {
     auto& stream = m_vertexStreams[binding];
     if (stream.stride != stride) {
@@ -2438,22 +2360,13 @@ namespace dxvk::backend {
     auto& stream = m_vertexStreams[binding];
     if (!stream.slice.defined())
       return;
-    if (stream.stride != stride) {
-      m_psoGenDirty |= PsoGenStride;
-      m_dirty |= DirtyPso;
-    }
-    stream.slice = MtlBufferSlice(stream.slice.buffer(), stream.slice.storage(),
-                                  offset, length);
-    stream.stride = stride;
-    m_drawLimitsDirty = true;
-    m_dirtyVertexStreams |= 1u << binding;
-    m_dirty |= DirtyVertexBuffers;
+    bindVertexBuffer(binding, MtlBufferSlice(stream.slice.buffer(), stream.slice.storage(),
+                                             offset, length), stride);
   }
 
   void MtlContextImpl::bindIndexBuffer(MtlBufferSlice&& slice, MtlIndexType type) {
     m_indexBuffer = std::move(slice);
     m_indexType = type;
-    m_dirty |= DirtyIndexBuffer;
   }
 
   void MtlContextImpl::bindUniformBuffer(MtlStageMask stages, uint32_t slot, MtlBufferSlice&& slice) {
@@ -2462,7 +2375,6 @@ namespace dxvk::backend {
         auto& cbv = m_bindings[s].cbvs[slot];
         cbv.slice = slice;
         cbv.rangeOffset = 0;
-        cbv.rangeLength = slice.length();
         m_bindings[s].dirtyCbvs |= 1u << slot;
       }
     }
@@ -2475,7 +2387,6 @@ namespace dxvk::backend {
       if (stages & (1u << s)) {
         auto& cbv = m_bindings[s].cbvs[slot];
         cbv.rangeOffset = offset;
-        cbv.rangeLength = length;
         m_bindings[s].dirtyCbvs |= 1u << slot;
       }
     }
@@ -2538,7 +2449,6 @@ namespace dxvk::backend {
       if (stages & (1u << s)) {
         auto& b = m_bindings[s];
         std::memcpy(b.pushData.data() + baseOff + offset, data, size);
-        b.pushDirtyLo = b.pushDirtyLo ? std::min(b.pushDirtyLo, baseOff + offset) : baseOff + offset;
         b.pushDirtyHi = std::max(b.pushDirtyHi, baseOff + offset + size);
         b.pushExtent  = std::max(b.pushExtent, baseOff + offset + size);
       }
@@ -2552,7 +2462,6 @@ namespace dxvk::backend {
       return true;
     MtlBufferCreateInfo bi = {};
     bi.size      = uint64_t(3u * (kFanMaxVerts - 2u)) * 4u;
-    bi.usage     = MtlUsage::IndexBuffer;
     bi.cpuAccess = MtlCpuAccess::Write;
     Rc<MtlBuffer> buf = m_device->createBuffer(bi);
     uint32_t* p = buf != nullptr ? static_cast<uint32_t*>(buf->mapPtr(0u)) : nullptr;
@@ -2773,11 +2682,6 @@ namespace dxvk::backend {
       m_split.note(m_rs, cause);
     ensureCommandBuffer();
     m_prefixWork = true;
-  }
-
-  void MtlContextImpl::encodeDirect(std::function<void(obj_handle_t)>&& fn) {
-    m_prefixWork = true;
-    fn(m_cmdbuf.handle());
   }
 
 }

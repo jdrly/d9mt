@@ -17,8 +17,7 @@
 //   rt/rect       ColorFill of an uncompressed surface: whole / part of it
 //   bc            ColorFill of a block-compressed surface (BC1-3, DXT1-5)
 //   fill skip     ColorFills left alone: ATI1/ATI2, or an uncompressed
-//                 surface that can't be rendered to (a texture without
-//                 D3DUSAGE_RENDERTARGET)
+//                 surface whose image has no render-target usage
 //
 // XFER-SUMMARY with the session's totals when the device is destroyed.
 // Off (D9MT_PROFILE unset): nothing is counted. Header-only and

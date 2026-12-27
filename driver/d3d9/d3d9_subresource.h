@@ -111,11 +111,6 @@ namespace dxvk {
       return m_baseTexture;
     }
 
-    inline void Swap(D3D9Subresource* Other) {
-      std::swap(m_texture,          Other->m_texture);
-      std::swap(m_renderTargetView, Other->m_renderTargetView);
-    }
-
   protected:
 
     IUnknown*               m_container;

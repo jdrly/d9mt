@@ -12,13 +12,7 @@ namespace dxvk::wsi {
     virtual ~WsiDriver() {
     }
 
-    virtual std::vector<const char *> getInstanceExtensions() = 0;
-
     virtual HMONITOR getDefaultMonitor() = 0;
-
-    virtual HMONITOR enumMonitors(uint32_t index) = 0;
-
-    virtual HMONITOR enumMonitors(const LUID *adapterLUID[], uint32_t numLUIDs, uint32_t index) = 0;
 
     virtual bool getDisplayName(
             HMONITOR         hMonitor,
@@ -41,18 +35,10 @@ namespace dxvk::wsi {
             HMONITOR         hMonitor,
             WsiMode*         pMode) = 0;
 
-    virtual WsiEdidData getMonitorEdid(HMONITOR hMonitor) = 0;
-
     virtual void getWindowSize(
             HWND      hWindow,
             uint32_t* pWidth,
             uint32_t* pWeight) = 0;
-
-    virtual void resizeWindow(
-            HWND             hWindow,
-            DxvkWindowState* pState,
-            uint32_t         width,
-            uint32_t         weight) = 0;
 
     virtual void saveWindowState(
             HWND             hWindow,
@@ -64,23 +50,6 @@ namespace dxvk::wsi {
             DxvkWindowState* pState,
             bool             restoreCoordinates) = 0;
 
-    virtual bool setWindowMode(
-            HMONITOR         hMonitor,
-            HWND             hWindow,
-            DxvkWindowState* pState,
-      const WsiMode&         mode) = 0;
-
-    virtual bool enterFullscreenMode(
-            HMONITOR         hMonitor,
-            HWND             hWindow,
-            DxvkWindowState* pState,
-            [[maybe_unused]]
-            bool             modeSwitch) = 0;
-
-    virtual bool leaveFullscreenMode(
-            HWND             hWindow,
-            DxvkWindowState* pState) = 0;
-
     virtual bool restoreDisplayMode() = 0;
 
     virtual HMONITOR getWindowMonitor(HWND hWindow) = 0;
@@ -88,13 +57,6 @@ namespace dxvk::wsi {
     virtual bool isWindow(HWND hWindow) = 0;
 
     virtual bool isMinimized(HWND hWindow) = 0;
-
-    virtual bool isOccluded(HWND hWindow) = 0;
-
-    virtual void updateFullscreenWindow(
-            HMONITOR hMonitor,
-            HWND     hWindow,
-            bool     forceTopmost) = 0;
   };
 
   struct WsiBootstrap {
@@ -108,6 +70,5 @@ namespace dxvk::wsi {
 
   void init();
   void quit();
-  std::vector<const char *> getInstanceExtensions();
 
 }

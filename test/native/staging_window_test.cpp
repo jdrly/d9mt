@@ -249,7 +249,7 @@ namespace dxvk {
   struct MtlContext {
     Sim* sim;
     void signal(const Rc<sync::Fence>& fence, uint64_t value);
-    void flushCommandList(const char*, MtlSubmitStatus*, bool deferrable, int origin);
+    void flushCommandList(const char*, bool deferrable, int origin);
     void copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOffset, const Rc<MtlBuffer>& src,
                     MtlDeviceSize srcOffset, MtlDeviceSize length, uint8_t copyClass = 0u);
     void invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& old);
@@ -363,7 +363,7 @@ namespace dxvk {
     sim->note(value);
   }
 
-  void MtlContext::flushCommandList(const char*, MtlSubmitStatus*, bool deferrable, int) {
+  void MtlContext::flushCommandList(const char*, bool deferrable, int) {
     if (deferrable && sim->carry)
       sim->device->open = true;
     else
@@ -456,8 +456,6 @@ namespace dxvk {
     void unlock() { CHECK(m_lockCount == 1u); m_lockCount--; }
     uint32_t DecrementLockCount() { return m_lockCount ? --m_lockCount : 0u; }
     void PreLoad();
-    void breakMapping() { m_allocation->mapPtr = nullptr; }
-    void fixMapping() { m_allocation->mapPtr = m_allocation->mem.data(); }
     D3D9Range& DirtyRange() { return m_dirtyRange; }
     bool NeedsReadback() const { return m_readback; }
     void SetNeedsReadback(bool state) { m_readback = state; }
@@ -597,7 +595,6 @@ namespace dxvk {
   struct D3D9DeviceLock { ~D3D9DeviceLock() { } };
 
   class D3D9DeviceEx {
-    friend struct DxvkD3D8Bridge;
   public:
     constexpr static MtlDeviceSize StagingBufferSize = 4u << 10;
 
@@ -851,7 +848,7 @@ namespace dxvk {
     }
 
     void nop() { EmitCs<CsFamily::Other>([] (MtlContext*) { }); }
-    void present() { ExecuteFlush(stats::FlushOrigin::Present, false); }
+    void present() { ExecuteFlush(stats::FlushOrigin::Present); }
 
     void finish() {
       present();
@@ -916,7 +913,7 @@ namespace dxvk {
     bool WaitForResource(const MtlBuffer&, uint64_t, DWORD, stats::LockWait) { sim.drain(); return true; }
     HRESULT LockBuffer(D3D9CommonBuffer* pResource, UINT OffsetToLock, UINT SizeToLock, void** ppbData, DWORD Flags);
     void ConsiderFlush(GpuFlushType FlushType, stats::FlushOrigin Origin, bool AllowDefer = false);
-    void ExecuteFlush(stats::FlushOrigin Origin, bool Synchronize9On12, bool Deferrable = false);
+    void ExecuteFlush(stats::FlushOrigin Origin, bool Deferrable = false);
 
     size_t                    m_chunkCommands;
     Rc<MtlDevice>             m_dxvkDevice;
@@ -935,14 +932,13 @@ namespace dxvk {
     D3D9CmdType m_csDataType = D3D9CmdType::None;
     void*                     m_csData = nullptr;
     Rc<sync::Fence>           m_submissionFence = std::make_shared<sync::Fence>();
-    MtlSubmitStatus           m_submitStatus;
     std::atomic<bool>         m_flushDeferPending = { false };
     GpuFlushTracker           m_flushTracker;
     FlushPacer                m_flushPacer;
     Initializer*              m_initializer = &m_init;
     struct { bool allowDiscard = true, ignoreDefaultBufferLockRange = false; uint32_t writeOnlyDemoteLocks = 0u;
              bool forceDrawTimeBufferUpload = false; } m_d3d9Options;
-    struct Decl { uint32_t GetStreamMask() const { return ~0u; } } m_decl;
+    struct Decl { uint32_t GetStreamMask() const { return ~0u; } };
     struct Target {
       D3D9Surface* surface = nullptr;
       D3D9Surface* ptr() const { return surface; }
@@ -972,15 +968,6 @@ namespace dxvk {
 
 #include "device.inc"
 #include "preload.inc"
-
-  struct RECT { int left, top, right, bottom; };
-  struct POINT { int x, y; };
-  using IDirect3DSurface9 = D3D9Surface;
-  struct DxvkD3D8Bridge {
-    D3D9DeviceEx* m_device;
-    HRESULT UpdateTextureFromBuffer(IDirect3DSurface9*, IDirect3DSurface9*, const RECT*, const POINT*);
-  };
-#include "bridge.inc"
 
 }
 
@@ -1359,13 +1346,7 @@ static void failedUnlockBuffer() {
   dev.draw(a, 0u, 4u * K);
   dev.draw(a, 6u * K, 2u * K);
 
-  // Nothing to copy from: no slice is taken.
   dev.writeDirty(a, 0u, 1u * K);
-  a.breakMapping();
-  g_oom = true;
-  CHECK(dev.UnlockBuffer(&a) == D3DERR_OUTOFVIDEOMEMORY && dev.charged() == 12u * K);
-  g_oom = false;
-  a.fixMapping();
   CHECK(dev.UnlockBuffer(&a) == D3D_OK && dev.charged() == 13u * K);
 
   // A draw's upload ends the pending state too: what a refused Lock then marks isn't uploaded.
@@ -1668,24 +1649,6 @@ static void failedUpdateTexture(bool cube, bool convert, bool autogen) {
   dev.finish();
 }
 
-// The D3D8 bridge copies from the source's CPU copy into the destination's image, not the other way round.
-static void bridgeUpdate() {
-  D3D9DeviceEx dev(83u);
-  D3D9CommonTexture src(&dev, 16u, 1u, 1u, D3DPOOL_MANAGED), dst(&dev, 32u, 2u, 1u, D3DPOOL_DEFAULT);
-  dev.lockTexture(src, 0u, 0u);
-  CHECK(dev.unlockTexture(src, 0u, 0u) == D3D_OK);
-  D3D9Surface from = { &src, 0u }, to = { &dst, 1u };   // 16x16 both, at different subresources
-  const RECT rect = { 4, 8, 12, 16 };
-  const POINT point = { 2, 0 };
-  CHECK(DxvkD3D8Bridge { &dev }.UpdateTextureFromBuffer(&to, &from, &rect, &point) == D3D_OK);
-  dev.finish();
-  std::vector<uint8_t> expected(16u * 16u * 2u);
-  for (size_t y = 0u; y < 8u; y++)
-    std::copy_n(&src.app[((y + 8u) * 16u + 4u) * 2u], 16u, &expected[(y * 16u + 2u) * 2u]);
-  CHECK(dst.GetImage()->mem[1] == expected && dst.NeedsReadback(1u));
-  CHECK(src.GetImage()->mem[0] == std::vector<uint8_t>(16u * 16u * 2u) && !src.NeedsReadback(0u));
-}
-
 static void failedColorFill(Fail fail) {
   D3D9DeviceEx dev(67u);
   D3D9CommonBuffer filler(4u * K, false);
@@ -1814,7 +1777,6 @@ int main() {
   for (uint32_t i = 0u; i < 8u; i++)
     failedUnlockTarget(i & 1u, i & 2u, i & 4u);
   failedPreLoad();
-  bridgeUpdate();
   for (bool convert : { false, true }) {
     failedManagedTexture(false, convert, false);
     failedManagedTexture(true, convert, false);

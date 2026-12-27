@@ -13,10 +13,9 @@
 #include "../../driver/mtl/mtl_overlay.h"
 #include "../../bridge/unix/overlay_timing.h"
 
-#include <thread>
-
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -364,7 +363,7 @@ int main() {
     CHECK(has(line, "shown=2 dropped=1 pend=0 lost=0 onscreen=33.3/0.00/33.3 refreshes=0/1/0 late=1"));
   }
 
-  // 8. review 2 #1: A -> B -> A (the swapchain's presenters are cached per window). The counts are
+  // 8. A -> B -> A (the swapchain's presenters are cached per window). The counts are
   //    the streams' (pend passed in, lost from the drains), so returning to A reports nothing
   //    stale; the rebinds only break the chain: no interval spans a switch.
   {

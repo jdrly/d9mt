@@ -22,12 +22,9 @@
 #include "../util/com/com_pointer.h"
 
 #include "../util/log/log.h"
-#include "../util/log/log_debug.h"
 
 #include "../util/rc/util_rc.h"
 #include "../util/rc/util_rc_ptr.h"
-
-#include "../util/sync/sync_recursive.h"
 
 #include "../util/util_env.h"
 #include "../util/util_enum.h"
@@ -55,8 +52,6 @@ namespace dxvk {
 
 using D3D9VertexElements = std::vector<D3DVERTEXELEMENT9>;
 
-#include <d3d12.h>
-
 #define MAX_D3D9ON12_QUEUES 2
 
 struct D3D9ON12_ARGS {
@@ -69,29 +64,11 @@ struct D3D9ON12_ARGS {
 
 extern "C" {
 
-  typedef IDirect3D9* (WINAPI* PFN_Direct3DCreate9On12)(UINT sdk_version, D3D9ON12_ARGS* override_list, UINT override_entry_count);
   IDirect3D9* WINAPI Direct3DCreate9On12(UINT sdk_version, D3D9ON12_ARGS* override_list, UINT override_entry_count);
 
-  typedef HRESULT(WINAPI* PFN_Direct3DCreate9On12Ex)(UINT sdk_version, D3D9ON12_ARGS* override_list, UINT override_entry_count, IDirect3D9Ex** output);
   HRESULT WINAPI Direct3DCreate9On12Ex(UINT sdk_version, D3D9ON12_ARGS* override_list, UINT override_entry_count, IDirect3D9Ex** output);
 
 }
-
-MIDL_INTERFACE("e7fda234-b589-4049-940d-8878977531c8")
-IDirect3DDevice9On12 : public IUnknown {
-
-  virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) = 0;
-  virtual ULONG STDMETHODCALLTYPE AddRef() = 0;
-  virtual ULONG STDMETHODCALLTYPE Release() = 0;
-
-  virtual HRESULT STDMETHODCALLTYPE GetD3D12Device(REFIID riid, void** object) = 0;
-  virtual HRESULT STDMETHODCALLTYPE UnwrapUnderlyingResource(IDirect3DResource9* resource, ID3D12CommandQueue* command_queue, REFIID riid, void** object) = 0;
-  virtual HRESULT STDMETHODCALLTYPE ReturnUnderlyingResource(IDirect3DResource9* resource, UINT num_sync, UINT64* signal_values, ID3D12Fence** fences) = 0;
-};
-
-#ifndef _MSC_VER
-__CRT_UUID_DECL(IDirect3DDevice9On12,      0xe7fda234,0xb589,0x4049,0x94,0x0d,0x88,0x78,0x97,0x75,0x31,0xc8);
-#endif
 
 enum class D3D9ShaderType : uint16_t {
   VertexShader = 0,

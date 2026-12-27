@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstring>
 #include <sstream>
 
 namespace dxvk {
@@ -286,7 +285,7 @@ namespace dxvk {
       // during startup; re-saving the file triggers it.
       if (startup) {
         DebugLogRaw("D9MT-DEBUG `dump` present at startup ignored; re-save the file to dump a frame");
-      } else if (!m_dbg.dumping) {
+      } else {
         DebugBeginDump();
       }
     }
@@ -358,12 +357,10 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::DebugEndDump() {
-    if (m_dbg.dumpFile) {
-      std::fprintf(m_dbg.dumpFile, "PRESENT frame=%llu draws=%u\n",
-        (unsigned long long)m_dbg.frame, m_dbg.drawIdx);
-      std::fclose(m_dbg.dumpFile);
-      m_dbg.dumpFile = nullptr;
-    }
+    std::fprintf(m_dbg.dumpFile, "PRESENT frame=%llu draws=%u\n",
+      (unsigned long long)m_dbg.frame, m_dbg.drawIdx);
+    std::fclose(m_dbg.dumpFile);
+    m_dbg.dumpFile = nullptr;
     DebugLogRaw(str::format("D9MT-DEBUG dump ", m_dbg.dumpCounter, " written (",
       m_dbg.drawIdx, " draws)"));
     if (m_dbg.logFile)
@@ -465,8 +462,7 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::DebugWriteShaderAlways(const std::string& name, const void* code, size_t size) {
-    // Despite the name: only when D9MT_SHADER_DUMP_PATH or D9MT_DEBUG_FILE is set.
+  void D3D9DeviceEx::DebugDumpRejectedShader(const std::string& name, const void* code, size_t size) {
     DebugInitPath();
     if (m_dbg.shaderDir.empty())
       return;
@@ -624,8 +620,7 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::DebugQueryLine(const std::string& text) {
-    if (m_dbg.dumpFile)
-      std::fprintf(m_dbg.dumpFile, "  %s @D%u\n", text.c_str(), m_dbg.drawIdx);
+    DebugEvent(text);
     if (m_dbg.flags & d9mtdbg::OccTrace)
       DebugLog(str::format("f", m_dbg.frame, " @D", m_dbg.drawIdx, " ", text));
   }

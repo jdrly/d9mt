@@ -9,6 +9,7 @@
 
 #include "../util/log/log.h"
 #include "../util/util_env.h"
+#include "../util/util_error.h"
 #include "../util/config/config.h"
 
 namespace dxvk {
@@ -65,103 +66,12 @@ namespace dxvk {
     m_stateCachePtr.store(cache.ptr(), std::memory_order_release);
   }
 
-  Rc<MtlBuffer> MtlDevice::createBuffer(const MtlBufferCreateInfo& info) {
-    Logger::warn("MtlDevice::createBuffer: stub");
-    return nullptr;
-  }
-
-  Rc<MtlTexture> MtlDevice::createImage(const MtlImageCreateInfo& info) {
-    Logger::warn("MtlDevice::createImage: stub");
-    return nullptr;
-  }
-
-  Rc<MtlTextureView> MtlDevice::createImageView(
-    const Rc<MtlTexture>& image, const MtlImageViewKey& key) {
-    Logger::warn("MtlDevice::createImageView: stub");
-    return nullptr;
-  }
-
-  Rc<MtlSamplerState> MtlDevice::createSampler(const MtlSamplerKey& key) {
-    Logger::warn("MtlDevice::createSampler: stub");
-    return nullptr;
-  }
-
-  Rc<MtlShaderFunction> MtlDevice::createShaderFunction(
-    MtlShaderStage stage, const void* metallib, size_t size, const void* fallback, size_t fallbackSize) {
-    Logger::warn("MtlDevice::createShaderFunction: stub");
-    return nullptr;
-  }
-
-  void MtlDevice::submitCompile(const Rc<MtlCompileTask>& task, bool urgent) { }
-
-  size_t MtlDevice::pendingCompiles() {
-    return 0u;
-  }
-
-  Rc<MtlContext> MtlDevice::createContext() {
-    Logger::warn("MtlDevice::createContext: stub");
-    return nullptr;
-  }
-
-  uint64_t MtlDevice::getCompletedSerial() {
-    return 0u;
-  }
-
-  bool MtlDevice::isSerialComplete(uint64_t serial) {
-    return serial <= getCompletedSerial();
-  }
-
-  uint64_t MtlDevice::getNextSerial() {
-    return 1u;
-  }
-
-  void MtlDevice::waitForIdle() {
-    Logger::warn("MtlDevice::waitForIdle: stub");
-  }
-
-  bool MtlDevice::supportsFormat(MtlFormat format, MtlUsage usage) const {
-    return format != MtlFormat::Invalid;
-  }
-
   const MtlDeviceInfo& MtlDevice::deviceInfo() const {
     return m_info;
   }
 
-  Rc<MtlAllocation> MtlDevice::renameBuffer(MtlBuffer* buffer, bool requireHostMemory) {
-    Logger::warn("MtlDevice::renameBuffer: stub");
-    return nullptr;
-  }
-
-  void MtlDevice::waitForResource(const MtlResource& resource) {
-    (void) resource;
-    Logger::warn("MtlDevice::waitForResource: stub");
-  }
-
-  MtlGpuQueryStatus MtlQuery::getData(MtlQueryData& out) {
-    out = MtlQueryData{};
-    return MtlGpuQueryStatus::Available;
-  }
-
-  MtlGpuEventStatus MtlEvent::test() {
-    return MtlGpuEventStatus::Signaled;
-  }
-
-  Rc<MtlQuery> MtlDevice::createGpuQuery(MtlQueryType type) {
-    Rc<MtlQuery> q = new MtlQuery();
-    q->type = type;
-    return q;
-  }
-
-  Rc<MtlEvent> MtlDevice::createGpuEvent() {
-    return new MtlEvent();
-  }
-
   uint64_t MtlDevice::getTimestampFrequency() const {
     return 1000000000ull;
-  }
-
-  uint64_t MtlDevice::allocatedBytes() {
-    return 0u;
   }
 
   const MtlDeviceInfo& MtlAdapter::deviceInfo() const {
@@ -171,10 +81,8 @@ namespace dxvk {
   Rc<MtlDevice> MtlAdapter::createDevice() {
     extern Rc<MtlDevice> backendCreateDevice(const MtlMemoryProfile& profile, const AppProfile& app);
     Rc<MtlDevice> device = backendCreateDevice(m_memProfile, m_appProfile);
-    if (device == nullptr) {
-      Logger::err("MtlAdapter::createDevice: backend device unavailable");
-      return new MtlDevice();
-    }
+    if (device == nullptr)
+      throw DxvkError("MtlAdapter::createDevice: backend device unavailable");
     return device;
   }
 

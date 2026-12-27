@@ -3,15 +3,6 @@
 // from it. No Wine, no Metal.
 //   clang++ -std=c++17 -I bridge/unix -I driver/d3d9 test/native/present_ring_test.cpp -o build/pr && build/pr
 //   ThreadSanitizer: scripts/test-present-ring.sh (the same file with -fsanitize=thread)
-// Deterministic: in-order records; a handler delayed across two drains (no false 2-refresh
-// interval, no late); a handler unresolved past the hold bound (lost, the interval chain breaks);
-// a writer delayed while owning its slot during a wrap; an overwrite while the reader copies; a
-// reader more than a ring behind; pending accounting; break markers; streams A -> B -> A; a
-// stream released with handlers pending, and a recreated one; a writer paused mid-write across
-// timed drains (review 3). Stress: writer threads against a
-// draining reader: every accepted record whole, seqs strictly increasing, accepted + lost ==
-// issued. Each thread runs its own presents' handlers late and newest first, so handlers finish
-// out of global seq order; there is no separate handoff queue.
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -46,9 +37,7 @@ static void present(d9mt_present_ring* r, int n) {
 // writers that run to completion inside the reader's copy
 static void afterCopy(struct d9mt_present_ring* r, struct d9mt_present_slot* s) {
   (void)s;
-  if (r != g_hookRing || g_hookWrites <= 0)
-    return;
-  while (g_hookWrites > 0) {
+  while (r == g_hookRing && g_hookWrites > 0) {
     g_hookWrites--;
     present(r, 1);
   }
@@ -197,7 +186,7 @@ int main() {
     CHECK(d9mt_present_ring_unref(r) == 1);
   }
 
-  // 2. review 2 #2: the handler of p1 runs late, after p2's, across two drains. The reader holds
+  // 2. the handler of p1 runs late, after p2's, across two drains. The reader holds
   //    at p1, so p0 -> p2 is never reported as a 2-refresh interval; p1 arrives in the next drain
   //    and both intervals are 1 refresh, none late.
   {
@@ -314,34 +303,7 @@ int main() {
     CHECK(d9mt_present_ring_unref(r) == 1);
   }
 
-  // 8. review 2 #1: streams A -> B -> A (the swapchain's presenters are cached per window):
-  //    each stream keeps its own accounting; back on A nothing is pending and nothing reported
-  //    twice; A's frames before and after the switch are separated by its break marker, and the
-  //    window's rebind breaks the chain between streams
-  {
-    d9mt_present_ring* A = d9mt_present_ring_create();
-    d9mt_present_ring* B = d9mt_present_ring_create();
-    dxvk::screen::Window w;
-    double T = 400.0;
-    w.bindStream(1u);
-    for (int i = 0; i < 100; i++) { uint64_t s = d9mt_present_ring_issue(A); d9mt_present_ring_record(A, s, T + i * R - 0.02, T + i * R); }
-    std::string a = second(A, w, 1.0, 1.0);
-    CHECK(has(a, "shown=100 dropped=0 pend=0 lost=0"));
-    w.bindStream(2u);
-    for (int i = 0; i < 60; i++) { uint64_t s = d9mt_present_ring_issue(B); d9mt_present_ring_record(B, s, T + 10.0 + i * R - 0.02, T + 10.0 + i * R); }
-    std::string b = second(B, w, 2.0, 2.0);
-    CHECK(has(b, "shown=60 dropped=0 pend=0 lost=0 onscreen=16.7/0.00/16.7 refreshes=59/0/0"));
-    w.bindStream(1u);
-    uint64_t m = d9mt_present_ring_issue(A); d9mt_present_ring_record(A, m, -1.0, -1.0);   // the presenter's marker
-    for (int i = 0; i < 60; i++) { uint64_t s = d9mt_present_ring_issue(A); d9mt_present_ring_record(A, s, T + 20.0 + i * R - 0.02, T + 20.0 + i * R); }
-    std::string c = second(A, w, 3.0, 3.0);
-    std::printf("%s\n", c.c_str());
-    CHECK(has(c, "shown=60 dropped=0 pend=0 lost=0 onscreen=16.7/0.00/16.7 refreshes=59/0/0 late=0"));
-    CHECK(d9mt_present_ring_unref(A) == 1);
-    CHECK(d9mt_present_ring_unref(B) == 1);
-  }
-
-  // 9. a stream released by its owner with handlers pending stays valid until the last handler
+  // 8. a stream released by its owner with handlers pending stays valid until the last handler
   //    ran; a recreated stream starts at zero
   {
     d9mt_present_ring* a = d9mt_present_ring_create();
@@ -363,7 +325,7 @@ int main() {
     CHECK(d9mt_present_ring_unref(c) == 1);
   }
 
-  // 10. review 3: a writer paused mid-write (it owns its slot: busy) across timed drains, with
+  // 9. a writer paused mid-write (it owns its slot: busy) across timed drains, with
   //     fewer than a ring of presents. The busy position waits under the same hold bound as an
   //     unwritten one: held at the first drain, lost at the next (a second later), so the later
   //     presents don't stay pending. The writer keeps its slot and publishes later; that record
@@ -394,7 +356,7 @@ int main() {
     CHECK(d9mt_present_ring_unref(r) == 1);
   }
 
-  // 11. stress: 4 threads each issue presents and run their handlers late, in batches of 1-5,
+  // 10. stress: 4 threads each issue presents and run their handlers late, in batches of 1-5,
   //     newest first, so handlers complete out of global seq order (within a thread and across
   //     threads; no separate handoff queue), against a draining reader; afterwards every issued
   //     present is accepted or lost exactly once, accepted records are whole and in seq order

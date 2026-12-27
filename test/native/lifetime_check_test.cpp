@@ -78,7 +78,7 @@ int main() {
   SubmissionTracker st(0u);
   lifetime::attach(&st);
 
-  // 1. Bug A: a view released while the open serial samples it
+  // 1. #23: a view released while the open serial samples it
   const uint64_t rec = st.nextSerial();
   lifetime::noteUse(0x1000u, rec, lifetime::Use::Sampled);
   lifetime::checkRelease(0x1000u, "texture view");

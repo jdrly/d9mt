@@ -314,18 +314,6 @@ namespace dxvk {
       m_depthBiasTestMarker = true;
 
     if (registerType == RegisterType::eSampler) {
-      switch (dcl.getTextureType()) {
-        case TextureType::eTexture3D:
-          m_imageViewTypes[index] = MtlTextureViewType::e3D;
-          break;
-        case TextureType::eTextureCube:
-          m_imageViewTypes[index] = MtlTextureViewType::eCube;
-          break;
-        case TextureType::eTexture2D:
-        default:
-          m_imageViewTypes[index] = MtlTextureViewType::e2D;
-          break;
-      }
       m_usedSamplers |= 1u << index;
       return true;
     }

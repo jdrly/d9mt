@@ -26,7 +26,6 @@ struct D3D9CommonTexture {
   const D3D9CommonTexture* m_device = this;
   const MtlFormatInfo* UnsupportedFormatInfo(D3D9Format) const { std::abort(); }
   MtlExtent3D GetExtentMip(UINT) const { return extent; }
-  UINT GetPlaneCount() const { return 1; }
   MtlDeviceSize GetMipSize(UINT) const;
 };
 MtlDeviceSize align(MtlDeviceSize n, UINT a) { return (n+a-1)/a*a; }

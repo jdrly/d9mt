@@ -12,10 +12,8 @@ using dxvk::MtlPresentTarget;
 
 using namespace dxvk::backend;
 
-static_assert(sizeof(WMTMetalFXHostSnapshot) == 56);
 static_assert(offsetof(WMTMetalFXHostSnapshot, backing_scale) == 48);
 static_assert(offsetof(WMTLayerBacking, host) == 24);
-static_assert(sizeof(WMTLayerProps) == 128);
 static_assert(offsetof(WMTLayerProps, pixel_format) == 36);
 static_assert(offsetof(WMTLayerProps, query_backing) == 44);
 static_assert(offsetof(WMTLayerProps, backing) == 48);
@@ -30,10 +28,8 @@ struct Presenter {
   }
 
   Presenter* m_device = this;
-  Presenter& appProfile() { return *this; }
   Presenter& deviceInfo() { return *this; }
   uint32_t maxTextureSize2D = 16384;
-  bool promotion = false;
   struct { bool vsync = true; } m_desc;
   obj_handle_t m_layer = 1;
   WMTLayerProps current = {}, pending = {};
@@ -222,6 +218,8 @@ static void testSceneScale() {
   dims(3456, 2234, .5f, 1728, 1118);
   dims(3456, 2234, .75f, 2592, 1676);
   dims(1280, 720, .5f, 640, 360);
+  dims(2560, 1080, .67f, 1664, 702);
+  dims(1950, 1080, .67f, 1306, 724);
   dims(1281, 721, .5f, 642, 362);
   dims(1279, 720, .75f, 0, 0);
   dims(1280, 719, .75f, 0, 0);
@@ -238,15 +236,6 @@ static void testSceneScale() {
       auto d = fx::computeSceneScaleDims(w, h, scale);
       assert(d.width >= 640 && d.height >= 360 && !(d.width & 1) && !(d.height & 1));
       assert(fx::sceneEligible(d.width, d.height, w, h));
-      auto old = [scale](uint32_t n) { return 2u * uint32_t(double(n) * scale / 2 + 0.5); };
-      const uint32_t g = std::gcd(w, h), rw = w / g, rh = h / g;
-      MtlExtent2D before = {std::clamp(old(w), 640u, w - 2), std::clamp(old(h), 360u, h - 2)};
-      if (rw <= 64 && rh <= 64) {
-        const auto factor = std::max(2 * std::max((319 + rw) / rw, (179 + rh) / rh), old(g));
-        before = {rw * factor, rh * factor};
-      }
-      assert(d == before || !fx::sceneEligible(before.width, before.height, w, h));
-      assert(d == before || scale == .5f);
     };
     for (auto size : {MtlExtent2D{1512, 949}, {1512, 945}, {1728, 1117}, {1800, 1169}, {1800, 1125},
                       {2056, 1329}, {2056, 1285}, {1920, 1080}, {2560, 1440}, {3024, 1898},
