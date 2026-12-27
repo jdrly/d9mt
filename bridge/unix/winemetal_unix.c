@@ -1119,12 +1119,14 @@ _MTLDevice_newOverlayPipeline(void *obj) {
 }
 
 static int d9mt_wsilog_enabled(void) {
-  static int cached = -1;
-  if (cached < 0) {
+  static _Atomic int cached = -1;
+  int on = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (on < 0) {
     const char *v = getenv("D9MT_WSILOG");
-    cached = (v && v[0] == '1') ? 1 : 0;
+    on = (v && v[0] == '1') ? 1 : 0;
+    atomic_store_explicit(&cached, on, memory_order_relaxed);
   }
-  return cached;
+  return on;
 }
 #define D9MT_WSILOG(fmt, ...) do { \
     if (d9mt_wsilog_enabled()) \

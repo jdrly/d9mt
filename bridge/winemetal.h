@@ -1164,7 +1164,7 @@ WINEMETAL_API void MetalDrawable_presentTracked(obj_handle_t drawable, obj_handl
 
 /* the stream's owner only: copies up to max records out, strictly in present order (a gap in
  * seq = a lost present); *pending = this stream's presents not yet retired, *lost_new = presents
- * this call retired as lost, *now_s = host time now */
+ * this call retired as lost */
 WINEMETAL_API uint32_t MetalPresentStream_drain(
     obj_handle_t stream, struct WMTPresentRecord *out, uint32_t max, uint64_t *pending, uint64_t *lost_new);
 
