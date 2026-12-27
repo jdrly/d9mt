@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-HEADERS = ['bridge/winemetal_thunks.h', 'bridge/airconv_thunks.h', 'bridge/d9mtair_thunks.h', 'airlib/d9mtair.h']
+HEADERS = ['bridge/winemetal_thunks.h', 'bridge/d9mtair_thunks.h', 'airlib/d9mtair.h']
 # target: is its long 64 bits wide?
 TARGETS = {
     'x86_64-w64-windows-gnu': False,

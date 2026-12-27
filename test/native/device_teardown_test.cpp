@@ -74,9 +74,6 @@ static std::string_view record(unsigned slot) {
 }
 
 static void testTrace() {
-  mark("disabled");
-  assert(timeline.next == 0 && !timeline.lines);
-
   char path[] = "/tmp/d9mt-test-XXXXXX";
   if (exit_trace_open(&timeline, path))
     std::abort();

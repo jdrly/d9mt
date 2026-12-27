@@ -13,24 +13,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
 #include "../../airlib/d9mtair.h"
+#include "sm3_ir.h"
 
-#include <ir/ir_builder.h>
-#include <ir/ir_legalize.h>
-#include <ir/ir_serialize.h>
-#include <sm3/sm3_converter.h>
-#include <util/util_byte_stream.h>
-
+// OLD_BRIDGE's winemetal.so looks this up when it loads.
 extern "C" __attribute__((visibility("default"))) int NtSetEvent(void*, void*) { return 0; }
-
-static std::vector<uint8_t> readFile(const std::string& p) {
-  std::ifstream f(p, std::ios::binary);
-  return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-}
 
 static std::string sha(const void* d, size_t n) {
   unsigned char h[CC_SHA256_DIGEST_LENGTH];
@@ -38,22 +28,6 @@ static std::string sha(const void* d, size_t n) {
   char s[65];
   for (int i = 0; i < 32; i++) snprintf(s + 2 * i, 3, "%02x", h[i]);
   return s;
-}
-
-static std::vector<uint8_t> sm3ToIr(const std::vector<uint8_t>& code) {
-  dxbc_spv::util::ByteReader reader(code.data(), code.size());
-  dxbc_spv::sm3::Converter::Options options = {};
-  options.name = "main";
-  options.includeDebugNames = true;
-  dxbc_spv::sm3::Converter converter(reader, options);
-  dxbc_spv::ir::Builder builder;
-  if (!converter.convertShader(builder)) return {};
-  dxbc_spv::ir::CompileOptions compileOptions = {};
-  dxbc_spv::ir::legalizeIr(builder, compileOptions);
-  dxbc_spv::ir::Serializer serializer(builder);
-  std::vector<uint8_t> blob(serializer.computeSerializedSize());
-  if (!serializer.serialize(blob.data(), blob.size())) return {};
-  return blob;
 }
 
 int main(int argc, char** argv) {
@@ -90,7 +64,7 @@ int main(int argc, char** argv) {
   for (int i = 3; i < argc; i++) {
     std::string name = argv[i];
     name = name.substr(name.find_last_of('/') + 1);
-    std::vector<uint8_t> ir = sm3ToIr(readFile(argv[i]));
+    std::vector<uint8_t> ir = sm3ToIr(readFile(argv[i]), true);
     if (ir.empty()) { fprintf(man, "%s ir-failed\n", name.c_str()); bad++; continue; }
     for (uint32_t v : variants) {
       d9mt_air_compile_params p = {};

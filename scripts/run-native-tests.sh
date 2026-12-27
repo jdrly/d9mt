@@ -329,6 +329,7 @@ host metal_cache_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover
 host pace_test -I driver/d3d9 test/native/pace_test.cpp
 host pfv_images_test -I driver/mtl test/native/pfv_images_test.cpp
 host pso_gen_test -I driver/backend test/native/pso_gen_test.cpp
+host pso_health_test bridge/tests/pso_health_test.c
 host prof_clock_test -I driver/backend test/native/prof_clock_test.cpp
 host prof_clock_test_x64 -arch x86_64 -I driver/backend test/native/prof_clock_test.cpp
 if [ "$HOST_IS_CLANG" = 1 ]; then

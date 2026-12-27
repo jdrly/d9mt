@@ -11,8 +11,6 @@
 #include "../winemetal.h"
 #include "../winemetal_thunks.h"
 
-extern "C" __attribute__((visibility("default"))) int NtSetEvent(void*, void*) { return 0; }
-
 typedef int (*unix_fn)(void*);
 
 int main(int argc, char** argv) {

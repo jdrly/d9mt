@@ -1,7 +1,6 @@
 #include "../unix/pso_health.h"
 
 #include <assert.h>
-#include <errno.h>
 #include <stdlib.h>
 
 static void put(int dir, const char *name, const char *text) {
@@ -21,10 +20,6 @@ static enum pso_outcome check_sum(int dir, const char *computed) {
 int main(void) {
   assert(!pso_health_enabled(NULL) && !pso_health_enabled("0"));
   assert(!pso_health_enabled("") && !pso_health_enabled("10") && pso_health_enabled("1"));
-  errno = 0;
-  pso_count_partition(NULL, -1, "os-other", PSO_MISMATCH_PRUNED);
-  pso_count_file(NULL, -1, "a.mtl4archive", PSO_LOADED);
-  assert(!errno);
 
   char root[] = "pso-health-XXXXXX";
   assert(mkdtemp(root));

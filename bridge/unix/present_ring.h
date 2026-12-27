@@ -233,10 +233,8 @@ static inline uint32_t d9mt_present_ring_drain(struct d9mt_present_ring *r,
     }
     break;
   }
-  if (pending)
-    *pending = end - r->accepted - r->lost;
-  if (lost_new)
-    *lost_new = r->lost - lost0;
+  *pending = end - r->accepted - r->lost;
+  *lost_new = r->lost - lost0;
   return n;
 }
 

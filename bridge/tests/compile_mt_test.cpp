@@ -42,46 +42,13 @@
 #include "../winemetal.h"
 #include "../winemetal_thunks.h"
 #include "../../airlib/d9mtair.h"
-
-#include <ir/ir_builder.h>
-#include <ir/ir_legalize.h>
-#include <ir/ir_serialize.h>
-#include <sm3/sm3_converter.h>
-#include <util/util_byte_stream.h>
-
-extern "C" __attribute__((visibility("default"))) int NtSetEvent(void*, void*) { return 0; }
+#include "sm3_ir.h"
 
 typedef int (*unix_fn)(void*);
 static unix_fn* g_funcs;
 static std::atomic<int> g_failures = { 0 };
 
 #define FAIL(...) do { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); g_failures++; } while (0)
-
-static std::vector<uint8_t> readFile(const std::string& path) {
-  std::ifstream f(path, std::ios::binary | std::ios::ate);
-  if (!f) return { };
-  std::vector<uint8_t> data(size_t(f.tellg()));
-  f.seekg(0);
-  f.read(reinterpret_cast<char*>(data.data()), std::streamsize(data.size()));
-  return data;
-}
-
-static std::vector<uint8_t> sm3ToIr(const std::string& path) {
-  std::vector<uint8_t> bytecode = readFile(path);
-  dxbc_spv::util::ByteReader reader(bytecode.data(), bytecode.size());
-  dxbc_spv::sm3::Converter::Options options = {};
-  options.name = "main";
-  dxbc_spv::ir::Builder builder;
-  dxbc_spv::sm3::Converter converter(reader, options);
-  if (!converter.convertShader(builder))
-    return { };
-  dxbc_spv::ir::legalizeIr(builder, dxbc_spv::ir::CompileOptions());
-  dxbc_spv::ir::Serializer serializer(builder);
-  std::vector<uint8_t> blob(serializer.computeSerializedSize());
-  if (!serializer.serialize(blob.data(), blob.size()))
-    return { };
-  return blob;
-}
 
 // Minimal compile pool with the driver's semantics: urgent work jumps the
 // queue, a waiter runs a still-queued job itself.
@@ -290,7 +257,7 @@ int main(int argc, char** argv) {
       auto* s = &shaders[i];
       std::string path = argv[3 + i];
       phaseA.emplace_back(new Job);
-      phaseA.back()->fn = [s, path] { s->ir = sm3ToIr(path); };
+      phaseA.back()->fn = [s, path] { s->ir = sm3ToIr(readFile(path)); };
       pool.submit(phaseA.back().get(), false);
     }
 
