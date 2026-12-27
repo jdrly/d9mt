@@ -99,41 +99,6 @@ namespace dxvk {
     ShowCursor(m_visible);
   }
 
-#else
-  void D3D9Cursor::ResetCursor() {
-    Logger::warn("D3D9Cursor::ResetCursor: Not supported on current platform.");
-  }
-
-
-  void D3D9Cursor::ResetHardwareCursor() {
-    Logger::warn("D3D9Cursor::ResetHardwareCursor: Not supported on current platform.");
-  }
-
-
-  void D3D9Cursor::ResetSoftwareCursor() {
-    Logger::warn("D3D9Cursor::ResetSoftwareCursor: Not supported on current platform.");
-  }
-
-
-  void D3D9Cursor::UpdateCursor(int X, int Y) {
-    Logger::warn("D3D9Cursor::UpdateCursor: Not supported on current platform.");
-  }
-
-
-  BOOL D3D9Cursor::ShowCursor(BOOL bShow) {
-    Logger::warn("D3D9Cursor::ShowCursor: Not supported on current platform.");
-    return std::exchange(m_visible, bShow);
-  }
-
-
-  void D3D9Cursor::SetHardwareCursor(UINT XHotSpot, UINT YHotSpot, const CursorBitmap& bitmap) {
-    Logger::warn("D3D9Cursor::SetHardwareCursor: Not supported on current platform.");
-  }
-
-
-  void D3D9Cursor::SetSoftwareCursor(UINT XHotSpot, UINT YHotSpot, UINT Width, UINT Height) {
-    Logger::warn("D3D9Cursor::SetSoftwareCursor: Not supported on current platform.");
-  }
 #endif
 
 }

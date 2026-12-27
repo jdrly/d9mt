@@ -346,7 +346,7 @@ host rt_sample_test -I driver/util test/native/rt_sample_test.cpp
 python3 -I test/native/cs_profile_extract.py driver "$OUT/cs_profile_test.src" || exit 1
 : > "$OUT/cs_profile_test.src/unknwn.h"
 CS_PROFILE=(-g -O1 -DWCHAR=wchar_t -I "$OUT/cs_profile_test.src" -I test/native/stubs test/native/cs_profile_test.cpp
-  driver/cs/dxvk_cs.cpp driver/mtl/mtl_context_stub.cpp)
+  driver/cs/dxvk_cs.cpp)
 # no vptr check: it needs the typeinfo of MtlDevice, whose sources need Wine
 host cs_profile_test -fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=all "${CS_PROFILE[@]}"
 host cs_profile_test_tsan -fsanitize=thread "${CS_PROFILE[@]}"

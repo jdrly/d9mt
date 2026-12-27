@@ -9,7 +9,6 @@ namespace dxvk {
     class D3D9DeviceEx;
 
   class D3D9Initializer {
-    constexpr static size_t MaxTransferMemory    = 32 * 1024 * 1024;
     constexpr static size_t MaxTransferCommands  = 512;
   public:
 
@@ -39,7 +38,6 @@ namespace dxvk {
     dxvk::mutex       m_mutex;
 
     D3D9DeviceEx*     m_parent;
-    Rc<MtlDevice>     m_device;
 
     size_t            m_transferCommands  = 0;
 
@@ -47,9 +45,6 @@ namespace dxvk {
     DxvkCsChunkRef    m_csChunk;
 
     void InitDeviceLocalBuffer(
-            MtlBufferSlice     Slice);
-
-    void InitHostVisibleBuffer(
             MtlBufferSlice     Slice);
 
     void InitDeviceLocalTexture(
@@ -62,16 +57,9 @@ namespace dxvk {
 
     void ThrottleAllocationLocked();
 
-    void ExecuteFlush();
-
     void ExecuteFlushLocked();
 
-    void SyncSharedTexture(
-            D3D9CommonTexture* pResource);
-
     void FlushCsChunkLocked();
-
-    void NotifyContextFlushLocked();
 
     template<CsFamily Family, typename Cmd>
     void EmitCs(Cmd&& command) {

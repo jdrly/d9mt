@@ -109,7 +109,7 @@ namespace foldtest {
   }
 
   using MtlFeedbackLoopMask = uint32_t;
-  enum : uint32_t { DirtyPso = 1u, DirtyViewport = 2u, DirtyResources = 4u, DirtyEverything = ~0u };
+  enum : uint32_t { DirtyPso = 1u, DirtyViewport = 2u, DirtyResources = 4u };
 
 #include "fold_helpers.inc"
 
@@ -162,8 +162,7 @@ namespace foldtest {
     std::vector<Rc<MtlTexture>> m_keepAlive;
     Handle m_cmdbuf, m_visBuffer, m_canaryBuffer;
     struct { bool scissorEmpty = false; } m_viewport;
-    struct { void reset() { } uint32_t approxBytes() { return 0u; } } m_cmdChunk;
-    static constexpr uint32_t kCmdChunkFlushBytes = 1u;
+    struct { void reset() { } } m_cmdChunk;
 
     PassRules rules;
     std::vector<WMTRenderPassInfo> passes;
@@ -182,6 +181,11 @@ namespace foldtest {
     }
     uint64_t canarySlot(const char*) { return ~0ull; }
     void emitProducerBarrier(obj_handle_t, uint64_t, uint64_t = 0u) { }
+    void endEncoder(obj_handle_t e, uint64_t after) {
+      emitProducerBarrier(e, after);
+      MTLCommandEncoder_endEncoding(e);
+      NSObject_release(e);
+    }
     void completeCarry() { m_completePending = false; m_currentSerial++; g_foldLog += "S "; }
     obj_handle_t newRenderEncoder(obj_handle_t, WMTRenderPassInfo* info) {
       if (!m_pass.active)
@@ -283,7 +287,7 @@ namespace foldtest {
       MtlResolveRegion region;
       region.extent = image(src)->info().extent;
       ctx.resolveTexture(image(viaImage ? img : dst), image(src), region, image(src)->format,
-        MtlResolveMode::Average, MtlResolveMode::SampleZero);
+        MtlResolveMode::Average);
       if (viaImage)
         ctx.copyTexture(image(dst), region.dstSubresource, region.dstOffset,
                         image(img), region.srcSubresource, region.srcOffset, region.extent);

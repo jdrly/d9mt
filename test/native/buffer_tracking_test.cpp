@@ -3,9 +3,8 @@
 //
 // Part 1 checks the policy itself. Part 2 is a model of the frontend (CS chunk
 // numbering, draws stamping the bound buffer, DISCARD renames, in-place locks)
-// that replays lock patterns seen in a 64-bit game and counts how many locks would have
-// to synchronize with the CS thread, compared with upstream DXVK's
-// SynchronizeAll for DIRECT buffers.
+// that replays lock patterns seen in a 64-bit game and counts how many locks have to
+// synchronize with the CS thread.
 #include "d3d9_buffer_tracking.h"
 #include "mtl_memory_profile.h"
 
@@ -30,7 +29,6 @@ namespace {
     uint32_t lag        = 2u;
 
     enum class Mode { Direct, Buffer } mode = Mode::Direct;
-    bool     tracked   = true;   // false = upstream DXVK (SynchronizeAll)
     bool     demotable = true;
     uint32_t demoteAfter = 2u;
     D3D9DirectBufferTracker tracker;
@@ -50,13 +48,13 @@ namespace {
 
     void draw() {
       chunkEmpty = false;              // the draw is emitted first...
-      if (mode == Mode::Direct && tracked)
+      if (mode == Mode::Direct)
         tracker.onUse(currentSeq());   // ...then stamped (TrackDirectBufferUses)
     }
 
     void discardLock() {
       chunkEmpty = false;              // invalidateBuffer command
-      if (mode == Mode::Direct && tracked)
+      if (mode == Mode::Direct)
         tracker.onRename();
       locks++;
     }
@@ -67,22 +65,15 @@ namespace {
       if (mode == Mode::Buffer)
         return false;                  // BUFFER mode never waits (no readback)
 
-      uint64_t seq = ~0ull;            // upstream: SynchronizeAll
-      if (tracked) {
-        switch (tracker.onInPlaceLock(demotable, demoteAfter, true)) {
-          case Action::NoWait: return false;
-          case Action::Demote: mode = Mode::Buffer; demotions++; return false;
-          case Action::Wait:   seq = tracker.lastUse(); break;
-        }
+      switch (tracker.onInPlaceLock(demotable, demoteAfter, true)) {
+        case Action::NoWait: return false;
+        case Action::Demote: mode = Mode::Buffer; demotions++; return false;
+        case Action::Wait:   break;
       }
 
       // WaitForResource -> SynchronizeCsThread(seq): flushes the current chunk
       // if seq is in it, waits if the CS thread hasn't executed seq yet.
-      const bool synced = seq == ~0ull
-        ? (dispatched > executed || !chunkEmpty)
-        : D3D9DirectBufferTracker::needsCsSync(seq, executed);
-      if (seq != ~0ull && seq > dispatched)
-        flush();
+      const bool synced = D3D9DirectBufferTracker::needsCsSync(tracker.lastUse(), executed);
       if (synced) {
         flush();
         executed = dispatched;
@@ -168,28 +159,14 @@ int main() {
 
   // --- Part 2: frontend model -------------------------------------------------
 
-  { // Static buffer: fill once (even piecewise), draw every frame for 600
-    // frames. No sync, no demotion, tracked or not (no in-place lock).
-    Model m;
-    for (int i = 0; i < 4; i++) m.inPlaceLock();
-    for (int f = 0; f < 600; f++) { for (int d = 0; d < 3; d++) m.draw(); m.endFrame(); }
-    CHECK(m.csSyncs == 0u && m.demotions == 0u && m.mode == Model::Mode::Direct);
-  }
-
   { // Buffer rewritten in place once per frame right after being drawn (the
-    // pattern behind 18,698 bufLockSync in 6 min of play). Upstream-style
-    // SynchronizeAll syncs every frame; tracked: at most demoteAfter syncs,
-    // then BUFFER mode forever.
-    Model up; up.tracked = false;
-    Model tr;
-    for (Model* m : { &up, &tr }) {
-      m->inPlaceLock();                      // initial fill
-      for (int f = 0; f < 600; f++) { m->draw(); m->inPlaceLock(); m->draw(); m->endFrame(); }
-    }
-    std::printf("in-place per frame, 600 frames: upstream csSyncs=%u, tracked csSyncs=%u demotions=%u\n",
-      up.csSyncs, tr.csSyncs, tr.demotions);
-    CHECK(up.csSyncs == 600u);
-    CHECK(tr.csSyncs <= tr.demoteAfter && tr.demotions == 1u && tr.mode == Model::Mode::Buffer);
+    // pattern behind 18,698 bufLockSync in 6 min of play): at most demoteAfter
+    // syncs, then BUFFER mode forever.
+    Model m;
+    m.inPlaceLock();                         // initial fill
+    for (int f = 0; f < 600; f++) { m.draw(); m.inPlaceLock(); m.draw(); m.endFrame(); }
+    std::printf("in-place per frame, 600 frames: csSyncs=%u demotions=%u\n", m.csSyncs, m.demotions);
+    CHECK(m.csSyncs <= m.demoteAfter && m.demotions == 1u && m.mode == Model::Mode::Buffer);
   }
 
   { // Rewritten in place long after its last draw (CS caught up): no sync

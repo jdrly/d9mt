@@ -122,7 +122,6 @@ namespace dxvk::backend {
   struct MtlVertexAttr { uint32_t location = 0u; };
   struct MtlImageInfo { uint32_t usage = 0u; };
   struct MtlTexture {
-    uint32_t attVisitEpoch = 0u;
     MtlImageInfo info() const { return { }; }
   };
   struct MtlTextureView {
@@ -156,7 +155,6 @@ namespace dxvk::backend {
     Rc<MtlTextureView> depthStencil;
   };
   using MtlFeedbackLoopMask = uint32_t;
-  struct MtlDevice { int submissions() const { return 0; } };
   struct MtlSignal { };
   enum class MtlQueryType { Occlusion, Event };
   struct MtlQuery {
@@ -264,7 +262,6 @@ namespace dxvk::backend {
     bool m_inpassClear = false;
     std::vector<MtlVertexAttr> m_vertexAttrs;
     std::vector<Rc<MtlQuery>> m_activeOcclusion;
-    std::vector<int> m_psoPatches;
     Rc<int> m_lastEncodedPso;
     bool m_attOpt = true, m_keepPassOverVisit = false, m_dropUnusedDs = false, m_countDrawArgs = false;
     bool m_visitPending = false, m_completePending = false, m_argTablesBound = false, m_drawLimitsDirty = true;
@@ -284,10 +281,14 @@ namespace dxvk::backend {
     void completeCarry() { m_completePending = false; flush(rstats::Cause::SubmitCarried); }
     void copyTexture(const Rc<MtlTexture>&, int, int, const Rc<MtlTexture>&, int, int, int) { std::abort(); }
     FakeRetire& retireBatch() { return retire; }
-    template<typename F> void encodeDirect(F&& f) { f(m_cmdbuf.handle()); }
     void emitProducerBarrier(obj_handle_t, uint64_t after, uint64_t before = uint64_t(WMTStageAll)) {
       const bool copy = after == uint64_t(WMTStageBlit | WMTStageDispatch) && before == uint64_t(WMTStageAll);
       g_log += copy ? "b" : after == uint64_t(WMTStageFragment) ? "f" : "?";
+    }
+    void endEncoder(obj_handle_t e, uint64_t after) {
+      emitProducerBarrier(e, after);
+      MTLCommandEncoder_endEncoding(e);
+      NSObject_release(e);
     }
     void commitPrefix() {
       g_log += "X";
@@ -682,7 +683,7 @@ static void testHeld(bool profile) {
       case Timestamp:     w.c.writeTimestamp(query); break;
       case Event:         w.c.signalGpuEvent(query); break;
       case Fence:         w.c.signal(Rc<MtlSignal>(), 1u); break;
-      case Barrier:       w.c.emitGraphicsBarrier(0u, 0u, 0u, 0u); break;
+      case Barrier:       w.c.emitGraphicsBarrier(); break;
       case Carry:         w.c.carryOpenPass(); break;
       case Visit:         w.bind(w.other); CHECK(w.c.m_visitPending); break;
       case FoldedResolve: w.c.m_pass.resolveTo[0] = w.scene.color[0]->image; break;

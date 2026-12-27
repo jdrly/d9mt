@@ -29,11 +29,8 @@ namespace lifetime {
 
   enum class Use : uint8_t { Sampled, Attachment, CopySrc, CopyDst };
 
-  // 0 off, 1 abort, 2 log: D9MT_LIFETIME_CHECK, read once when the DLL loads, so that with the
-  // check off every hook is a load and a branch, not a call (they sit in the per-draw binding
-  // path: thousands per frame)
-  // (defined in mtl_lifetime.cpp: a reference is a plain load, and a source that includes this
-  // header without using the check needs nothing of it at link time)
+  // D9MT_LIFETIME_CHECK: 0 off, 1 abort, 2 log. Defined in mtl_lifetime.cpp: a source that
+  // includes this header without using the check needs nothing of it at link time.
   extern const int g_mode;
 
   inline int mode() { return g_mode; }
@@ -61,7 +58,6 @@ namespace lifetime {
       noteAcquireSlow(texture);
   }
 
-  // texture is used by the command buffer of serial
   inline void noteUse(obj_handle_t texture, uint64_t serial, Use use) {
     if (unlikely(enabled()) && texture)
       noteUseSlow(texture, serial, use);

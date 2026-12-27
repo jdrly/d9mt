@@ -1,6 +1,6 @@
 #pragma once
 
-// D9MT_PROFILE: one warn-level SCREEN line per second, right after PACE (app thread): when the
+// D9MT_PROFILE or D9MT_PRESENT_TRACE: one warn-level SCREEN line per second (app thread): when the
 // frames d9mt presented actually reached the screen, from each drawable's presentedTime
 // (MTLDrawable addPresentedHandler, d9mt #153). PACE and STATS time Present calls; this times
 // what the display showed, so it also sees what macOS's compositor does to the frames
@@ -43,7 +43,7 @@
 //             isn't known, and the line is then judged against 60 Hz
 //
 // A SCREEN-INFO line comes before the first SCREEN line and again whenever one of its values
-// changes. Without D9MT_PROFILE the swapchain writes it too, from Present at InfoCadence's
+// changes. Without either switch the swapchain writes it too, from Present at InfoCadence's
 // Presents (below): the first line once the screen's values are known, then a line whenever
 // one changes (another screen, another mode, Low Power Mode switched):
 //
@@ -69,7 +69,7 @@
 // accounting (pending, lost): switching between windows (A -> B -> A, presenters cached) or a
 // recreated or second device never mixes counts. bindStream only breaks the interval chain.
 //
-// Off (D9MT_PROFILE unset): no SCREEN line, the Window is never fed, and drawables are presented
+// Off (neither switch set): no SCREEN line, the Window is never fed, and drawables are presented
 // without a handler; only SCREEN-INFO is written, at InfoCadence's Presents. Header-only and
 // dependency-free so the statistics, the format and the cadence can be unit-tested natively
 // (test/native/screen_test.cpp).
@@ -149,7 +149,7 @@ namespace dxvk::screen {
     return buf;
   }
 
-  // Without D9MT_PROFILE: at which Presents the swapchain reads the screen's state for
+  // Without either switch: at which Presents the swapchain reads the screen's state for
   // SCREEN-INFO, and whether that read may write the line (it is written only when it changed).
   // The read never waits: it returns the values AppKit published last and asks the main thread
   // for fresh ones, unless a request is still pending (one at a time, process-wide: possibly

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "d3d9_adapter.h"
-#include "d3d9_bridge.h"
 
 #include "../mtl/mtl_device.h"
 
@@ -11,10 +10,7 @@ namespace dxvk {
 
   public:
 
-    D3D9InterfaceEx(
-              bool           bExtended,
-        const D3D9ON12_ARGS* pOverrideList,
-              uint32_t       OverrideCount);
+    explicit D3D9InterfaceEx(bool bExtended);
 
     ~D3D9InterfaceEx();
 
@@ -136,30 +132,11 @@ namespace dxvk {
       return m_isD3D8Compatible;
     }
 
-    void EnableD3D8CompatibilityMode() {
-      m_isD3D8Compatible = true;
-      RefreshAdapterFormatTables();
-      Logger::info("The D3D9 interface is now operating in D3D8 compatibility mode.");
-    }
-
     Rc<MtlInstance> GetInstance() { return m_instance; }
-
-    bool HasFormatsUnlocked() const { return m_unlockAdditionalFormats; }
-
-    void EnableAdditionalFormats() {
-      m_unlockAdditionalFormats = true;
-    }
 
   private:
 
-    inline void RefreshAdapterFormatTables() {
-      for (auto& adapter : m_adapters)
-        adapter->RefreshFormatsTable();
-    }
-
     Rc<MtlInstance>              m_instance;
-
-    DxvkD3D8InterfaceBridge       m_d3d8Bridge;
 
     bool                          m_extended;
 
@@ -168,14 +145,6 @@ namespace dxvk {
     D3D9Options                   m_d3d9Options;
 
     std::vector<Rc<D3D9Adapter>>  m_adapters;
-
-
-    bool m_unlockAdditionalFormats = false;
-
-    static const D3D9ON12_ARGS* Find9On12Args(
-      const Rc<MtlAdapter>& Adapter,
-      const D3D9ON12_ARGS*   pOverrides,
-            uint32_t         OverrideCount);
 
   };
 

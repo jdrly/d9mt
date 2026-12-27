@@ -91,26 +91,8 @@ namespace dxvk {
     m_stateCache = cache;
     m_stateCachePtr.store(cache.ptr(), std::memory_order_release);
   }
-  Rc<MtlBuffer> MtlDevice::createBuffer(const MtlBufferCreateInfo&) { return nullptr; }
-  Rc<MtlTexture> MtlDevice::createImage(const MtlImageCreateInfo&) { return nullptr; }
-  Rc<MtlTextureView> MtlDevice::createImageView(const Rc<MtlTexture>&, const MtlImageViewKey&) { return nullptr; }
-  Rc<MtlSamplerState> MtlDevice::createSampler(const MtlSamplerKey&) { return nullptr; }
-  Rc<MtlShaderFunction> MtlDevice::createShaderFunction(MtlShaderStage, const void*, size_t, const void*, size_t) { return nullptr; }
-  void MtlDevice::submitCompile(const Rc<MtlCompileTask>&, bool) { }
-  size_t MtlDevice::pendingCompiles() { return 0u; }
-  Rc<MtlContext> MtlDevice::createContext() { return nullptr; }
-  uint64_t MtlDevice::getCompletedSerial() { return 0u; }
-  bool MtlDevice::isSerialComplete(uint64_t) { return true; }
-  uint64_t MtlDevice::getNextSerial() { return 1u; }
-  void MtlDevice::waitForIdle() { }
-  bool MtlDevice::supportsFormat(MtlFormat, MtlUsage) const { return false; }
   const MtlDeviceInfo& MtlDevice::deviceInfo() const { static MtlDeviceInfo info = {}; return info; }
-  Rc<MtlAllocation> MtlDevice::renameBuffer(MtlBuffer*, bool) { return nullptr; }
-  void MtlDevice::waitForResource(const MtlResource&) { }
-  Rc<MtlQuery> MtlDevice::createGpuQuery(MtlQueryType) { return nullptr; }
-  Rc<MtlEvent> MtlDevice::createGpuEvent() { return nullptr; }
   uint64_t MtlDevice::getTimestampFrequency() const { return 1u; }
-  uint64_t MtlDevice::allocatedBytes() { return 0u; }
 
   // Logging: kept, printed (the cache logs a failed build).
   void Logger::info(const std::string& m) { std::printf("info: %s\n", m.c_str()); }
@@ -129,6 +111,22 @@ struct TestDevice : public MtlDevice {
     Rc<MtlCompileTask> t = task;
     threads.emplace_back([t] { t->tryRun(); });
   }
+  Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo&) override { return nullptr; }
+  Rc<MtlTexture> createImage(const MtlImageCreateInfo&) override { return nullptr; }
+  Rc<MtlTextureView> createImageView(const Rc<MtlTexture>&, const MtlImageViewKey&) override { return nullptr; }
+  Rc<MtlSamplerState> createSampler(const MtlSamplerKey&) override { return nullptr; }
+  Rc<MtlShaderFunction> createShaderFunction(MtlShaderStage, const void*, size_t, const void*, size_t) override { return nullptr; }
+  size_t pendingCompiles() override { return 0u; }
+  Rc<MtlContext> createContext() override { return nullptr; }
+  bool isSerialComplete(uint64_t) override { return true; }
+  uint64_t getNextSerial() override { return 1u; }
+  void waitForIdle() override { }
+  bool supportsFormat(MtlFormat, MtlUsage) const override { return false; }
+  Rc<MtlAllocation> renameBuffer(MtlBuffer*, bool) override { return nullptr; }
+  void waitForResource(const MtlResource&) override { }
+  Rc<MtlQuery> createGpuQuery(MtlQueryType) override { return nullptr; }
+  Rc<MtlEvent> createGpuEvent() override { return nullptr; }
+  uint64_t allocatedBytes() override { return 0u; }
   void join() { for (auto& t : threads) t.join(); threads.clear(); }
 };
 

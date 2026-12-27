@@ -9,7 +9,7 @@
 // maps. Upstream DXVK answers that by synchronizing with the CS thread up to
 // "everything" (no sequence number for DIRECT buffers) and then checking the
 // GPU. Here every CS chunk that uses the current backing (draws reading the
-// bound VB/IB, ProcessVertices writing it) stamps its sequence number, and a
+// bound VB/IB) stamps its sequence number, and a
 // DISCARD rename resets the stamp, because the new backing has no uses yet.
 // A lock then synchronizes only if that chunk has not executed yet, and only
 // asks the GPU about a backing that has been used at all.

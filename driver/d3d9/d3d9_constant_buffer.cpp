@@ -19,8 +19,7 @@ namespace dxvk {
           Kind                  CbvType)
   : m_device    (pDevice)
   , m_kind      (CbvType)
-  , m_size      (DetermineSize(CbvType))
-  , m_usage     (DetermineUsage(pDevice, CbvType, m_size))
+  , m_size      (BufferSize)
   , m_stages    (DetermineStages(CbvType))
   , m_align     (DetermineAlignment(pDevice, CbvType))
   , m_memType   (DetermineMemoryType(CbvType))
@@ -89,7 +88,6 @@ namespace dxvk {
 
     MtlBufferCreateInfo bufferInfo;
     bufferInfo.size      = align(m_size, m_align);
-    bufferInfo.usage     = m_usage;
     bufferInfo.cpuAccess = m_memType;
     bufferInfo.category  = MtlMemCategory::ConstBuf;
     bufferInfo.requireHostMemory = true;
@@ -98,8 +96,6 @@ namespace dxvk {
 
     if (m_useDma) {
       auto cpuInfo = bufferInfo;
-      cpuInfo.usage     = MtlUsage::Staging;
-      cpuInfo.cpuAccess = m_memType;
 
       cpuBuffer = dxvkDevice->createBuffer(cpuInfo);
 
@@ -152,35 +148,13 @@ namespace dxvk {
           ctx->invalidateBuffer(cGpuBuffer, std::move(oldGpuSlice));
         }
 
-        ctx->uploadBuffer(cGpuBuffer, cmd->offset, cCpuBuffer, cmd->offset, cmd->size);
+        ctx->copyBuffer(cGpuBuffer, cmd->offset, cCpuBuffer, cmd->offset, cmd->size);
       });
 
       m_streamCmd = new (block->first()) StreamCommand();
       m_streamCmd->offset = Offset;
       m_streamCmd->size = Size;
     }
-  }
-
-
-  MtlDeviceSize D3D9ConstantBuffer::DetermineSize(
-          Kind                CbvType) {
-    switch (CbvType) {
-      case Kind::VSStaticConstants:
-      case Kind::VSDynamicConstants:
-      case Kind::PSStaticConstants:
-        return ShaderConstSize;
-
-      default:
-        return MiscSize;
-    }
-  }
-
-
-  MtlUsage D3D9ConstantBuffer::DetermineUsage(
-          D3D9DeviceEx*       pDevice,
-          Kind                CbvType,
-          MtlDeviceSize       Size) {
-    return MtlUsage::UniformBuffer;
   }
 
 
@@ -247,12 +221,7 @@ namespace dxvk {
   bool D3D9ConstantBuffer::DetermineDmaUsage(
           D3D9DeviceEx*       pDevice,
           Kind                CbvType) {
-    auto option = pDevice->GetOptions()->deviceLocalConstantBuffers;
-
-    if (option != Tristate::Auto)
-      return option == Tristate::True;
-
-    return false;
+    return pDevice->GetOptions()->deviceLocalConstantBuffers == Tristate::True;
   }
 
 }

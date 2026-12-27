@@ -7,17 +7,8 @@
 namespace dxvk::wsi {
 
   class Win32WsiDriver : public WsiDriver {
-  private:
-    uint64_t m_lastForegroundTimestamp = 0;
-
   public:
-    virtual std::vector<const char *> getInstanceExtensions();
-
     virtual HMONITOR getDefaultMonitor();
-
-    virtual HMONITOR enumMonitors(uint32_t index);
-
-    virtual HMONITOR enumMonitors(const LUID *adapterLUID[], uint32_t numLUIDs, uint32_t index);
 
     virtual bool getDisplayName(
             HMONITOR         hMonitor,
@@ -40,18 +31,10 @@ namespace dxvk::wsi {
             HMONITOR         hMonitor,
             WsiMode*         pMode);
 
-    virtual WsiEdidData getMonitorEdid(HMONITOR hMonitor);
-
     virtual void getWindowSize(
             HWND      hWindow,
             uint32_t* pWidth,
             uint32_t* pWeight);
-
-    virtual void resizeWindow(
-            HWND             hWindow,
-            DxvkWindowState* pState,
-            uint32_t         width,
-            uint32_t         weight);
 
     virtual void saveWindowState(
             HWND             hWindow,
@@ -63,23 +46,6 @@ namespace dxvk::wsi {
             DxvkWindowState* pState,
             bool             restoreCoordinates);
 
-    virtual bool setWindowMode(
-            HMONITOR         hMonitor,
-            HWND             hWindow,
-            DxvkWindowState* pState,
-      const WsiMode&         mode);
-
-    virtual bool enterFullscreenMode(
-            HMONITOR         hMonitor,
-            HWND             hWindow,
-            DxvkWindowState* pState,
-            [[maybe_unused]]
-            bool             modeSwitch);
-
-    virtual bool leaveFullscreenMode(
-            HWND             hWindow,
-            DxvkWindowState* pState);
-
     virtual bool restoreDisplayMode();
 
     virtual HMONITOR getWindowMonitor(HWND hWindow);
@@ -87,13 +53,6 @@ namespace dxvk::wsi {
     virtual bool isWindow(HWND hWindow);
 
     virtual bool isMinimized(HWND hWindow);
-
-    virtual bool isOccluded(HWND hWindow);
-
-    virtual void updateFullscreenWindow(
-            HMONITOR hMonitor,
-            HWND     hWindow,
-            bool     forceTopmost);
   };
 
 }

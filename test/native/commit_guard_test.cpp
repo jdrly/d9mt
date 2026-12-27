@@ -15,19 +15,16 @@
 //  - the destructor (also extracted): its allocators, whose command memory a committed prefix may
 //    still run from, are released with the context normally, and leaked once the submissions were
 //    abandoned (by its own completing submit(true), or before it).
-// It builds against a tree without #63 too (commit_path_sig.h), where the detach cases fail.
 //   scripts/test-residency.sh (builds it with the extraction; also against another tree's driver/)
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <algorithm>
 #include <functional>
-#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -35,7 +32,6 @@
 #include "../../driver/mtl/mtl_metalfx.h"
 #include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/util/util_exit_trace.h"
-#include "commit_path_sig.h"
 
 #define unlikely(x) __builtin_expect(bool(x), 0)
 
@@ -150,37 +146,24 @@ namespace dxvk::backend {
 
   enum : uint32_t { DirtyPso = 1, DirtyViewport = 2, DirtyEverything = ~0u };
 
-  // WmtRef<CommandBufferTag>: counts releases of a live handle.
-  class WmtCommandBuffer {
+  // The driver's WmtRef<Tag>, counting the releases of a live handle.
+  template<uint32_t Counts::*Releases>
+  class CountedRef {
   public:
-    WmtCommandBuffer() = default;
-    static WmtCommandBuffer adopt(obj_handle_t h) { WmtCommandBuffer r; r.m_h = h; return r; }
-    WmtCommandBuffer(WmtCommandBuffer&& o) noexcept : m_h(std::exchange(o.m_h, 0u)) { }
-    WmtCommandBuffer& operator = (WmtCommandBuffer&& o) noexcept { reset(); m_h = std::exchange(o.m_h, 0u); return *this; }
-    ~WmtCommandBuffer() { reset(); }
-    void reset() { if (m_h) { g.cmdbufReleases++; m_h = 0u; } }
+    CountedRef() = default;
+    static CountedRef adopt(obj_handle_t h) { CountedRef r; r.m_h = h; return r; }
+    CountedRef(CountedRef&& o) noexcept : m_h(std::exchange(o.m_h, 0u)) { }
+    CountedRef& operator = (CountedRef&& o) noexcept { reset(); m_h = std::exchange(o.m_h, 0u); return *this; }
+    ~CountedRef() { reset(); }
+    void reset() { if (m_h) { (g.*Releases)++; m_h = 0u; } }
     obj_handle_t detach() { return std::exchange(m_h, 0u); }
     obj_handle_t handle() const { return m_h; }
     explicit operator bool () const { return m_h != 0u; }
   private:
     obj_handle_t m_h = 0u;
   };
-
-  // WmtRef<Mtl4AllocatorTag>: what the context owns; counts releases of a live handle.
-  class WmtAllocator {
-  public:
-    WmtAllocator() = default;
-    static WmtAllocator adopt(obj_handle_t h) { WmtAllocator r; r.m_h = h; return r; }
-    WmtAllocator(WmtAllocator&& o) noexcept : m_h(std::exchange(o.m_h, 0u)) { }
-    WmtAllocator& operator = (WmtAllocator&& o) noexcept { reset(); m_h = std::exchange(o.m_h, 0u); return *this; }
-    ~WmtAllocator() { reset(); }
-    void reset() { if (m_h) { g.allocReleases++; m_h = 0u; } }
-    obj_handle_t detach() { return std::exchange(m_h, 0u); }
-    obj_handle_t handle() const { return m_h; }
-    explicit operator bool () const { return m_h != 0u; }
-  private:
-    obj_handle_t m_h = 0u;
-  };
+  using WmtCommandBuffer = CountedRef<&Counts::cmdbufReleases>;
+  using WmtAllocator     = CountedRef<&Counts::allocReleases>;
 
   struct WmtBuffer {
     obj_handle_t h = 0u;
@@ -224,7 +207,6 @@ namespace dxvk::backend {
   };
   struct FakeResidency {
     bool commits = true;
-    // Before #63 its caller discards the result.
     uint64_t commitSerial = 0;
     bool beforeSubmit(uint64_t serial) { commitSerial = serial; g.residencyCommits++; return commits; }
     void serialRetired(uint64_t) { g.serialRetired++; }
@@ -250,7 +232,6 @@ namespace dxvk::backend {
   namespace d9mtdbg { enum { NoSameViewSkip = 1 }; int flags() { return 0; } }
   using SubmissionTracker = FakeSubmissions;
   using MtlFeedbackLoopMask = uint32_t;
-  struct MtlSubmitStatus { uint64_t submissionId; bool completed; };
   template<typename T> struct Rc : std::shared_ptr<T> {
     using std::shared_ptr<T>::shared_ptr;
     Rc(T* p) : std::shared_ptr<T>(p) {}
@@ -322,8 +303,6 @@ namespace dxvk::backend {
 
     // What the destructor reaches.
     std::vector<WmtAllocator> m_allocators;
-    struct FxScaler { obj_handle_t scaler = 0u; };
-    std::map<int, FxScaler> m_fxScalers;
     static constexpr uint32_t kVisSlots = 4u, kCanarySlots = 4u;
     WmtBuffer m_visBuffer, m_canaryBuffer;
     void*     m_visCpu = nullptr;
@@ -337,6 +316,11 @@ namespace dxvk::backend {
 
     RetireBatch& retireBatch() { return *m_retire; }
     void emitProducerBarrier(obj_handle_t, uint64_t, uint64_t = 0u) { }
+    void endEncoder(obj_handle_t e, uint64_t after) {
+      emitProducerBarrier(e, after);
+      MTLCommandEncoder_endEncoding(e);
+      NSObject_release(e);
+    }
     static constexpr uint32_t kMaxCarriesPerSerial = 2, kAttDepth = 4;
     bool m_keepPassOverVisit = true, m_earlyCommit = true, m_attOpt = true;
     bool m_earlyCommitAlways = false;
@@ -369,8 +353,8 @@ namespace dxvk::backend {
       return !dry;
     }
     void closePass() { closePass(rstats::Cause::None); }
-    void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable) {
-      flushCommandList(reason, status, deferrable, rstats::Cause::SubmitOther);
+    void flushCommandList(const char* reason, bool deferrable) {
+      flushCommandList(reason, deferrable, rstats::Cause::SubmitOther);
     }
     void flushCmdChunk() {}
     void flushPendingClears() {}
@@ -395,10 +379,8 @@ namespace dxvk::backend {
     void armCanary() { g.canaryArms++; }
     void checkCanaries(uint64_t) { g.canaryChecks++; }
 
-    COMMIT_RECORDED_RET commitRecorded();
-#if HAS_ABANDON_RECORDING
+    bool commitRecorded();
     void abandonRecording();
-#endif
     void commitSceneScale();
     void commitPrefix();
     void submit(bool waitCompleted, rstats::Cause origin);
@@ -456,7 +438,7 @@ static void testCarry() {
     openPass(s, c.kEarlyCommitMinBytes - (test == Small));
     s.dev.subs.hold = test != Idle && test != Always;
     c.m_earlyCommitAlways = test == Always;
-    c.flushCommandList(nullptr, nullptr, true);
+    c.flushCommandList(nullptr, true);
     if (test == Small || test == Idle) {
       assert(!c.m_completePending && g.onSubmit == 1 && c.m_rs[rstats::CarryRefused] == (test == Idle));
       continue;
@@ -468,7 +450,7 @@ static void testCarry() {
       Rc<MtlEvent> event = new MtlEvent();
       c.signalGpuEvent(event);
       assert(c.m_pass.active && s.dev.carryOpen && event->serial == 2 && !g.onSubmit);
-      c.flushCommandList(nullptr, nullptr, false);
+      c.flushCommandList(nullptr, false);
       assert(!s.dev.carryOpen && g.onSubmit == 1 && event->serial < s.dev.subs.next);
       continue;
     }
@@ -476,9 +458,9 @@ static void testCarry() {
     if (test == Switch) c.bindRenderTargets(targets(), 0);
     if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer, rstats::Cause::XferTexture);
     if (test == Cap) {
-      c.flushCommandList(nullptr, nullptr, true);
+      c.flushCommandList(nullptr, true);
       assert(c.m_pass.active && c.m_completePending && c.m_rs[rstats::FlushesCarried] == 2);
-      c.flushCommandList(nullptr, nullptr, true);
+      c.flushCommandList(nullptr, true);
       assert(c.m_rs[rstats::CarryCapped] == 1);
     }
     assert(!c.m_pass.active && !c.m_visitPending && !c.m_completePending && c.m_currentSerial == 3 && g.onSubmit == 1);
@@ -506,7 +488,7 @@ static void testCarryOutcomes() {
     if (outcome == CarryOutcome::Encoder)  c.m_pass.encoder = 7u;
     if (outcome == CarryOutcome::Cap)      c.m_carries = c.kMaxCarriesPerSerial;
     if (outcome == CarryOutcome::Visit)    c.bindRenderTargets(targets(), 0);
-    c.flushCommandList(nullptr, nullptr, outcome != CarryOutcome::NotDeferrable, origin);
+    c.flushCommandList(nullptr, outcome != CarryOutcome::NotDeferrable, origin);
     check(c);
   };
   const auto at = [] (const uint64_t* rs, uint32_t origin, uint32_t outcome) {
@@ -551,9 +533,9 @@ static void testCarryOutcomes() {
   auto& c = s.ctx;
   openPass(s);
   for (int i = 0; i < 3; i++)
-    c.flushCommandList(nullptr, nullptr, true, Cause::SubmitChunk);
-  c.flushCommandList(nullptr, nullptr, true, Cause::SubmitChunk);
-  c.flushCommandList(nullptr, nullptr, false, Cause::SubmitPresent);
+    c.flushCommandList(nullptr, true, Cause::SubmitChunk);
+  c.flushCommandList(nullptr, true, Cause::SubmitChunk);
+  c.flushCommandList(nullptr, false, Cause::SubmitPresent);
   const uint32_t chunk = uint32_t(Cause::SubmitChunk), present = uint32_t(Cause::SubmitPresent);
   const auto flushes = [&] (uint32_t origin, CarryOutcome o) { return *at(c.m_rs, origin, uint32_t(o)); };
   assert(flushes(chunk, CarryOutcome::Carried) == 2 && at(c.m_rs, chunk, 0)[1] == 1);   // the second had no prefix
@@ -580,14 +562,14 @@ static void testVisit() {
       c.m_visit.clearDepth = true;
       c.bindRenderTargets(MtlRenderTargets(c.m_pass.targets), 0);
       assert(c.m_pass.active && !c.m_visitPending && c.m_rs[rstats::VisitsKept] == 1);
-      c.flushCommandList(nullptr, nullptr, true);
+      c.flushCommandList(nullptr, true);
       assert(c.m_completePending && !g.onSubmit);
       continue;
     }
     if (test == Draw) c.prepareDraw();
     if (test == Transfer) c.prepareDirectEncode(prof::CntPassCloseXfer, rstats::Cause::XferTexture);
     if (test == Query) c.beginQuery(new MtlQuery());
-    if (test == Flush) c.flushCommandList(nullptr, nullptr, true);   // not carried: it ends the pass
+    if (test == Flush) c.flushCommandList(nullptr, true);   // not carried: it ends the pass
     assert(!c.m_pass.active && !c.m_visitPending && !c.m_completePending && g.onSubmit == (test == Flush));
   }
   prof::g_profEnabled = false;
@@ -623,9 +605,9 @@ static void testCauses() {
     const MtlRenderTargets same = c.m_pass.targets;
     uint32_t bucket = uint32_t(Cause::None), aggregate = rstats::SplitsSubmit;
     if (test == Submit || test == TwoSubmits || test == SubmitXfer || test == Off)
-      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitRt);
+      c.flushCommandList(nullptr, false, Cause::SubmitRt);
     if (test == TwoSubmits)
-      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitWait);
+      c.flushCommandList(nullptr, false, Cause::SubmitWait);
     if (test == Submit) {
       bucket = uint32_t(Cause::SubmitRt);
       assert(rs[closed(Cause::SubmitRt)] == 1 && rs[seen(Cause::SubmitRt)] == 1);
@@ -646,7 +628,7 @@ static void testCauses() {
       assert(rs[closed(Cause::None)] == 1);
     }
     if (test == Carried || test == CarriedXfer || test == CarriedPresent) {
-      c.flushCommandList(nullptr, nullptr, true, Cause::SubmitEndScene);
+      c.flushCommandList(nullptr, true, Cause::SubmitEndScene);
       assert(c.m_pass.active && rs[rstats::CarryPrefixes] == 1 && rs[rstats::FlushesCarried] == 1);
       assert(!rs[seen(Cause::SubmitEndScene)] && !rs[closed(Cause::SubmitEndScene)]);
       const Cause end = test == Carried ? Cause::None : test == CarriedXfer ? Cause::XferTexture : Cause::SubmitPresent;
@@ -655,7 +637,7 @@ static void testCauses() {
       if (test == CarriedXfer)
         c.prepareDirectEncode(prof::CntPassCloseXfer, end);
       if (test == CarriedPresent)
-        c.flushCommandList(nullptr, nullptr, false, end);
+        c.flushCommandList(nullptr, false, end);
       // the carried flush completes at the pass's end, unless a later flush submits first
       assert(rs[closed(end)] == 1 && rs[seen(Cause::SubmitCarried)] == (test != CarriedPresent));
       assert(!rs[closed(Cause::SubmitCarried)] && g.onSubmit == 1);
@@ -673,7 +655,7 @@ static void testCauses() {
       c.open();
       c.m_split.endFrame(c.m_pass.active);
       c.m_frameBoundaryFlush = c.skipPass = true;
-      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitPresent);
+      c.flushCommandList(nullptr, false, Cause::SubmitPresent);
       c.skipPass = false;
       assert(!c.m_pass.active && !c.m_frameBoundaryFlush && !rs[closed(Cause::SubmitPresent)]);
     }
@@ -693,7 +675,7 @@ static void testCauses() {
     if (test == View)
       c.m_split.note(rs, Cause::XferCopy);   // during the pass, not before it: not its cause
     if (test == Xfer) {   // not split by what only its own end does
-      c.flushCommandList(nullptr, nullptr, false, Cause::SubmitQuery);
+      c.flushCommandList(nullptr, false, Cause::SubmitQuery);
     } else {
       c.closePass();
     }
@@ -888,83 +870,73 @@ static void testMetalFX() {
   assert(pool.acquire(key, 5, create));
 }
 
-#if HAS_DEPTH_FOLD
 #include "resolve_fold_cases.h"
-#endif
 
 int main(int argc, char** argv) {
   testMetalFX();
   testCauses();
   testCarryOutcomes();
-#if HAS_DEPTH_FOLD
   foldtest::testCauses();
-#endif
   if (argc == 2 && std::string(argv[1]) == "--metalfx")
     return g_fail ? 1 : 0;
   testCarry();
   testVisit();
   testResolveStore();
   testUpscaleRejection();
-#if HAS_DEPTH_FOLD
   foldtest::test();
-#endif
-  for (bool timed : { false, true }) {
-    const char* tag = timed ? " (timed)" : "";
-    char what[128];
+  const char* what;
+  for (bool timed : { false, true }) { // A normal submit.
+    what = timed ? "submit (timed)" : "submit";
+    Setup s(true);
+    s.ctx.m_overlayTiming.frame = timed;
+    s.ctx.submit(true);
+    EXPECT(what, timed, unsigned(timed));
+    EXPECT(what, residencyCommits, 1u); EXPECT(what, queueCommits, 1u); EXPECT(what, onSubmit, 1u);
+    EXPECT(what, retireBatch, 1u); EXPECT(what, waits, 1u); EXPECT(what, canaryChecks, 1u);
+    EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
+  }
 
-    { // A normal submit.
-      std::snprintf(what, sizeof(what), "submit%s", tag);
-      Setup s(true);
-      s.ctx.m_overlayTiming.frame = timed;
-      s.ctx.submit(true);
-      EXPECT(what, timed, unsigned(timed));
-      EXPECT(what, residencyCommits, 1u); EXPECT(what, queueCommits, 1u); EXPECT(what, onSubmit, 1u);
-      EXPECT(what, retireBatch, 1u); EXPECT(what, waits, 1u); EXPECT(what, canaryChecks, 1u);
-      EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
-    }
+  { // The residency commit can't be made: the submit is abandoned at once.
+    what = "detach submit";
+    Setup s(false);
+    s.ctx.submit(true);
+    EXPECT(what, queueCommits, 0u); EXPECT(what, onSubmit, 0u); EXPECT(what, retireBatch, 0u);
+    EXPECT(what, waits, 0u); EXPECT(what, canaryChecks, 0u); EXPECT(what, processed, 0u);
+    EXPECT(what, serialRetired, 0u); EXPECT(what, ringSubmits, 0u);
+    EXPECT(what, abandons, 1u); EXPECT(what, logs, 1u); EXPECT(what, cmdbufReleases, 0u);
+    if (s.kept.expired()) { g_fail++; std::printf("FAIL %s: a kept-alive resource was released\n", what); }
+  }
 
-    { // The residency commit can't be made: the submit is abandoned at once.
-      std::snprintf(what, sizeof(what), "detach submit%s", tag);
-      Setup s(false);
-      s.ctx.submit(true);
-      EXPECT(what, queueCommits, 0u); EXPECT(what, onSubmit, 0u); EXPECT(what, retireBatch, 0u);
-      EXPECT(what, waits, 0u); EXPECT(what, canaryChecks, 0u); EXPECT(what, processed, 0u);
-      EXPECT(what, serialRetired, 0u); EXPECT(what, ringSubmits, 0u);
-      EXPECT(what, abandons, 1u); EXPECT(what, logs, 1u); EXPECT(what, cmdbufReleases, 0u);
-      if (s.kept.expired()) { g_fail++; std::printf("FAIL %s: a kept-alive resource was released\n", what); }
-    }
+  { // A carried prefix that can't commit, then the destructor's completing submit(true).
+    what = "detach prefix";
+    Setup s(false);
+    s.ctx.commitPrefix();
+    EXPECT(what, queueCommits, 0u); EXPECT(what, retireAfter, 0u); EXPECT(what, abandons, 1u);
+    EXPECT(what, logs, 1u); EXPECT(what, cmdbufReleases, 0u); EXPECT(what, newCmdbufs, 1u);
+    what = "detach prefix, then submit(true)";
+    s.ctx.submit(true);
+    EXPECT(what, queueCommits, 0u); EXPECT(what, onSubmit, 0u); EXPECT(what, retireBatch, 0u);
+    EXPECT(what, waits, 0u); EXPECT(what, canaryChecks, 0u); EXPECT(what, processed, 0u);
+    EXPECT(what, logs, 1u); EXPECT(what, cmdbufReleases, 0u);
+    if (s.kept.expired()) { g_fail++; std::printf("FAIL %s: a kept-alive resource was released\n", what); }
+  }
 
-    { // A carried prefix that can't commit, then the destructor's completing submit(true).
-      std::snprintf(what, sizeof(what), "detach prefix%s", tag);
-      Setup s(false);
-      s.ctx.commitPrefix();
-      EXPECT(what, queueCommits, 0u); EXPECT(what, retireAfter, 0u); EXPECT(what, abandons, 1u);
-      EXPECT(what, logs, 1u); EXPECT(what, cmdbufReleases, 0u); EXPECT(what, newCmdbufs, 1u);
-      std::snprintf(what, sizeof(what), "detach prefix, then submit(true)%s", tag);
-      s.ctx.submit(true);
-      EXPECT(what, queueCommits, 0u); EXPECT(what, onSubmit, 0u); EXPECT(what, retireBatch, 0u);
-      EXPECT(what, waits, 0u); EXPECT(what, canaryChecks, 0u); EXPECT(what, processed, 0u);
-      EXPECT(what, logs, 1u); EXPECT(what, cmdbufReleases, 0u);
-      if (s.kept.expired()) { g_fail++; std::printf("FAIL %s: a kept-alive resource was released\n", what); }
-    }
+  { // A normal prefix: committed, retired after the serial.
+    what = "prefix";
+    Setup s(true);
+    s.ctx.commitPrefix();
+    assert(s.dev.res.commitSerial == s.dev.subs.nextSerial());
+    EXPECT(what, queueCommits, 1u); EXPECT(what, retireAfter, 1u);
+    EXPECT(what, newCmdbufs, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
+  }
 
-    { // A normal prefix: committed, retired after the serial.
-      std::snprintf(what, sizeof(what), "prefix%s", tag);
-      Setup s(true);
-      s.ctx.commitPrefix();
-      assert(s.dev.res.commitSerial == s.dev.subs.nextSerial());
-      EXPECT(what, queueCommits, 1u); EXPECT(what, retireAfter, 1u);
-      EXPECT(what, newCmdbufs, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
-    }
-
-    { // The GPU hung: nothing committed, the rest as before.
-      std::snprintf(what, sizeof(what), "GPU hung%s", tag);
-      Setup s(true);
-      s.dev.subs.hung = true;
-      s.ctx.submit(true);
-      EXPECT(what, queueCommits, 0u); EXPECT(what, residencyCommits, 0u); EXPECT(what, onSubmit, 1u);
-      EXPECT(what, waits, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
-    }
+  { // The GPU hung: nothing committed, the rest as before.
+    what = "GPU hung";
+    Setup s(true);
+    s.dev.subs.hung = true;
+    s.ctx.submit(true);
+    EXPECT(what, queueCommits, 0u); EXPECT(what, residencyCommits, 0u); EXPECT(what, onSubmit, 1u);
+    EXPECT(what, waits, 1u); EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
   }
 
   // The destructor and the allocators it owns: released normally, leaked once abandoned.

@@ -142,7 +142,6 @@ namespace dxvk {
 
   // A GPU query or event whose submission never completes.
   struct MtlQuery {
-    MtlQueryType type = MtlQueryType::Occlusion;
     MtlGpuQueryStatus getData(MtlQueryData& out) { out = MtlQueryData{}; return MtlGpuQueryStatus::Pending; }
     void waitData() { }
     bool unsubmitted() const { return g_unsubmitted; }
@@ -164,11 +163,9 @@ namespace dxvk {
     FakeCounts* counts    = nullptr;
     uint64_t    frequency = 0u;
 
-    Rc<MtlQuery> createGpuQuery(MtlQueryType type) {
+    Rc<MtlQuery> createGpuQuery(MtlQueryType) {
       counts->gpuQueries++;
-      Rc<MtlQuery> q = std::make_shared<MtlQuery>();
-      q->type = type;
-      return q;
+      return std::make_shared<MtlQuery>();
     }
     Rc<MtlEvent> createGpuEvent() { counts->gpuEvents++; return std::make_shared<MtlEvent>(); }
     uint64_t getTimestampFrequency() const { return frequency; }

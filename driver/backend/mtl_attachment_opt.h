@@ -169,9 +169,7 @@ namespace dxvk::backend::attopt {
       // An ineligible view: its clear value isn't recorded in the image's
       // format. Unwritten and unclear, memory still holds what it held
       // (a Lazy state was restored to Cleared before the pass).
-      a.content = in.explicitClear ? Content::Defined
-                : in.content == Content::Lazy ? Content::Cleared
-                : in.content;
+      a.content = in.explicitClear ? Content::Defined : in.content;
       return a;
     }
     if (d.load == Load::Clear) {
@@ -184,7 +182,7 @@ namespace dxvk::backend::attopt {
       return a;
     }
     // Loaded and stored unchanged.
-    a.content = in.content == Content::Lazy ? Content::Cleared : in.content;
+    a.content = in.content;
     return a;
   }
 

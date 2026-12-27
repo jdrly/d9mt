@@ -32,7 +32,6 @@ namespace dxvk {
     D3DMULTISAMPLE_TYPE MultiSample;
     DWORD               MultisampleQuality;
     bool                Discard;
-    bool                IsBackBuffer;
     bool                IsAttachmentOnly;
     bool                IsLockable;
 
@@ -68,7 +67,6 @@ namespace dxvk {
 
     D3D9CommonTexture(
             D3D9DeviceEx*             pDevice,
-            IUnknown*                 pInterface,
       const D3D9_COMMON_TEXTURE_DESC* pDesc,
             D3DRESOURCETYPE           ResourceType,
             HANDLE*                   pSharedHandle);
@@ -211,8 +209,6 @@ namespace dxvk {
       return m_type;
     }
 
-    uint32_t GetPlaneCount() const;
-
     D3DPOOL GetPool() const { return m_desc.Pool; }
 
     const D3D9_MTL_FORMAT_MAPPING& GetMapping() { return m_mapping; }
@@ -324,10 +320,6 @@ namespace dxvk {
 
     static MtlImageType GetImageTypeFromResourceType(
             D3DRESOURCETYPE  Dimension);
-
-    static MtlTextureViewType GetImageViewTypeFromResourceType(
-            D3DRESOURCETYPE  Dimension,
-            UINT             Layer);
 
     void TrackMappingBufferSequenceNumber(UINT Subresource, uint64_t Seq) {
       if (Subresource < m_seqs.size())

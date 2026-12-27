@@ -4,40 +4,6 @@
 
 namespace dxvk {
 
-  typedef HRESULT (STDMETHODCALLTYPE *D3DXDisassembleShader) (
-    const void*      pShader,
-          BOOL       EnableColorCode,
-          char*      pComments,
-          ID3DBlob** ppDisassembly);
-
-  D3DXDisassembleShader g_pfnDisassembleShader = nullptr;
-
-  HRESULT DisassembleShader(
-    const void*      pShader,
-          BOOL       EnableColorCode,
-          char*      pComments,
-          ID3DBlob** ppDisassembly) {
-    if (g_pfnDisassembleShader == nullptr) {
-      HMODULE d3d9x = LoadLibraryA("d3dx9.dll");
-
-      if (d3d9x == nullptr)
-        d3d9x = LoadLibraryA("d3dx9_43.dll");
-
-      g_pfnDisassembleShader =
-        reinterpret_cast<D3DXDisassembleShader>(GetProcAddress(d3d9x, "D3DXDisassembleShader"));
-    }
-
-    if (g_pfnDisassembleShader == nullptr)
-      return D3DERR_INVALIDCALL;
-
-    return g_pfnDisassembleShader(
-      pShader,
-      EnableColorCode,
-      pComments,
-      ppDisassembly);
-  }
-
-
   HRESULT DecodeMultiSampleType(
           D3DMULTISAMPLE_TYPE       MultiSample,
           DWORD                     MultisampleQuality,
@@ -97,32 +63,6 @@ namespace dxvk {
   }
 
 
-  MtlTextureUsage GetImageFormatFeatures(DWORD Usage) {
-    MtlTextureUsage features = MtlTextureUsageShaderRead;
-
-    if (Usage & D3DUSAGE_DEPTHSTENCIL)
-      features |= MtlTextureUsageRenderTarget;
-
-    if (Usage & D3DUSAGE_RENDERTARGET)
-      features |= MtlTextureUsageRenderTarget;
-
-    return features;
-  }
-
-
-  MtlTextureUsage GetImageUsageFlags(DWORD Usage) {
-    MtlTextureUsage usage = MtlTextureUsageShaderRead;
-
-    if (Usage & D3DUSAGE_DEPTHSTENCIL)
-      usage |= MtlTextureUsageRenderTarget;
-
-    if (Usage & D3DUSAGE_RENDERTARGET)
-      usage |= MtlTextureUsageRenderTarget;
-
-    return usage;
-  }
-
-
   uint32_t GetVertexCount(D3DPRIMITIVETYPE type, UINT count) {
     switch (type) {
       default:
@@ -136,26 +76,26 @@ namespace dxvk {
   }
 
 
-  MtlInputAssemblyState DecodeInputAssemblyState(D3DPRIMITIVETYPE type) {
+  MtlPrimitiveTopology DecodeInputAssemblyState(D3DPRIMITIVETYPE type) {
     switch (type) {
       default:
       case D3DPT_TRIANGLELIST:
-        return MtlInputAssemblyState(MtlPrimitiveTopology::TriangleList, false);
+        return MtlPrimitiveTopology::TriangleList;
 
       case D3DPT_POINTLIST:
-        return MtlInputAssemblyState(MtlPrimitiveTopology::PointList, false);
+        return MtlPrimitiveTopology::PointList;
 
       case D3DPT_LINELIST:
-        return MtlInputAssemblyState(MtlPrimitiveTopology::LineList, false);
+        return MtlPrimitiveTopology::LineList;
 
       case D3DPT_LINESTRIP:
-        return MtlInputAssemblyState(MtlPrimitiveTopology::LineStrip, false);
+        return MtlPrimitiveTopology::LineStrip;
 
       case D3DPT_TRIANGLESTRIP:
-        return MtlInputAssemblyState(MtlPrimitiveTopology::TriangleStrip, false);
+        return MtlPrimitiveTopology::TriangleStrip;
 
       case D3DPT_TRIANGLEFAN:
-        return MtlInputAssemblyState(MtlPrimitiveTopology::TriangleFan, false);
+        return MtlPrimitiveTopology::TriangleFan;
     }
   }
 
@@ -310,15 +250,6 @@ namespace dxvk {
     extent.width  = rect.right  - rect.left;
     extent.height = rect.bottom - rect.top;
     extent.depth  = 1;
-  }
-
-
-  void ConvertRect(RECT rect, MtlOffset2D& offset, MtlExtent2D& extent) {
-    offset.x = rect.left;
-    offset.y = rect.top;
-
-    extent.width  = rect.right  - rect.left;
-    extent.height = rect.bottom - rect.top;
   }
 
 

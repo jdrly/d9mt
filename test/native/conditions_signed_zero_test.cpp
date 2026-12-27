@@ -17,7 +17,7 @@
  * patches/dxbc-spirv/0004 fixes: conditions_duplicate_operand_test.)
  *
  * Built by scripts/run-native-tests.sh against third_party/dxbc-spirv (host, no GPU). It prints
- * each output's final op and the disassembly of the whole shader for the record. */
+ * each output's final op for the record. */
 #include <cstdio>
 #include <string>
 

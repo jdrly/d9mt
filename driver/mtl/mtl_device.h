@@ -41,7 +41,6 @@ namespace dxvk {
 
   struct MtlBufferCreateInfo {
     uint64_t     size       = 0u;
-    MtlUsage     usage      = MtlUsage::None;
     MtlCpuAccess cpuAccess  = MtlCpuAccess::None;
     MtlMemCategory category = MtlMemCategory::Other;
     // For a caller that handles null: a failed host allocation of a CPU-visible buffer fails the
@@ -91,17 +90,17 @@ namespace dxvk {
     virtual ~MtlDevice();
 
     virtual Rc<MtlBuffer> createBuffer(
-            const MtlBufferCreateInfo&  info);
+            const MtlBufferCreateInfo&  info) = 0;
 
     virtual Rc<MtlTexture> createImage(
-            const MtlImageCreateInfo&   info);
+            const MtlImageCreateInfo&   info) = 0;
 
     virtual Rc<MtlTextureView> createImageView(
             const Rc<MtlTexture>&       image,
-            const MtlImageViewKey&      key);
+            const MtlImageViewKey&      key) = 0;
 
     virtual Rc<MtlSamplerState> createSampler(
-            const MtlSamplerKey&        key);
+            const MtlSamplerKey&        key) = 0;
 
     // fallback: a metallib to load if Metal rejects the first one, e.g. the Compat build of
     // an embedded metallib for macOS versions without the newest Metal language.
@@ -110,42 +109,40 @@ namespace dxvk {
             const void*                 metallib,
             size_t                      size,
             const void*                 fallback = nullptr,
-            size_t                      fallbackSize = 0);
+            size_t                      fallbackSize = 0) = 0;
 
     // Queues a compile task on the device's worker pool. Without workers
-    // (D9MT_COMPILE_THREADS=0, stub device) tasks run inline on first wait().
+    // (D9MT_COMPILE_THREADS=0) tasks run inline on first wait().
     // Urgent tasks (needed by a draw) go ahead of prefetch work.
-    virtual void submitCompile(const Rc<MtlCompileTask>& task, bool urgent);
+    virtual void submitCompile(const Rc<MtlCompileTask>& task, bool urgent) = 0;
 
     // Tasks queued but not yet started.
-    virtual size_t pendingCompiles();
+    virtual size_t pendingCompiles() = 0;
 
-    virtual Rc<MtlContext> createContext();
+    virtual Rc<MtlContext> createContext() = 0;
 
-    virtual uint64_t getCompletedSerial();
+    // Whether the GPU has completed that serial, without reading the GPU when a cached value or
+    // the submission counter already answers it.
+    virtual bool isSerialComplete(uint64_t serial) = 0;
 
-    // serial <= getCompletedSerial(), without reading the GPU when a cached value or the
-    // submission counter already answers it.
-    virtual bool isSerialComplete(uint64_t serial);
-
-    virtual uint64_t getNextSerial();
+    virtual uint64_t getNextSerial() = 0;
 
     // G1: a deferrable flush kept a pass open and its submission isn't complete-able until
     // the backend's next real submit (docs/g1-early-commit.md §4.5). Any thread.
     bool carryOpen() const { return m_carryOpen.load(std::memory_order_acquire); }
     void setCarryOpen(bool open) { m_carryOpen.store(open, std::memory_order_release); }
 
-    virtual void waitForIdle();
+    virtual void waitForIdle() = 0;
 
     virtual bool supportsFormat(
             MtlFormat                   format,
-            MtlUsage                    usage) const;
+            MtlUsage                    usage) const = 0;
 
     virtual const MtlDeviceInfo& deviceInfo() const;
 
     // requireHostMemory: null when host memory can't be allocated for a CPU-visible buffer.
     // Otherwise Metal allocates and owns the mapping then, which a 32-bit process can't address.
-    virtual Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer, bool requireHostMemory);
+    virtual Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer, bool requireHostMemory) = 0;
 
     bool isResourceInUse(const MtlResource& resource) {
       return !isSerialComplete(resource.trackingSerial());
@@ -154,15 +151,15 @@ namespace dxvk {
     // Blocks until the completed serial catches up to the resource's tracking
     // serial. An unsubmitted command buffer never signals, so calling this
     // without flushing first stalls forever.
-    virtual void waitForResource(const MtlResource& resource);
+    virtual void waitForResource(const MtlResource& resource) = 0;
 
-    virtual Rc<MtlQuery> createGpuQuery(MtlQueryType type);
-    virtual Rc<MtlEvent> createGpuEvent();
+    virtual Rc<MtlQuery> createGpuQuery(MtlQueryType type) = 0;
+    virtual Rc<MtlEvent> createGpuEvent() = 0;
 
     virtual uint64_t getTimestampFrequency() const;
 
     // Metal's currentAllocatedSize in bytes, 0 if unknown (STATS line).
-    virtual uint64_t allocatedBytes();
+    virtual uint64_t allocatedBytes() = 0;
 
     const MtlMemoryProfile& memoryProfile() const { return m_memProfile; }
 
@@ -241,7 +238,6 @@ namespace dxvk {
   inline bool MtlStagingBuffer::reinit(const Rc<MtlDevice>& device, MtlDeviceSize size) {
     MtlBufferCreateInfo info = { };
     info.size      = size;
-    info.usage     = MtlUsage::Staging;
     info.cpuAccess = MtlCpuAccess::Write;
     info.category  = MtlMemCategory::Staging;
     m_buffer = device ? device->createBuffer(info) : nullptr;

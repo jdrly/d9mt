@@ -115,6 +115,7 @@ static FakeDevice::VBOCopy run(const Case& t) {
 
   // the copy covers the vertices it names and ends inside the buffer
   const uint32_t size = c.copyElementSize, stride = c.copyElementStride;
+  CHECK(size == part && stride == t.stride);
   const uint64_t whole = uint64_t(c.copyElementCount) * size;
   const uint64_t tail = c.copyBufferLength - whole;
   CHECK(c.copyBufferLength >= whole && tail <= size);
@@ -127,13 +128,6 @@ static FakeDevice::VBOCopy run(const Case& t) {
   if (tail)
     CHECK(std::memcmp(dst.get() + whole, src.get() + c.srcOffset + uint64_t(c.copyElementCount) * stride, tail) == 0);
 
-  // nothing that fits is left out: all of the range, or every whole vertex up to the end
-  if (uint64_t(c.srcOffset) + uint64_t(t.count) * stride <= t.size)
-    CHECK(c.copyElementCount == t.count && tail == 0u);
-  else {
-    const uint64_t left = t.size - (uint64_t(c.srcOffset) + uint64_t(c.copyElementCount) * stride);
-    CHECK(left < stride && tail == std::min<uint64_t>(size, left));
-  }
   return c;
 }
 

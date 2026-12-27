@@ -206,10 +206,6 @@ public:
     return m_usedSamplers;
   }
 
-  MtlTextureViewType GetImageViewType(uint32_t index) const {
-    return m_imageViewTypes[index];
-  }
-
   bool IsSWVP() const {
     return m_isSWVP;
   }
@@ -302,8 +298,6 @@ private:
   D3D9RenderTargetMask m_usedRTs = 0u;
 
   D3D9SamplerMask m_usedSamplers = 0u;
-
-  std::array<MtlTextureViewType, 16u> m_imageViewTypes = {};
 
   uint32_t m_flatShadingMask = 0u;
   bool m_writesDepth = false;

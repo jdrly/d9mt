@@ -1,16 +1,6 @@
-// Native unit test of clearDepthStencilInPass, drawSamplesImage, and closeIfDrawingSamplesDs
-// extracted directly from driver/backend/mtl_context_record.cpp (via inpass_clear_extract.py).
-// Verifies:
-//  - active pass with non-ShaderRead depth-stencil;
-//  - active pass with ShaderRead depth-stencil (allowed when writable view & not yet sampled;
-//    refused when already sampled earlier in pass, when bound as a distinct read-only hazard
-//    view, or when a feedback loop or occlusion query is active);
-//  - pending pass materialization on first partial clear (including NULL color targets + D16
-//    shadow atlas) and reuse on subsequent partial clears; no materialization on PSO failure;
-//  - pending disjoint visit realization when partial clear targets the visit's depth-stencil;
-//  - closeIfDrawingSamplesDs: ignores stale ShaderRead DS bindings unused by current VS/PS
-//    (including NULL PS and AB shaders not declaring that slot), and closes + re-materializes
-//    when VS (VTF), PS (AB / FF / table / unready) actually samples the cleared DS image.
+// Native unit test of the partial depth-stencil clear inside a pass (clearDepthStencilInPass) and of
+// closeIfDrawingSamplesDs, cut out of driver/backend/mtl_context_record.cpp by
+// inpass_clear_extract.py.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -36,10 +26,7 @@ static int g_fail = 0;
   } \
 } while (0)
 
-static uint32_t g_setAddrCalls = 0u;
-extern "C" void MTL4ArgumentTable_setAddress(obj_handle_t, uint64_t, uint64_t) {
-  g_setAddrCalls++;
-}
+extern "C" void MTL4ArgumentTable_setAddress(obj_handle_t, uint64_t, uint64_t) { }
 
 namespace dxvk {
   struct Logger {

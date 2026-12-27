@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-pso-key-hash.sh — the PSO key hash's quality test (test/native/pso_key_hash_test.cpp,
 # docs/pso-key-hash.md §4): avalanche, and with state cache files as arguments, collisions and
-# bucket spread on their real keys, plus native timing. Needs DXVK's native headers as
+# bucket spread on their real keys. Needs DXVK's native headers as
 # scripts/test-state-cache.sh (DXVK_NATIVE=<dir>).
 #   scripts/test-pso-key-hash.sh [state cache files...]
 set -euo pipefail

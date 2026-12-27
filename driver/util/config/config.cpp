@@ -469,31 +469,18 @@ namespace dxvk {
       { "d3d9.memoryTrackTest",             "True" },
       { "d3d9.maxAvailableMemory",          "1024" },
     }} },
-    { R"(\\MCity_d\.exe$)", {{
-      { "d3d8.batching",                    "True" },
-    }} },
     { R"(\\RT3\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\Pure Pinball 2\.0 REDUX\.exe$)", {{
-      { "d3d8.forceVsDecl",  "0:2,4:2,7:4,9:1,8:1" },
-    }} },
-    { R"(\\nfs3\.exe$)", {{
-      { "d3d8.batching",                    "True" },
     }} },
     { R"(\\nfs4\.exe$)", {{
       { "d3d9.memoryTrackTest",             "True" },
       { "d3d9.maxAvailableMemory",          "1024" },
-      { "d3d8.batching",                    "True" },
     }} },
     { R"(\\NFSHP2\.exe$)", {{
       { "d3d9.cachedWriteOnlyBuffers",      "True" },
     }} },
     { R"(\\igi2\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\TP_Win32\.exe$)", {{
-      { "d3d8.forceVsDecl",      "0:2,3:2,6:4,7:1" },
     }} },
     { R"(\\Scrap\.exe$)", {{
       { "d3d9.deferSurfaceCreation",        "True" },
@@ -522,7 +509,6 @@ namespace dxvk {
     }} },
     { R"(\\Fellowship\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
-      { "d3d8.placeP8InScratch",            "True" },
     }} },
     { R"(\\Inquisitor\.exe$)", {{
       { "d3d9.countLosableResources",      "False" },
@@ -548,14 +534,12 @@ namespace dxvk {
     }} },
     { R"(\\Rayman3\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
-      { "d3d8.forceLegacyDiscard",          "True" },
     }} },
     { R"(\\splintercell\.exe$)", {{
       { "d3d9.hideAmdGpu",                  "True" },
       { "d3d9.maxFrameRate",                 "-60" },
       { "d3d9.deviceLossOnFocusLoss",       "True" },
       { "d3d8.scaleDref",                     "24" },
-      { "d3d8.shadowPerspectiveDivide",     "True" },
     }} },
     { R"(\\bin\\trainz\.exe$)", {{
       { "d3d9.deviceLossOnFocusLoss",       "True" },
@@ -579,20 +563,11 @@ namespace dxvk {
     { R"(\\Aqua\.exe$)", {{
       { "d3d9.modeCountCompatibility",      "True" },
     }} },
-    { R"(\\TopSpin\.exe$)", {{
-      { "d3d8.forceLegacyDiscard",          "True" },
-    }} },
     { R"(\\LEGO Racers 2\.exe$)", {{
       { "d3d9.allowDirectBufferMapping",   "False" },
     }} },
     { R"(\\Smash up Derby\\cars\.exe$)", {{
       { "d3d9.allowDirectBufferMapping",   "False" },
-    }} },
-    { R"(\\(Age of Pirates|Sea Dogs).*Caribbean Tales\\ENGINE\.exe$)", {{
-      { "d3d8.textureUAFGuard",             "True" },
-    }} },
-    { R"(\\(Age of Pirates|Sea Dogs).*City of Abandoned Ships\\START\.exe$)", {{
-      { "d3d8.textureUAFGuard",             "True" },
     }} },
     { R"(\\Mafia\\Game\.exe$)", {{
       { "d3d9.samplerAnisotropy",             "16" },

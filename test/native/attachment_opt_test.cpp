@@ -21,17 +21,10 @@ struct Sim {
   AspectState st;
   int restores = 0;
 
-  SlotDecision pass(SlotInput i, const Value* clear = nullptr, bool writtenLater = false) {
+  SlotDecision pass(SlotInput i, const Value* clear = nullptr) {
     i.content = st.content;
     i.explicitClear = clear != nullptr;
     SlotDecision d = decide(i);
-    if (d.restoreFirst) {
-      restores++;
-      st.content = Content::Cleared;
-      i.content = st.content;
-      d = decide(i);
-    }
-    i.written = i.written || writtenLater;
     After a = stateAfter(i, d);
     st.content = a.content;
     if (a.passValue)

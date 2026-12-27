@@ -3,7 +3,6 @@
 #include "d3d9_monitor.h"
 #include "d3d9_caps.h"
 #include "d3d9_device.h"
-#include "d3d9_bridge.h"
 #include "d3d9_window.h"
 
 #include "../util/util_singleton.h"
@@ -14,9 +13,8 @@ namespace dxvk {
 
   Singleton<MtlInstance> g_dxvkInstance;
 
-  D3D9InterfaceEx::D3D9InterfaceEx(bool bExtended, const D3D9ON12_ARGS* pOverrideList, uint32_t OverrideCount)
+  D3D9InterfaceEx::D3D9InterfaceEx(bool bExtended)
     : m_instance    ( g_dxvkInstance.acquire() )
-    , m_d3d8Bridge  ( this )
     , m_extended    ( bExtended )
     , m_d3d9Options ( nullptr, m_instance->config() ) {
 
@@ -39,8 +37,7 @@ namespace dxvk {
           : m_instance->enumAdapters(adapterOrdinal);
 
         if (adapter != nullptr) {
-          const auto* d3d9On12Args = Find9On12Args(adapter, pOverrideList, OverrideCount);
-          m_adapters.emplace_back(new D3D9Adapter(this, d3d9On12Args, m_instance, adapter, adapterOrdinal++, i - 1));
+          m_adapters.emplace_back(new D3D9Adapter(this, m_instance, adapter, adapterOrdinal++, i - 1));
         }
       }
     }
@@ -51,8 +48,7 @@ namespace dxvk {
       m_adapters.reserve(adapterCount);
 
       for (uint32_t i = 0; i < adapterCount; i++) {
-        const auto* d3d9On12Args = Find9On12Args(m_instance->enumAdapters(i), pOverrideList, OverrideCount);
-        m_adapters.emplace_back(new D3D9Adapter(this, d3d9On12Args, m_instance, m_instance->enumAdapters(i), i, 0));
+        m_adapters.emplace_back(new D3D9Adapter(this, m_instance, m_instance->enumAdapters(i), i, 0));
       }
     }
 
@@ -88,11 +84,6 @@ namespace dxvk {
      || riid == __uuidof(IDirect3D9)
      || (m_extended && riid == __uuidof(IDirect3D9Ex))) {
       *ppvObject = ref(this);
-      return S_OK;
-    }
-
-    if (riid == __uuidof(IDxvkD3D8InterfaceBridge)) {
-      *ppvObject = ref(&m_d3d8Bridge);
       return S_OK;
     }
 
@@ -508,21 +499,4 @@ namespace dxvk {
 
     return D3D_OK;
   }
-
-
-  const D3D9ON12_ARGS* D3D9InterfaceEx::Find9On12Args(
-    const Rc<MtlAdapter>& Adapter,
-    const D3D9ON12_ARGS*   pOverrides,
-          uint32_t         OverrideCount) {
-    (void)Adapter;
-    const D3D9ON12_ARGS* arg = nullptr;
-
-    for (uint32_t i = 0u; i < OverrideCount; i++) {
-      if (!arg)
-        arg = &pOverrides[i];
-    }
-
-    return arg;
-  }
-
 }

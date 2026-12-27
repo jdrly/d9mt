@@ -6,21 +6,6 @@
 
 namespace dxvk {
 
-  static void ApplyCbvSlotMap(MtlShaderFunction* fn, const D3D9CbvSlotMap& map) {
-    for (size_t i = 0u; i < fn->cbvSlotMap.size(); i++)
-      fn->cbvSlotMap[i] = (i < map.slot.size()) ? map.slot[i] : int8_t(-1);
-
-    fn->abTableIndex = map.abTableIndex;
-    fn->textureDim   = map.textureDim;
-    fn->abWords.clear();
-    if (map.abUsed) {
-      fn->abWords.reserve(map.abWords.size());
-      for (const auto& w : map.abWords)
-        fn->abWords.push_back({ MtlShaderFunction::AbWordKind(w.kind), w.reg, w.dim });
-    }
-  }
-
-
   static void CopyFunction(MtlShaderFunction* dst, const MtlShaderFunction* src) {
     dst->library      = src->library;
     dst->entryName    = src->entryName;
@@ -113,9 +98,8 @@ namespace dxvk {
 
       const uint64_t t0 = compile_stats::g_enabled ? compile_stats::nowNs() : 0u;
 
-      D3D9CbvSlotMap cbvMap;
       fatal::breadcrumb("AIR shader compile");
-      std::vector<uint8_t> metallib = backend->compileMetallib(ir, &cbvMap);
+      std::vector<uint8_t> metallib = backend->compileMetallib(ir, m_fn.ptr());
 
       Rc<MtlShaderFunction> lib;
 
@@ -135,7 +119,6 @@ namespace dxvk {
       }
 
       m_fn->library = lib->library;
-      ApplyCbvSlotMap(m_fn.ptr(), cbvMap);
       // The IR just compiled came from this backend's phase A, so it has the
       // depth-bias rewrite exactly when the backend says so.
       m_fn->depthBiasHook = backend->depthBiasHook();
@@ -272,7 +255,7 @@ namespace dxvk {
           D3D9DeviceEx*             pDevice,
     const D3D9ShaderModuleKey&      ShaderKey,
           D3D9ShaderAnalysis&&      Analysis,
-    const D3D9ShaderCreateInfo&     ModuleInfo,
+    const D3D9ShaderOptions&        ShaderOptions,
     const void*                     pShaderBytecode)
   : m_analysis(std::move(Analysis)) {
     const MtlShaderStage stage = ShaderKey.stage();
@@ -290,7 +273,7 @@ namespace dxvk {
     // The game may free the bytecode once Create*Shader returns; the
     // program keeps its own copy until Phase A has run.
     m_program = new D3D9ShaderProgram(pDevice->GetDXVKDevice().ptr(),
-      m_name, stage, ShaderKey.sha(), ModuleInfo.shaderOptions, m_analysis, pShaderBytecode);
+      m_name, stage, ShaderKey.sha(), ShaderOptions, m_analysis, pShaderBytecode);
 
     // Not submitted: Phase A runs at the program's first wait(), which the
     // first function task of a draw or of the prewarm makes.
@@ -303,7 +286,7 @@ namespace dxvk {
           D3D9DeviceEx*           pDevice,
     const D3D9ShaderModuleKey&    ShaderKey,
           D3D9ShaderAnalysis&&    ShaderAnalysis,
-    const D3D9ShaderCreateInfo&   ModuleInfo,
+    const D3D9ShaderOptions&      ShaderOptions,
     const void*                   pShaderBytecode,
           D3D9CommonShader*       pShader) {
     std::lock_guard lock(m_mutex);
@@ -315,7 +298,7 @@ namespace dxvk {
       return D3D_OK;
     }
 
-    D3D9CommonShader module(pDevice, ShaderKey, std::move(ShaderAnalysis), ModuleInfo, pShaderBytecode);
+    D3D9CommonShader module(pDevice, ShaderKey, std::move(ShaderAnalysis), ShaderOptions, pShaderBytecode);
 
     auto result = m_modules.emplace(ShaderKey, std::move(module));
     if (pShader)

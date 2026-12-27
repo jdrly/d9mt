@@ -117,14 +117,8 @@ namespace dxvk::backend {
     if (it->second.ptr() != pso)
       return it->second.ptr();
 
-    Rc<Entry> fresh = new Entry();
-    fresh->m_key       = pso->m_key;
-    fresh->m_compiler  = pso->m_compiler;
-    fresh->m_vsLibrary = pso->m_vsLibrary;
-    fresh->m_fsLibrary = pso->m_fsLibrary;
-    fresh->m_vsEntry   = pso->m_vsEntry;
-    fresh->m_fsEntry   = pso->m_fsEntry;
-    fresh->m_residency = pso->m_residency;
+    Rc<Entry> fresh = new Entry(pso->m_compiler, pso->m_residency, pso->m_key,
+      pso->m_vsLibrary, pso->m_fsLibrary, pso->m_vsEntry, pso->m_fsEntry);
 
     // The caller's MRU and last-encoded references keep pso alive.
     it->second = fresh;
@@ -152,14 +146,7 @@ namespace dxvk::backend {
     if (entry == m_cache.end()) {
       prof::bump(prof::CntPsoMiss);
 
-      Rc<Entry> e = new Entry();
-      e->m_key       = key;
-      e->m_compiler  = m_compiler;
-      e->m_vsLibrary = vsLibrary;
-      e->m_fsLibrary = fsLibrary;
-      e->m_vsEntry   = vsEntry;
-      e->m_fsEntry   = fsEntry;
-      e->m_residency = m_residency;
+      Rc<Entry> e = new Entry(m_compiler, m_residency, key, vsLibrary, fsLibrary, vsEntry, fsEntry);
 
       // State cache: a prewarmed entry for this key replaces ours; either
       // way the miss is recorded (once per key: m_cache keeps it).
@@ -204,14 +191,7 @@ namespace dxvk::backend {
     obj_handle_t compiler, MtlResidencyTracker* residency, const RenderPsoKey& key,
     obj_handle_t vsLibrary, obj_handle_t fsLibrary,
     const char* vsEntry, const char* fsEntry) {
-    Rc<Entry> e = new Entry();
-    e->m_key       = key;
-    e->m_compiler  = compiler;
-    e->m_vsLibrary = vsLibrary;
-    e->m_fsLibrary = fsLibrary;
-    e->m_vsEntry   = vsEntry;
-    e->m_fsEntry   = fsEntry;
-    e->m_residency = residency;
+    Rc<Entry> e = new Entry(compiler, residency, key, vsLibrary, fsLibrary, vsEntry, fsEntry);
     e->m_prewarmed = true;
     return e;
   }
@@ -262,13 +242,6 @@ namespace dxvk::backend {
     // Metal reserves the name "main"; hand-authored FF ubershaders use custom entry names instead.
     info.vertex_entry_name.set(vsEntry ? vsEntry : "main");
     info.fragment_entry_name.set(fsLibrary ? (fsEntry ? fsEntry : "main") : nullptr);
-    if (vsEntry && vsEntry[0] == 'f' && vsEntry[1] == 'f') {
-      static std::atomic<bool> s_ffOnce = { false };
-      if (!s_ffOnce.exchange(true)) {
-        Logger::warn(str::format("D9MT-FF: building FF render PSO vsEntry=", vsEntry,
-          " fsEntry=", (fsLibrary && fsEntry) ? fsEntry : "(none)",
-          " attrs=", uint32_t(key.attrCount), " colors=", uint32_t(key.colorCount))); }
-    }
     info.rasterization_enabled     = 1u;
     info.raster_sample_count       = key.sampleCount ? key.sampleCount : 1u;
     info.alpha_to_coverage_enabled = key.alphaToCoverage != 0u ? 1u : 0u;

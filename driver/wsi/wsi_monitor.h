@@ -6,8 +6,6 @@
 #include <vector>
 #include <cstdint>
 
-#include "wsi_edid.h"
-
 namespace dxvk::wsi {
 
   struct WsiRational {
@@ -24,10 +22,6 @@ namespace dxvk::wsi {
   };
 
   HMONITOR getDefaultMonitor();
-
-  HMONITOR enumMonitors(uint32_t index);
-
-  HMONITOR enumMonitors(const LUID *adapterLUID[], uint32_t numLUIDs, uint32_t index);
 
   bool getDisplayName(
           HMONITOR         hMonitor,
@@ -63,7 +57,5 @@ namespace dxvk::wsi {
     if (pHeight)
       *pHeight = rect.bottom - rect.top;
   }
-
-  WsiEdidData getMonitorEdid(HMONITOR hMonitor);
 
 }

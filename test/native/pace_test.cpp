@@ -23,7 +23,7 @@ int main() {
   w.presentEntry(t);
   CHECK(!w.frameEnd(t + 2u * ms, 0.0, 2.0, 0.0));
 
-  // 59 more frames: Present entered every 16 ms, except one 26 ms gap and one
+  // 63 more frames: Present entered every 16 ms, except one 26 ms gap and one
   // 6 ms one (sd > 0); 5 ms inside d9mt per frame, 1 ms of it waiting
   bool due = false;
   std::string line;

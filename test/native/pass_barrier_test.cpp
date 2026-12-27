@@ -76,10 +76,9 @@ int main() {
 
   for (obj_handle_t enc : { obj_handle_t(0x7u), obj_handle_t(0u) }) {
     // What the callers pass (mtl_context_record.cpp, mtl_context_transfer.cpp).
-    check("full pass end",           enc, F,  All);
+    check("full pass end, vertex fence (transfer)", enc, F, All);
     check("narrowed pass end",       enc, F,  F | BD);
     check("vertex fence",            enc, F,  V);
-    check("vertex fence (transfer)", enc, F,  All);
     check("blit/compute end",        enc, BD, All);
     // Other masks: nothing else changes.
     check("vertex|fragment",         enc, V | F, All);

@@ -36,11 +36,9 @@ namespace dxvk::backend {
 
     WMTTextureType wmtTextureType(const MtlImageCreateInfo& info) {
       if (info.cube)
-        return info.arrayLayers > 6u ? WMTTextureTypeCubeArray : WMTTextureTypeCube;
+        return WMTTextureTypeCube;
 
       switch (info.type) {
-        case MtlImageType::e1D:
-          return info.arrayLayers > 1u ? WMTTextureType1DArray : WMTTextureType1D;
         case MtlImageType::e3D:
           return WMTTextureType3D;
         default:
@@ -136,17 +134,15 @@ namespace dxvk::backend {
     // Estimate only: block-aligned mip chain, no Metal padding.
     uint64_t textureBytes(const MtlImageCreateInfo& info) {
       const MtlFormatInfo* f = lookupFormatInfo(info.format);
-      if (!f || !f->elementSize)
-        return 0u;
-      const uint64_t bw = std::max(1u, f->blockWidth), bh = std::max(1u, f->blockHeight);
+      const uint64_t bw = f->blockWidth, bh = f->blockHeight;
       uint64_t total = 0u;
-      for (uint32_t m = 0u; m < std::max(1u, info.mipLevels); m++) {
+      for (uint32_t m = 0u; m < info.mipLevels; m++) {
         uint64_t w = std::max(1u, info.extent.width  >> m);
         uint64_t h = std::max(1u, info.extent.height >> m);
         uint64_t d = info.type == MtlImageType::e3D ? std::max(1u, info.extent.depth >> m) : 1u;
         total += ((w + bw - 1u) / bw) * ((h + bh - 1u) / bh) * d * f->elementSize;
       }
-      return total * std::max(1u, info.arrayLayers) * std::max(1u, info.sampleCount);
+      return total * info.arrayLayers * info.sampleCount;
     }
 
   }
@@ -210,9 +206,6 @@ namespace dxvk::backend {
     lifetime::attach(m_tracker.get());
 
     m_info.maxBufferLength = MTLDevice_recommendedMaxWorkingSetSize(m_device.handle());
-
-    m_memStatsInterval = profile.statsInterval;
-    m_labels = profile.labels;
 
     constexpr uint64_t MiB = 1ull << 20;
     Logger::warn(str::format("D9MT: memory profile ", memoryTierName(profile.tier),
@@ -295,7 +288,7 @@ namespace dxvk::backend {
   }
 
   uint64_t MtlDeviceImpl::allocatedBytes() {
-    return m_device ? uint64_t(MTLDevice_currentAllocatedSize(m_device.handle())) : 0u;
+    return MTLDevice_currentAllocatedSize(m_device.handle());
   }
 
   void MtlDeviceImpl::submitCompile(const Rc<MtlCompileTask>& task, bool urgent) {
@@ -396,14 +389,11 @@ namespace dxvk::backend {
     if (unlikely(!p)) {
       Logger::warn("MtlDeviceImpl: host allocation failed — draining GPU and retrying");
       waitForIdle();
-      if (m_tracker)
-        m_tracker->processRetirements();
-      if (m_tracker && m_residency) {
-        const uint64_t completed = m_tracker->completedSerial();
-        m_residency->serialRetired(completed);
-        if (m_residency->beforeSubmit(0u))
-          m_residency->releaseCommitted(completed);
-      }
+      m_tracker->processRetirements();
+      const uint64_t completed = m_tracker->completedSerial();
+      m_residency->serialRetired(completed);
+      if (m_residency->beforeSubmit(0u))
+        m_residency->releaseCommitted(completed);
       p = VirtualAlloc(nullptr, SIZE_T(size),
           MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
       if (!p)
@@ -415,16 +405,10 @@ namespace dxvk::backend {
   }
 
   MtlAllocationImpl::~MtlAllocationImpl() {
-    if (residencyDevice) {
-      residencyDevice->memSub(category, size);
-      residencyDevice->residency().allocDestroyed(
-        owned.detach(), hostMem,
-        residencyDevice->submissions().nextSerial(), size);
-      return;
-    }
-    owned.reset();
-    if (hostMem)
-      VirtualFree(hostMem, 0, MEM_RELEASE);
+    residencyDevice->memSub(category, size);
+    residencyDevice->residency().allocDestroyed(
+      owned.detach(), hostMem,
+      residencyDevice->submissions().nextSerial(), size);
   }
 
   Rc<MtlBuffer> MtlDeviceImpl::createBuffer(const MtlBufferCreateInfo& info) {
@@ -466,7 +450,7 @@ namespace dxvk::backend {
     storage->category = info.category;
     memAdd(info.category, info.size);
     m_residency->allocCreated(handle, info.size);
-    if (unlikely(m_labels))
+    if (unlikely(m_memProfile.labels))
       labelResource(handle, info.category, nullptr, info.size);
     buffer->assignStorage(std::move(storage));
     m_diagBuffersCreated++;
@@ -480,10 +464,7 @@ namespace dxvk::backend {
     texInfo.height = info.extent.height;
     texInfo.depth = info.extent.depth;
     texInfo.type = wmtTextureType(info);
-    uint32_t arrayLength = info.arrayLayers > 0u ? info.arrayLayers : 1u;
-    if (info.cube)
-      arrayLength = arrayLength / 6u > 0u ? arrayLength / 6u : 1u;
-    texInfo.array_length = arrayLength;
+    texInfo.array_length = info.cube ? info.arrayLayers / 6u : info.arrayLayers;
     texInfo.mipmap_level_count = info.mipLevels;
     texInfo.sample_count = info.sampleCount;
     texInfo.usage = WMTTextureUsage(textureUsage(info, m_info.pfvImages));
@@ -500,7 +481,6 @@ namespace dxvk::backend {
     Rc<MtlTextureImpl> texture = new MtlTextureImpl();
     texture->owned = WmtTexture::adopt(handle);
     texture->texture.tex = MtlObjectHandle(handle);
-    texture->texture.generation = 0u;
     texture->format = info.format;
     texture->extent = info.extent;
     texture->gpuResourceId = texInfo.gpu_resource_id;
@@ -508,16 +488,16 @@ namespace dxvk::backend {
     texture->m_info.type        = info.type;
     texture->m_info.format      = info.format;
     texture->m_info.extent      = info.extent;
-    texture->m_info.mipLevels   = info.mipLevels ? info.mipLevels : 1u;
-    texture->m_info.numLayers   = info.arrayLayers ? info.arrayLayers : 1u;
-    texture->m_info.sampleCount = info.sampleCount ? info.sampleCount : 1u;
+    texture->m_info.mipLevels   = info.mipLevels;
+    texture->m_info.numLayers   = info.arrayLayers;
+    texture->m_info.sampleCount = info.sampleCount;
     texture->m_info.usage       = MtlTextureUsage(texInfo.usage);
     texture->residencyDevice = this;
     texture->m_device = this;  // MtlTexture::createView (StretchRect, ColorFill)
     texture->bytes = textureBytes(info);
     memAdd(info.category, texture->bytes);
     m_residency->allocCreated(handle, texture->bytes);
-    if (unlikely(m_labels))
+    if (unlikely(m_memProfile.labels))
       labelResource(handle, info.category, &info, texture->bytes);
     m_diagImagesCreated++;
     return texture;
@@ -544,8 +524,7 @@ namespace dxvk::backend {
 
     MtlImageCreateInfo viewShape = impl->info;
     viewShape.arrayLayers = key.layerCount;
-    if (viewShape.cube
-     && (key.layerCount == 0u || key.layerCount % 6u != 0u))
+    if (viewShape.cube && key.layerCount % 6u != 0u)
       viewShape.cube = false;
 
     static_assert(texkind::ofMetalType(WMTTextureType2D) == texkind::k2D
@@ -613,7 +592,6 @@ namespace dxvk::backend {
 
     Rc<MtlSamplerStateImpl> sampler = new MtlSamplerStateImpl();
     sampler->owned = WmtSampler::adopt(handle);
-    sampler->sampler = MtlObjectHandle(handle);
     sampler->gpuResourceId = samplerInfo.gpu_resource_id;
 
     std::lock_guard<std::mutex> lock(m_samplerMutex);
@@ -660,7 +638,7 @@ namespace dxvk::backend {
     storage->category = impl->info.category;
     memAdd(impl->info.category, impl->size);
     m_residency->allocCreated(handle, impl->size);
-    if (unlikely(m_labels))
+    if (unlikely(m_memProfile.labels))
       labelResource(handle, impl->info.category, nullptr, impl->size);
     m_diagBuffersRenamed++;
     return storage;
@@ -792,10 +770,6 @@ namespace dxvk::backend {
     return m_dssoCache.emplace(ds, WmtDepthStencil::adopt(handle)).first->second.handle();
   }
 
-  uint64_t MtlDeviceImpl::getCompletedSerial() {
-    return m_tracker ? m_tracker->completedSerial() : 0u;
-  }
-
   // Here, not in mtl_submission.cpp: renamed storage goes back through MtlBufferImpl.
   void RetireBatch::run() {
     for (auto& r : recycles) {
@@ -814,7 +788,7 @@ namespace dxvk::backend {
   }
 
   bool MtlDeviceImpl::isSerialComplete(uint64_t serial) {
-    return m_tracker ? m_tracker->isComplete(serial) : serial == 0u;
+    return m_tracker->isComplete(serial);
   }
 
   uint64_t MtlDeviceImpl::getNextSerial() {
@@ -822,13 +796,11 @@ namespace dxvk::backend {
   }
 
   void MtlDeviceImpl::waitForIdle() {
-    if (m_tracker)
-      m_tracker->waitFor(m_tracker->lastSubmittedSerial());
+    m_tracker->waitFor(m_tracker->lastSubmittedSerial());
   }
 
   void MtlDeviceImpl::waitForResource(const MtlResource& resource) {
-    if (m_tracker)
-      m_tracker->waitFor(resource.trackingSerial());
+    m_tracker->waitFor(resource.trackingSerial());
   }
 
   bool MtlDeviceImpl::supportsFormat(MtlFormat format, MtlUsage usage) const {

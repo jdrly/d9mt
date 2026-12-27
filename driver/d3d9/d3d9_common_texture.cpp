@@ -6,7 +6,6 @@
 #include "../util/util_env.h"
 
 #include <algorithm>
-#include <cmath>
 
 
 namespace dxvk {
@@ -21,7 +20,6 @@ namespace dxvk {
 
   D3D9CommonTexture::D3D9CommonTexture(
           D3D9DeviceEx*             pDevice,
-          IUnknown*                 pInterface,
     const D3D9_COMMON_TEXTURE_DESC* pDesc,
           D3DRESOURCETYPE           ResourceType,
           HANDLE*                   pSharedHandle)
@@ -298,7 +296,6 @@ namespace dxvk {
 
     MtlBufferCreateInfo info;
     info.size      = Size;
-    info.usage     = MtlUsage::Staging;
     info.cpuAccess = MtlCpuAccess::Read;
     info.category  = IsManaged() ? MtlMemCategory::TexMapManaged : MtlMemCategory::TexMap;
     info.requireHostMemory = true;
@@ -345,8 +342,7 @@ namespace dxvk {
     const uint32_t blockCountH = (mipExtent.height + blockH - 1u) / blockH;
     const uint32_t blockCountD = mipExtent.depth;
 
-    return std::min(GetPlaneCount(), 2u)
-         * align(elementSize * blockCountW, 4)
+    return align(elementSize * blockCountW, 4)
          * blockCountH
          * blockCountD;
   }
@@ -391,10 +387,6 @@ namespace dxvk {
      && !(primaryFormat->flags & (MtlFormatFlagCompressed | MtlFormatFlagDepth | MtlFormatFlagStencil)))
       imageInfo.usage = imageInfo.usage | MtlUsage::RenderTarget;
 
-    if (m_desc.ImageUsage & MtlTextureUsageRenderTarget)
-      imageInfo.usage = imageInfo.usage | MtlUsage::RenderTarget;
-    if (m_desc.ImageUsage & MtlTextureUsageShaderRead)
-      imageInfo.usage = imageInfo.usage | MtlUsage::Sampled;
     if (m_desc.ImageUsage & MtlTextureUsageShaderWrite)
       imageInfo.usage = imageInfo.usage | MtlUsage::ShaderWrite;
 
@@ -479,21 +471,6 @@ namespace dxvk {
       case D3DRTYPE_TEXTURE:       return MtlImageType::e2D;
       case D3DRTYPE_VOLUMETEXTURE: return MtlImageType::e3D;
       case D3DRTYPE_CUBETEXTURE:   return MtlImageType::e2D;
-      default: throw DxvkError("D3D9CommonTexture: Unhandled resource type");
-    }
-  }
-
-
-  MtlTextureViewType D3D9CommonTexture::GetImageViewTypeFromResourceType(
-          D3DRESOURCETYPE  Dimension,
-          UINT             Layer) {
-    switch (Dimension) {
-      case D3DRTYPE_SURFACE:
-      case D3DRTYPE_TEXTURE:       return MtlTextureViewType::e2D;
-      case D3DRTYPE_VOLUMETEXTURE: return MtlTextureViewType::e3D;
-      case D3DRTYPE_CUBETEXTURE:   return Layer == AllLayers
-                                        ? MtlTextureViewType::eCube
-                                        : MtlTextureViewType::e2D;
       default: throw DxvkError("D3D9CommonTexture: Unhandled resource type");
     }
   }
@@ -588,11 +565,6 @@ namespace dxvk {
 
   MtlBufferSlice D3D9CommonTexture::GetBufferSlice(UINT Subresource) {
     return MtlBufferSlice(GetBuffer(), m_memoryOffset[Subresource], GetMipSize(Subresource));
-  }
-
-
-  uint32_t D3D9CommonTexture::GetPlaneCount() const {
-    return 1u;
   }
 
 }

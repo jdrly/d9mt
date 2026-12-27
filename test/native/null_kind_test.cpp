@@ -1,8 +1,6 @@
 // #62: the null texture an unbound argument-table slot gets, and which slots a shader change
 // rewrites. The statements under test are the production ones, cut out of mtl_context_impl.h and
-// mtl_context_transfer.cpp by null_kind_extract.py (scripts/test-null-kind.sh). Fails to build or
-// run on a commit without #62 (no textureDim, no per-shader kind, no rewrite on a shader change),
-// and the extractor stops on one without #152's kNull3DFirstSlot.
+// mtl_context_transfer.cpp by null_kind_extract.py (scripts/test-null-kind.sh).
 #include <array>
 #include <cstdint>
 #include <cstdio>

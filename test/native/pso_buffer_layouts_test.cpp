@@ -17,7 +17,7 @@ static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 
 static bool isDefault(const PsoBufferLayout& l) {
-  return !l.set && l.stride == 0u && l.stepFunction == kPsoStepPerVertex && l.stepRate == 1u;
+  return l.stride == 0u && l.stepFunction == kPsoStepPerVertex && l.stepRate == 1u;
 }
 
 int main() {
@@ -31,14 +31,12 @@ int main() {
     PsoBufferLayout out[kPsoMaxBufferLayouts];
     const uint32_t n = psoBufferLayouts(key, out);
     CHECK(n == 20u);
-    CHECK(out[3].set && out[3].stride == 32u && out[3].stepFunction == kPsoStepPerVertex && out[3].stepRate == 1u);
-    CHECK(out[19].set && out[19].stride == 16u && out[19].stepFunction == kPsoStepConstant && out[19].stepRate == 0u);
+    CHECK(out[3].stride == 32u && out[3].stepFunction == kPsoStepPerVertex && out[3].stepRate == 1u);
+    CHECK(out[19].stride == 16u && out[19].stepFunction == kPsoStepConstant && out[19].stepRate == 0u);
     for (uint32_t i = 0u; i < kPsoMaxBufferLayouts; i++) {
       if (i == 3u || i == 19u)
         continue;
       CHECK(isDefault(out[i]));
-      // never what the bridge would send to Metal: stride 0 with a step other than per vertex
-      CHECK(!(out[i].stride == 0u && out[i].stepFunction != kPsoStepPerVertex));
     }
   }
 
@@ -49,7 +47,7 @@ int main() {
     key.layoutCount = 1u;
     PsoBufferLayout out[kPsoMaxBufferLayouts];
     CHECK(psoBufferLayouts(key, out) == 5u);
-    CHECK(out[4].set && out[4].stepFunction == 2u && out[4].stepRate == 3u && out[4].stride == 12u);
+    CHECK(out[4].stepFunction == 2u && out[4].stepRate == 3u && out[4].stride == 12u);
     for (uint32_t i = 0u; i < 4u; i++)
       CHECK(isDefault(out[i]));
   }
@@ -68,7 +66,7 @@ int main() {
   // The output is fully reset: a reused array keeps nothing of the previous key
   {
     PsoBufferLayout out[kPsoMaxBufferLayouts];
-    for (PsoBufferLayout& l : out) { l.set = true; l.stride = 0u; l.stepFunction = kPsoStepConstant; l.stepRate = 0u; }
+    for (PsoBufferLayout& l : out) { l.stride = 0u; l.stepFunction = kPsoStepConstant; l.stepRate = 0u; }
     RenderPsoKey key = {};
     CHECK(psoBufferLayouts(key, out) == 0u);
     for (const PsoBufferLayout& l : out)

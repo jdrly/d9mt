@@ -2,10 +2,8 @@
 #include "d3d9_surface.h"
 #include "d3d9_monitor.h"
 
-#include "d3d9_window.h"
 #include "../mtl/mtl_metalfx.h"
 
-#include "../util/util_sleep.h"
 #include "../util/util_time.h"
 #include "../util/util_log_limit.h"
 
@@ -138,7 +136,6 @@ namespace dxvk {
 
     MtlBufferCreateInfo bi = { };
     bi.size      = imageBytes;
-    bi.usage     = MtlUsage::Staging;
     bi.cpuAccess = MtlCpuAccess::Read;
     Rc<MtlBuffer> readback = device->createBuffer(bi);
     if (readback == nullptr) {
@@ -151,7 +148,7 @@ namespace dxvk {
       image, MtlSubresourceLayers{ }, MtlOrigin{ },
       MtlSize{ w, h, 1u });
 
-    ctx->flushCommandList("backbuffer-dump", nullptr);
+    ctx->flushCommandList("backbuffer-dump");
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
 
     const void* src = readback->mapPtr(0u);
@@ -182,12 +179,10 @@ namespace dxvk {
   D3D9SwapChainEx::D3D9SwapChainEx(
           D3D9DeviceEx*          pDevice,
           D3DPRESENT_PARAMETERS* pPresentParams,
-    const D3DDISPLAYMODEEX*      pFullscreenDisplayMode,
-          bool                   EnableLatencyTracking)
+    const D3DDISPLAYMODEEX*      pFullscreenDisplayMode)
     : D3D9SwapChainExBase(pDevice)
     , m_device           (pDevice->GetDXVKDevice())
-    , m_frameLatencyCap  (pDevice->GetOptions()->maxFrameLatency)
-    , m_latencyTracking  (EnableLatencyTracking) {
+    , m_frameLatencyCap  (pDevice->GetOptions()->maxFrameLatency) {
     this->NormalizePresentParameters(pPresentParams);
     m_presentParams = *pPresentParams;
     m_window = m_presentParams.hDeviceWindow;
@@ -415,15 +410,13 @@ namespace dxvk {
     UpdatePresentRegion(pSourceRect, pDestRect);
     UpdatePresentParameters();
 
-    if (m_wctx->presenter != nullptr) {
-      m_wctx->presenter->setSyncInterval(presentInterval);
+    m_wctx->presenter->setSyncInterval(presentInterval);
 
-      RECT client = { };
-      if (::GetClientRect(m_window, &client)) {
-        m_wctx->presenter->syncLayerGeometry(
-          uint32_t(client.right - client.left),
-          uint32_t(client.bottom - client.top));
-      }
+    RECT client = { };
+    if (::GetClientRect(m_window, &client)) {
+      m_wctx->presenter->syncLayerGeometry(
+        uint32_t(client.right - client.left),
+        uint32_t(client.bottom - client.top));
     }
 
     if (wsi::isMinimized(m_window)) {
@@ -436,27 +429,25 @@ namespace dxvk {
     // this the game renders uncapped. Display-rate pacing covers transient
     // skips (drawable stall, brief occlusion flips); after a second hidden
     // the background cap applies.
-    if (m_wctx->presenter != nullptr) {
-      const double hz = (m_displayRefreshRate >= 20.0 && m_displayRefreshRate <= 1000.0)
-        ? m_displayRefreshRate : 60.0;
-      const uint32_t displayFps = uint32_t(hz + 0.5);
+    const double hz = (m_displayRefreshRate >= 20.0 && m_displayRefreshRate <= 1000.0)
+      ? m_displayRefreshRate : 60.0;
+    const uint32_t displayFps = uint32_t(hz + 0.5);
 
-      // Same signal the CS thread uses to skip the present (cached flags, cheap).
-      if (!m_wctx->presenter->isVisible()) {
-        auto now = high_resolution_clock::now();
-        if (m_hiddenSince == high_resolution_clock::time_point())
-          m_hiddenSince = now;
+    // Same signal the CS thread uses to skip the present (cached flags, cheap).
+    if (!m_wctx->presenter->isVisible()) {
+      auto now = high_resolution_clock::now();
+      if (m_hiddenSince == high_resolution_clock::time_point())
+        m_hiddenSince = now;
 
-        if (s_stallPace && now - m_hiddenSince < std::chrono::seconds(1))
-          Throttle = { displayFps, "window not visible (first second)" };
-        else
-          Throttle = { s_bgFps, s_bgFps ? "window hidden" : nullptr };
-      } else {
-        m_hiddenSince = high_resolution_clock::time_point();
+      if (s_stallPace && now - m_hiddenSince < std::chrono::seconds(1))
+        Throttle = { displayFps, "window not visible (first second)" };
+      else
+        Throttle = { s_bgFps, s_bgFps ? "window hidden" : nullptr };
+    } else {
+      m_hiddenSince = high_resolution_clock::time_point();
 
-        if (s_stallPace && m_wctx->presenter->isDrawableStalled())
-          Throttle = { displayFps, "no drawable (presents skipped)" };
-      }
+      if (s_stallPace && m_wctx->presenter->isDrawableStalled())
+        Throttle = { displayFps, "no drawable (presents skipped)" };
     }
 
     if (!SwapWithFrontBuffer() && m_parent->GetOptions()->extraFrontbuffer) {
@@ -480,13 +471,10 @@ namespace dxvk {
       const bool capped = !Throttle.fps && UpdateFrameCap(presentInterval);
       if (!capped)
         m_capCadence.reset();
-      if (m_wctx->presenter != nullptr) {
-        // A capped frame may wait for a drawable that stays on screen for N refreshes: the
-        // presenter's drawable timeout follows the capped rate.
-        const double hz = capped && m_capPlan.refreshes
-          ? m_displayRefreshRate / double(m_capPlan.refreshes) : m_displayRefreshRate;
-        m_wctx->presenter->setRefreshRate(hz);
-      }
+      // A capped frame may wait for a drawable that stays on screen for N refreshes: the
+      // presenter's drawable timeout follows the capped rate.
+      m_wctx->presenter->setRefreshRate(capped && m_capPlan.refreshes
+        ? m_displayRefreshRate / double(m_capPlan.refreshes) : m_displayRefreshRate);
       UpdateTargetFrameRate(presentInterval);
       // SCREEN-INFO: every second under D9MT_PROFILE (LogScreen), otherwise at the cadence's
       // Presents (one decrement and compare per Present; d3d9_screen.h)
@@ -497,7 +485,7 @@ namespace dxvk {
         m_screenInterval = m_parent->GetOptions()->presentInterval >= 0
           ? presentInterval : screen::d3dIntervalRefreshes(presentInterval);
       }
-      if (unlikely(screenInfoDue) && m_wctx->presenter != nullptr)
+      if (unlikely(screenInfoDue))
         LogScreenInfo(m_wctx->presenter, true);
       screen::timePresent(unlikely(m_presentTrace), screen::PresentTrace::now, [&] {
         PresentImage(capped ? m_capPlan.minDurationS : 0.0);
@@ -531,7 +519,7 @@ namespace dxvk {
 
   HRESULT D3D9SwapChainEx::PresentImageGDI(HWND Window) {
     m_overlayBreak = true;
-    m_parent->EndFrame(nullptr);
+    m_parent->EndFrame();
     m_parent->Flush(stats::FlushOrigin::Present);
 
     if (!std::exchange(m_warnedAboutGDIFallback, true))
@@ -802,16 +790,13 @@ namespace dxvk {
     if (changeFullscreen)
       SetGammaRamp(0, &m_ramp);
 
-    Logger::info("D9MT-RESET: UpdatePresentParameters...");
     UpdatePresentParameters();
 
-    Logger::info("D9MT-RESET: CreateBackBuffers...");
     hr = CreateBackBuffers(m_presentParams.BackBufferCount, m_presentParams.Flags);
     if (FAILED(hr))
       return hr;
 
     m_overlayBreak = true;
-    Logger::info("D9MT-RESET: done");
     return D3D_OK;
   }
 
@@ -891,13 +876,6 @@ namespace dxvk {
     auto entry = m_presenters.find(hWindow);
 
     if (entry != m_presenters.end()) {
-      if (entry->second.presenter) {
-        entry->second.presenter = nullptr;
-
-        if (m_presentParams.hDeviceWindow == hWindow)
-          DestroyLatencyTracker();
-      }
-
       if (m_wctx == &entry->second)
         m_wctx = nullptr;
 
@@ -955,7 +933,7 @@ namespace dxvk {
 
 
   bool D3D9SwapChainEx::PresenterState(uint64_t* vis, bool* stalled) const {
-    if (m_wctx == nullptr || m_wctx->presenter == nullptr)
+    if (m_wctx == nullptr)
       return false;
     *vis     = m_wctx->presenter->lastVisibility();
     *stalled = m_wctx->presenter->isDrawableStalled();
@@ -964,7 +942,7 @@ namespace dxvk {
 
 
   void D3D9SwapChainEx::LogScreen(double t) {
-    if (m_wctx == nullptr || m_wctx->presenter == nullptr)
+    if (m_wctx == nullptr)
       return;
     const Rc<MtlPresenter>& presenter = m_wctx->presenter;
     // another window's presenter (cached per HWND: A -> B -> A) or a new device: the counts
@@ -1039,7 +1017,7 @@ namespace dxvk {
     }
 
     m_parent->DiscardAutoDepthStencilAtPresent();
-    m_parent->EndFrame(m_latencyTracker);
+    m_parent->EndFrame();
     m_parent->Flush(stats::FlushOrigin::Present);
 
     m_wctx->frameId += 1;
@@ -1047,7 +1025,7 @@ namespace dxvk {
     // D9MT_PROFILE (SCREEN line): back on a presenter after another window's (A -> B -> A): its
     // stream gets a break marker before the next present, so no interval spans the switch
     bool screenBreak = false;
-    if (unlikely(m_screenEnabled) && m_wctx->presenter != nullptr) {
+    if (unlikely(m_screenEnabled)) {
       const uint64_t id = m_wctx->presenter->screenStreamId();
       screenBreak = m_screenPresentId != 0u && id != m_screenPresentId;
       m_screenPresentId = id;
@@ -1093,41 +1071,35 @@ namespace dxvk {
         region.extent         = cSrcImage->info().extent;
         region.present        = true;
         ctx->resolveTexture(cResolveImage, cSrcImage, region,
-          cSrcImage->info().format, MtlResolveMode::Average, MtlResolveMode::SampleZero);
+          cSrcImage->info().format, MtlResolveMode::Average);
       }
       const Rc<MtlTexture>&     cPresentImage = cResolveImage != nullptr ? cResolveImage : cSrcImage;
       const Rc<MtlTextureView>& cPresentView  = cResolveView  != nullptr ? cResolveView  : cSrcView;
 
       DumpBackbufferIfRequested(ctx, cDevice, cPresentImage, cParamsW, cParamsH);
 
-      if (!cPresenter->isVisible()) {
+      const auto skipFrame = [&] (bool hidden, const char* label) {
         if (unlikely(trace != nullptr))
-          trace->skipped(true);
-        if (auto* delivery = cPresenter->delivery(); unlikely(delivery != nullptr))
+          trace->skipped(hidden);
+        if (auto* delivery = cPresenter->delivery(); unlikely(hidden && delivery != nullptr))
           delivery->skipped(screen::Skip::Hidden);
         if (unlikely(hitch::g_enabled || trace))
           cPresenter->markScreenBreak();
         if (unlikely(cOverlay != nullptr))
           cOverlay->reset();
-        ctx->flushCommandList("present-skipped-not-visible", nullptr, false, rstats::Cause::SubmitDrawable);
+        ctx->flushCommandList(label, false, rstats::Cause::SubmitDrawable);
         cPresenter->signalFrameLatency(cFrameId);
-        if (cSignal != nullptr)
-          cSignal->signal(cFrameId);
+        cSignal->signal(cFrameId);
+      };
+
+      if (!cPresenter->isVisible()) {
+        skipFrame(true, "present-skipped-not-visible");
         return;
       }
 
       MtlAcquiredDrawable cDrawable = cPresenter->acquireNextImage(cFrameId);
       if (!cDrawable.valid) {
-        if (unlikely(trace != nullptr))
-          trace->skipped(false);
-        if (unlikely(hitch::g_enabled || trace))
-          cPresenter->markScreenBreak();
-        if (unlikely(cOverlay != nullptr))
-          cOverlay->reset();
-        ctx->flushCommandList("present-skipped-no-drawable", nullptr, false, rstats::Cause::SubmitDrawable);
-        cPresenter->signalFrameLatency(cFrameId);
-        if (cSignal != nullptr)
-          cSignal->signal(cFrameId);
+        skipFrame(false, "present-skipped-no-drawable");
         return;
       }
 
@@ -1149,7 +1121,7 @@ namespace dxvk {
           ctx->copyTexture(
             cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
             cPresentView->image,   MtlSubresourceLayers{ }, from, extent);
-        } else if (cDrawable.view != nullptr) {
+        } else {
           if (!sameSize && cFullFrame) {
             if (cManaged)
               fit = backend::fx::computeFitRect(src.width, src.height, dst.width, dst.height);
@@ -1163,20 +1135,9 @@ namespace dxvk {
               sameSize ? MtlSamplerFilter::Nearest : MtlSamplerFilter::Linear,
               fit.width != dst.width || fit.height != dst.height);
           }
-        } else if (copy) {
-          MtlSize extent = {
-            std::min(source.width,  dst.width  ? dst.width  : source.width),
-            std::min(source.height, dst.height ? dst.height : source.height),
-            1u };
-          if (extent.width && extent.height) {
-            written = true;
-            ctx->copyTexture(
-              cDrawable.texture,     MtlSubresourceLayers{ }, MtlOrigin{ },
-              cPresentView->image,   MtlSubresourceLayers{ }, from, extent);
-          }
         }
         if (unlikely(cTarget && written))
-          traceFx(*cTarget, src, dst, fit, cFullFrame, copy && (sameSize || !cDrawable.view), status);
+          traceFx(*cTarget, src, dst, fit, cFullFrame, copy && sameSize, status);
       }
       if (unlikely(cOverlay != nullptr)) {
         if (written)
@@ -1196,8 +1157,7 @@ namespace dxvk {
       Logger::debug("D3D9: frame presented");
 
       cPresenter->signalFrameLatency(cFrameId);
-      if (cSignal != nullptr)
-        cSignal->signal(cFrameId);
+      cSignal->signal(cFrameId);
     });
 
     m_parent->FlushCsChunk(CsDispatch::Present);
@@ -1206,15 +1166,11 @@ namespace dxvk {
       SyncFrameLatency();
     }
 
-    (void)0;
-
     m_parent->m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
   }
 
 
-  Rc<MtlPresenter> D3D9SwapChainEx::CreatePresenter(HWND Window, Rc<sync::Signal> Signal) {
-    (void)Signal;
-
+  Rc<MtlPresenter> D3D9SwapChainEx::CreatePresenter(HWND Window) {
     MtlPresenterDesc desc = { };
     desc.imageExtent = m_swapchainExtent;
     desc.imageFormat = GetSurfaceFormat();
@@ -1253,7 +1209,7 @@ namespace dxvk {
         std::forward_as_tuple()).first;
 
       entry->second.frameLatencySignal = new sync::Fence(entry->second.frameId);
-      entry->second.presenter = CreatePresenter(m_window, entry->second.frameLatencySignal);
+      entry->second.presenter = CreatePresenter(m_window);
     }
 
     m_wctx = &entry->second;
@@ -1281,7 +1237,6 @@ namespace dxvk {
     desc.Pool               = D3DPOOL_DEFAULT;
     desc.Usage              = D3DUSAGE_RENDERTARGET;
     desc.Discard            = FALSE;
-    desc.IsBackBuffer       = TRUE;
     desc.IsAttachmentOnly   = FALSE;
     desc.IsLockable         = true;
     if (unlikely(m_parent->GetOptions()->sceneScale
@@ -1349,18 +1304,6 @@ namespace dxvk {
   }
 
 
-  void D3D9SwapChainEx::DestroyLatencyTracker() {
-    if (!m_latencyTracker)
-      return;
-
-    m_parent->InjectCs<CsFamily::Control>([
-      cTracker = std::move(m_latencyTracker)
-    ] (MtlContext* ctx) {
-      ctx->endLatencyTracking(cTracker);
-    });
-  }
-
-
   void D3D9SwapChainEx::UpdateTargetFrameRate(uint32_t SyncInterval) {
     double frameRate = double(m_parent->GetOptions()->maxFrameRate);
 
@@ -1419,27 +1362,6 @@ namespace dxvk {
   }
 
 
-  double D3D9SwapChainEx::GetPresentMinimumDuration(uint32_t SyncInterval) const {
-    double refresh = m_targetFrameRate > 0.0
-      ? m_targetFrameRate
-      : m_displayRefreshRate;
-
-    if (!SyncInterval || refresh < 20.0 || refresh > 1000.0)
-      return 0.0;
-
-    double duration = double(SyncInterval) / refresh;
-
-    static bool s_logged = false;
-    if (!s_logged) {
-      s_logged = true;
-      Logger::info(str::format("D3D9: present pacing ", duration * 1000.0,
-        "ms (target ", refresh, "Hz, interval ", SyncInterval, ")"));
-    }
-
-    return duration;
-  }
-
-
   void D3D9SwapChainEx::SyncFrameLatency() {
     m_wctx->frameLatencySignal->wait(m_wctx->frameId - GetActualFrameLatency());
   }
@@ -1479,15 +1401,6 @@ namespace dxvk {
 
       case D3D9Format::R5G6B5:
         return MtlFormat::B5G6R5Unorm;
-
-      case D3D9Format::A16B16G16R16F: {
-        if (!m_parent->HasFormatsUnlocked()) {
-          Logger::warn(str::format("D3D9SwapChainEx: Unexpected format: ", format));
-          return MtlFormat::BGRA8Unorm;
-        }
-
-        return MtlFormat::RGBA16Float;
-      }
     }
   }
 
@@ -1582,41 +1495,6 @@ namespace dxvk {
   }
 
 
-  HRESULT D3D9SwapChainEx::ChangeDisplayMode(
-          D3DPRESENT_PARAMETERS* pPresentParams,
-    const D3DDISPLAYMODEEX*      pFullscreenDisplayMode) {
-    D3DDISPLAYMODEEX mode;
-
-    if (pFullscreenDisplayMode) {
-      mode = *pFullscreenDisplayMode;
-    } else {
-      mode.Width            = pPresentParams->BackBufferWidth;
-      mode.Height           = pPresentParams->BackBufferHeight;
-      mode.Format           = pPresentParams->BackBufferFormat;
-      mode.RefreshRate      = pPresentParams->FullScreen_RefreshRateInHz;
-      mode.ScanLineOrdering = D3DSCANLINEORDERING_PROGRESSIVE;
-      mode.Size             = sizeof(D3DDISPLAYMODEEX);
-    }
-
-    wsi::WsiMode wsiMode = ConvertDisplayMode(mode);
-
-    HMONITOR monitor = wsi::getDefaultMonitor();
-
-    if (!wsi::setWindowMode(monitor, m_window, &m_windowState, wsiMode))
-      return D3DERR_NOTAVAILABLE;
-
-    m_displayRefreshRate = 0.0;
-
-    if (wsi::getCurrentDisplayMode(monitor, &wsiMode)) {
-      m_displayRefreshRate = double(wsiMode.refreshRate.numerator)
-                           / double(wsiMode.refreshRate.denominator);
-    }
-
-    m_displayRefreshRateDirty = false;
-    return D3D_OK;
-  }
-
-
   HRESULT D3D9SwapChainEx::RestoreDisplayMode(HMONITOR hMonitor) {
     if (hMonitor == nullptr)
       return D3DERR_INVALIDCALL;
@@ -1677,30 +1555,6 @@ namespace dxvk {
         m_wctx->presenter->recreate(desc);
       }
     }
-  }
-
-  MtlExtent2D D3D9SwapChainEx::GetPresentExtent() {
-    return m_swapchainExtent;
-  }
-
-
-  std::string D3D9SwapChainEx::GetApiName() {
-    if (this->GetParent()->Is9On12Device())
-      return this->GetParent()->IsExtended() ? "D3D9On12Ex" : "D3D9On12";
-
-    return this->GetParent()->IsD3D8Compatible() ? "D3D8" :
-           this->GetParent()->IsExtended() ? "D3D9Ex" : "D3D9";
-  }
-
-
-  bool D3D9SwapChainEx::IsDeviceReset(D3D9WindowContext* wctx) {
-    uint32_t counter = m_parent->GetResetCounter();
-
-    if (counter == wctx->deviceResetCounter)
-      return false;
-
-    wctx->deviceResetCounter = counter;
-    return true;
   }
 
 }

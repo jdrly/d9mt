@@ -1,13 +1,9 @@
 #pragma once
 
-// Buckets nest and are not mutually exclusive — interpret a sub-bucket as a
-// breakdown of its parent, not as additive across the whole frame.
 // The timed buckets, their scope and window live in mtl_profiler_scope.h.
 
-#include <array>
 #include <atomic>
 #include <cstdint>
-#include <cstdlib>
 
 #include "../util/log/log.h"
 #include "../util/util_string.h"

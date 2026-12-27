@@ -3,9 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
-#include <functional>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "../mtl/mtl_context.h"
@@ -48,7 +46,6 @@ namespace dxvk::backend {
   enum ContextDirtyBit : uint32_t {
     DirtyPso           = 1u << 0,
     DirtyVertexBuffers = 1u << 1,
-    DirtyIndexBuffer   = 1u << 2,
     DirtyResources     = 1u << 3,
     DirtyPush          = 1u << 4,
     DirtyViewport      = 1u << 5,
@@ -69,7 +66,7 @@ namespace dxvk::backend {
 
     void beginRecording() override;
     void endFrame() override;
-    void flushCommandList(const char* reason, MtlSubmitStatus* status, bool deferrable = false,
+    void flushCommandList(const char* reason, bool deferrable = false,
                           rstats::Cause origin = rstats::Cause::SubmitOther) override;
     void synchronizeWsi(MtlPresenterSync sync) override;
 
@@ -85,7 +82,6 @@ namespace dxvk::backend {
     void setBlendColor(MtlColor4 color) override;
     void setStencilReference(uint32_t reference) override;
     void setDepthBias(MtlDepthBias bias) override;
-    void setDepthBounds(MtlDepthBounds bounds) override;
 
     void bindVertexBuffer(uint32_t binding, MtlBufferSlice&& slice, uint32_t stride) override;
     void bindVertexBufferRange(uint32_t binding, MtlDeviceSize offset, MtlDeviceSize length, uint32_t stride) override;
@@ -98,8 +94,7 @@ namespace dxvk::backend {
     void pushData(MtlStageMask stages, uint32_t offset, uint32_t size, const void* data) override;
 
     void bindRenderTargets(MtlRenderTargets&& targets, MtlFeedbackLoopMask feedbackLoop) override;
-    void emitGraphicsBarrier(MtlStageMask srcStages, MtlBarrierScope srcScope,
-                             MtlStageMask dstStages, MtlBarrierScope dstScope) override;
+    void emitGraphicsBarrier() override;
     void clearRenderTarget(const Rc<MtlTextureView>& view, MtlAspectMask clear,
                            MtlClearValue value, MtlAspectMask discard) override;
     void clearImageView(const Rc<MtlTextureView>& view, MtlOrigin offset, MtlSize extent,
@@ -123,7 +118,7 @@ namespace dxvk::backend {
                          const Rc<MtlTextureView>& src, const MtlOffset3D srcBox[2],
                          MtlSamplerFilter filter, bool clearBars) override;
     void resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src, MtlResolveRegion region,
-                        MtlFormat format, MtlResolveMode color, MtlResolveMode stencil) override;
+                        MtlFormat format, MtlResolveMode color) override;
     void generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter filter) override;
 
     void initBuffer(const Rc<MtlBuffer>& buffer) override;
@@ -131,9 +126,6 @@ namespace dxvk::backend {
     void discardImage(const Rc<MtlTexture>& image) override;
     void keepDepthStencil(const Rc<MtlTexture>& image) override;
     void invalidateBuffer(const Rc<MtlBuffer>& buffer, Rc<MtlAllocation>&& slice) override;
-    void uploadBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
-                      const Rc<MtlBuffer>& staging, MtlDeviceSize srcOff, MtlDeviceSize size) override;
-    bool ensureTextureUsage(const Rc<MtlTexture>& image, MtlTextureUsage usage) override;
 
     void beginQuery(const Rc<MtlQuery>& query) override;
     void endQuery(const Rc<MtlQuery>& query) override;
@@ -142,13 +134,8 @@ namespace dxvk::backend {
     void signal(const Rc<MtlSignal>& signal, uint64_t value) override;
     void signalGpuEvent(const Rc<MtlEvent>& event) override;
 
-    void beginDebugLabel(const char* label) override;
-    void endDebugLabel() override;
-    void insertDebugLabel(const char* label) override;
     void setApiTag(uint32_t api) override;
     void noteCsChunk(const rstats::CsTally& tally, size_t slack) override;
-
-    void setPresenter(Rc<MtlPresenter> presenter) { m_presenter = std::move(presenter); }
 
   private:
 
@@ -172,11 +159,10 @@ namespace dxvk::backend {
       struct CbvBinding {
         MtlBufferSlice slice;
         MtlDeviceSize  rangeOffset = 0;
-        MtlDeviceSize  rangeLength = 0;
       };
       std::array<CbvBinding, 8> cbvs;
       std::array<uint8_t, 4096> pushData;
-      uint32_t pushDirtyLo = 0, pushDirtyHi = 0;
+      uint32_t pushDirtyHi = 0;
       uint32_t pushExtent = 0;
       uint64_t pushGpuAddress = 0u;
       uint32_t dirtyTextures = ~0u;
@@ -283,7 +269,6 @@ namespace dxvk::backend {
     Rc<MtlTextureView>  m_nullView2D, m_nullViewCube, m_nullView3D;
     Rc<MtlSamplerState> m_nullSampler;
     uint64_t            m_nullAddress = 0u, m_null2DId = 0u, m_nullCubeId = 0u, m_null3DId = 0u, m_nullSamplerId = 0u;
-    Rc<MtlPresenter>   m_presenter;
 
     WmtCommandBuffer   m_cmdbuf;
     PendingPass        m_pass;
@@ -378,16 +363,14 @@ namespace dxvk::backend {
 
     uint64_t m_currentSerial = 0;
 
-    // GPU canary (D9MT_GPU_CANARY, on by default): the last encoder of every command buffer
-    // fills its serial's 8-byte slot in a shared buffer. A command buffer whose serial
-    // completed with its slot still empty was discarded by the GPU. After a GPU page fault
+    // GPU canary (D9MT_GPU_CANARY, on by default): an encoder of the command buffers armCanary
+    // picks fills their serial's 8-byte slot in a shared buffer. A sampled command buffer whose
+    // serial completed with its slot still empty was discarded by the GPU. After a GPU page fault
     // that is always true of the command buffers queued after it ("innocent victims", several
     // per fault), and of the faulting one itself if the fault came before the fill ran (no
     // barrier orders the fill after the command buffer's other work: one would keep the next
-    // command buffer from overlapping with this one).
-    // Nothing else reports that to d9mt (Metal 4 command buffers have no status, the shipped
-    // bridge no commit feedback); macOS only logs IOGPUMetalError in its unified log. Logged
-    // as D9MT-GPU-LOST in wine.log.
+    // command buffer from overlapping with this one). Logged as D9MT-GPU-LOST in wine.log; the
+    // bridge's commit feedback logs the commit's own error there as D9MT-GPU-ERROR.
     static constexpr uint32_t kCanarySlots = 512u;
     static constexpr uint64_t kCanaryFilled = 0xa5a5a5a5a5a5a5a5ull;
     // a present copy carries the canary; a command buffer that presents otherwise (a scaled
@@ -567,7 +550,6 @@ namespace dxvk::backend {
     }
 
     void prepareDirectEncode(uint32_t passCloseCounter, rstats::Cause cause);
-    void encodeDirect(std::function<void(obj_handle_t)>&& fn);
 
     void appendTableAddress(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuAddress, uint32_t index);
     void appendTableTexture(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuResourceId, uint32_t index);
@@ -593,7 +575,7 @@ namespace dxvk::backend {
       const void* fs = nullptr;
       uint32_t colorFmt[4] = { };
       uint32_t layoutGen = 0u, strideGen = 0u, blendGen = 0u;
-      uint32_t msaaPacked = 0u, topoClass = 0u, pad = 0u;
+      uint32_t msaaPacked = 0u;
     };
     PsoSnapshot  m_psoMruKey[4] = { };
     Rc<RenderPsoCache::Entry> m_psoMruPso[4];
@@ -617,17 +599,8 @@ namespace dxvk::backend {
     /* The null texture for an unbound table slot: of the kind the shader declares there (#62),
      * else the fixed-function shader's (2D; cube for fragment slots 8-15, 3D for 16-23). */
     uint64_t nullTextureId(uint32_t stage, uint32_t slot, const MtlShaderFunction* fn = nullptr) const {
-      const uint8_t dim = fn != nullptr && slot < fn->textureDim.size()
-        ? fn->textureDim[slot] : MtlShaderFunction::NoTextureDim;
-      if (dim == 2u)
-        return m_null3DId;
-      if (dim == 1u)
-        return m_nullCubeId;
-      if (dim == 0u)
-        return m_null2DId;
-      if (stage == 1u && slot >= kNull3DFirstSlot)
-        return m_null3DId;
-      return stage == 1u && slot >= kNullCubeFirstSlot ? m_nullCubeId : m_null2DId;
+      const uint8_t kind = tableTextureKind(stage, slot, fn);
+      return kind == 2u ? m_null3DId : kind == 1u ? m_nullCubeId : m_null2DId;
     }
     /* The kind a table slot's texture must have (#150), as nullTextureId picks the null texture:
      * the shader's declared one (texkind::k2D, kCube, k3D), else the fixed-function shader's. */
@@ -689,6 +662,8 @@ namespace dxvk::backend {
     // An `afterStages` with Fragment also waits on Vertex (#64).
     void         emitProducerBarrier(obj_handle_t encoder, uint64_t afterStages,
                                      uint64_t beforeStages = uint64_t(WMTStageAll));
+    // Its producer barrier, then ends and releases the encoder.
+    void         endEncoder(obj_handle_t encoder, uint64_t afterStages);
 
     // Narrowed end-of-pass barrier (docs/gpu-4k.md, candidate 1): with the
     // attachment optimization, a draw pass ends with after Fragment before

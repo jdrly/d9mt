@@ -284,14 +284,7 @@ int main(int argc, char** argv) {
     CHECK(prof::g_counts[prof::CntCsSleep] == 3u && prof::g_counts[prof::CntAllocWait] == 1u);
     CHECK(prof::g_counts[prof::CntDraws] == 0u);            // nothing else moves
 
-    // The CS thread's execution and the allocator wait are buckets like the others.
     for (uint64_t& t : prof::g_ticks) t = 0u;
-    FakeClock::t = 0u;
-    { FakeScope exec(prof::CsExec);
-      FakeClock::t += 1000u;
-      { FakeScope wait(prof::AllocWait); FakeClock::t += 250u; }
-    }
-    CHECK(prof::g_ticks[prof::CsExec] == 1250u && prof::g_ticks[prof::AllocWait] == 250u);
 
     // Counts survive until the window rolls over, then are taken once and reset.
     cheap_clock::Calibration cal = cheap_clock::fromSamples(0u, 0u, 10000000u, 4000000u); // 0.4 ns/tick

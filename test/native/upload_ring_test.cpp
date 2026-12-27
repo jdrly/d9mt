@@ -2,10 +2,9 @@
 // compiled as is against stubbed bridge/residency calls):
 //  - a chunk is never reused or freed before the last submission that
 //    allocated from it has completed, also when onComplete() runs while the
-//    command buffer being recorded still uses it (endFrame, 2275b84);
+//    command buffer being recorded still uses it (endFrame);
 //  - it retires as soon as that submission completes, so the ring stays
-//    bounded under steady streaming with submissions in flight (onSubmit used
-//    to re-stamp every live chunk: ringMiB=3004 in a long session).
+//    bounded under steady streaming with submissions in flight.
 //   clang++ -std=c++17 -I test/native/stubs -I driver/backend test/native/upload_ring_test.cpp driver/backend/mtl_ring.cpp -o /tmp/urt && /tmp/urt
 #include "mtl_ring.h"
 #include "../util/util_error.h"
@@ -202,7 +201,7 @@ struct Harness {
 
 static constexpr uint64_t Chunk = 64u << 10;
 
-// 2275b84: a chunk the recording command buffer used and then rotated out of
+// A chunk the recording command buffer used and then rotated out of
 // must survive an onComplete() that runs before that command buffer is submitted.
 static void earlyRetireWhileRecording() {
   Harness h(Chunk);

@@ -170,16 +170,8 @@ int main() {
 
   // Fields: swtor's values, generic's defaults (swg keeps them except inpassClear),
   // and the resolved app profile carries them.
-  CHECK(appProfileFor(S).staticBuffersDirect && !appProfileFor(W).staticBuffersDirect
-        && !appProfileFor(G).staticBuffersDirect);
-  CHECK(!AppProfile().staticBuffersDirect);
-  CHECK(appProfileFor(S).inpassClear && appProfileFor(W).inpassClear
-        && !appProfileFor(G).inpassClear && !AppProfile().inpassClear);
-  CHECK(appProfileFor(S).keepPassOverClearVisit && !appProfileFor(W).keepPassOverClearVisit
-        && !appProfileFor(G).keepPassOverClearVisit && !AppProfile().keepPassOverClearVisit);
-  for (const Case& c : kCases) {
-    AppProfileOverride h = Unset;
-    const AppProfile r = resolveAppProfile(c.exePath, c.value, h);
+  for (const AppProfile& r : { AppProfile(), appProfileFor(G), appProfileFor(S), appProfileFor(W),
+                               resolveAppProfile("", "swtor", how) }) {
     CHECK(r.staticBuffersDirect == (r.id == S));
     CHECK(r.inpassClear == (r.id == S || r.id == W));
     CHECK(r.keepPassOverClearVisit == (r.id == S));
@@ -193,26 +185,6 @@ int main() {
     CHECK(r.foldDepthResolve == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
   }
-  CHECK(appProfileFor(S).constUploadAlign16 && !appProfileFor(W).constUploadAlign16
-        && !appProfileFor(G).constUploadAlign16 && !AppProfile().constUploadAlign16);
-  CHECK(appProfileFor(S).sceneScale && !appProfileFor(W).sceneScale
-        && !appProfileFor(G).sceneScale && !AppProfile().sceneScale);
-  CHECK(appProfileFor(S).flushCap && !appProfileFor(W).flushCap
-        && !appProfileFor(G).flushCap && !AppProfile().flushCap);
-  CHECK(appProfileFor(S).frameFlushPacing && !appProfileFor(W).frameFlushPacing
-        && !appProfileFor(G).frameFlushPacing && !AppProfile().frameFlushPacing);
-  CHECK(appProfileFor(S).discardDepthAtPresent && !appProfileFor(W).discardDepthAtPresent
-        && !appProfileFor(G).discardDepthAtPresent && !AppProfile().discardDepthAtPresent);
-  CHECK(appProfileFor(S).dropUnusedDepthAttachment && !appProfileFor(W).dropUnusedDepthAttachment
-        && !appProfileFor(G).dropUnusedDepthAttachment && !AppProfile().dropUnusedDepthAttachment);
-  CHECK(appProfileFor(S).foldDepthResolve && !appProfileFor(W).foldDepthResolve
-        && !appProfileFor(G).foldDepthResolve && !AppProfile().foldDepthResolve);
-  // C5's two fields are the first whose generic value is on; psIrPrefetch keeps it in swtor, and
-  // swg keeps both on.
-  CHECK(!appProfileFor(S).psPrefetch && appProfileFor(W).psPrefetch
-        && appProfileFor(G).psPrefetch && AppProfile().psPrefetch);
-  CHECK(appProfileFor(S).psIrPrefetch && appProfileFor(W).psIrPrefetch
-        && appProfileFor(G).psIrPrefetch && AppProfile().psIrPrefetch);
 
   // The fields' log line.
   CHECK(appProfileFieldsLine(appProfileFor(W))

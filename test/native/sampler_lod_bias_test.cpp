@@ -2,8 +2,7 @@
 // MtlDeviceImpl::createSampler hands the bridge. scripts/test-sampler-lod-bias.sh cuts
 // createSampler's fill of WMTSamplerInfo out of mtl_device_impl.cpp (sampler_fill_extract.py)
 // into sampler_fill.inc, included below, and runs it against a fake MTLDevice_newSamplerState
-// that keeps the struct it gets. Before the fix the bias never reached the struct, so the fill
-// cases fail on such a commit (scripts/test-sampler-lod-bias.sh <rev>).
+// that keeps the struct it gets.
 //
 // The helper's rules go through one table each. Stubs that get one rule wrong run through the
 // same tables and must fail them: a table they passed wouldn't test that rule.

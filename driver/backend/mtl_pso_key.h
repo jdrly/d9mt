@@ -107,8 +107,7 @@ namespace dxvk::backend {
     uint8_t  alphaBlendOp = 0u;
   };
 
-  // Packed POD, hashed and compared as raw bytes — must be zero-initialized before
-  // filling so padding bytes don't leak into the hash.
+  // Packed POD, hashed and compared as raw bytes (no implicit padding).
   struct RenderPsoKey {
     uint64_t vsCookie = 0u;
     uint64_t fsCookie = 0u;
@@ -263,8 +262,8 @@ namespace dxvk::backend {
    * with a layout of nonzero stride (any step function byte: psoStepFunction()
    * uses all 256 values), render target formats from the D3D9
    * format table, blending only on blendable formats, blend factors/ops and
-   * write masks in range, 1/2/4/8 samples, no depth/stencil format (internal
-   * pipelines only). why: a static string naming the first failed check.
+   * write masks in range, 1/2/4/8 samples, no depth/stencil
+   * format. why: a static string naming the first failed check.
    */
   inline bool psoStateValid(const uint8_t* pState, const char** pWhy = nullptr) {
     RenderPsoKey k;
@@ -332,7 +331,6 @@ namespace dxvk::backend {
 
   /// One Metal vertex buffer layout of a render pipeline (RenderPsoCache::build).
   struct PsoBufferLayout {
-    bool     set          = false;  ///< false: Metal's default, the descriptor leaves it alone
     uint32_t stride       = 0u;
     uint32_t stepFunction = kPsoStepPerVertex;  ///< kPsoStepConstant, kPsoStepPerVertex, or 2 (per instance)
     uint32_t stepRate     = 1u;
@@ -343,16 +341,9 @@ namespace dxvk::backend {
   /**
    * \brief The vertex buffer layouts of a key, by Metal buffer index
    *
-   * Only the layouts the key gives are \c set; every other index stays Metal's default
-   * (stride 0, per vertex, step rate 1), which the bridge leaves out of the descriptor.
-   * Before this, the gaps below the highest index were zeroed structs, i.e. stride 0 and
-   * *constant* step, which the bridge passed to Metal as explicit layouts: for SWTOR's first
-   * fixed-function draw (stream 0 at buffer 3, the null stream at 19) that was buffers 0-2
-   * and 4-18, 0-2 being the FF shader's own constant buffers. On an M1 (G13) under macOS
-   * 26.1 that pipeline build ends in an x86 integer divide by zero inside Metal (Rosetta
-   * traps it; a player's D9MT-FATAL line, 2026-11-02). These stride-0 layouts are the
-   * suspected trigger, the only zero in the descriptor a driver could divide by; it is not
-   * confirmed until that Mac runs a build with this change.
+   * Every index the key doesn't give stays Metal's default (stride 0, per vertex, step rate 1),
+   * which the bridge leaves out of the descriptor. A gap must never become stride 0 with a
+   * constant step: the bridge would declare it to Metal as an explicit layout.
    *
    * \returns the number of layouts up to the highest set index + 1
    */
@@ -366,7 +357,6 @@ namespace dxvk::backend {
       if (idx >= kPsoMaxBufferLayouts)
         continue;
       PsoBufferLayout& l = out[idx];
-      l.set = true;
       l.stride = k.stride;
       // psoStepFunction(): 0 constant, 1 per vertex, 2..255 per instance at the value - 1
       l.stepFunction = k.stepFunction == kPsoStepConstant ? kPsoStepConstant

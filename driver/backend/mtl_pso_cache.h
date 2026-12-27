@@ -37,13 +37,18 @@ namespace dxvk::backend {
     protected:
       void run() override;
     private:
-      RenderPsoKey  m_key = { };
-      obj_handle_t  m_compiler = 0u;
-      obj_handle_t  m_vsLibrary = 0u;
-      obj_handle_t  m_fsLibrary = 0u;
-      const char*   m_vsEntry = nullptr;   // static strings
-      const char*   m_fsEntry = nullptr;
-      MtlResidencyTracker* m_residency = nullptr;  // gets the built PSO (#63)
+      Entry(obj_handle_t compiler, MtlResidencyTracker* residency, const RenderPsoKey& key,
+            obj_handle_t vsLibrary, obj_handle_t fsLibrary, const char* vsEntry, const char* fsEntry)
+      : m_key(key), m_compiler(compiler), m_vsLibrary(vsLibrary), m_fsLibrary(fsLibrary),
+        m_vsEntry(vsEntry), m_fsEntry(fsEntry), m_residency(residency) { }
+
+      RenderPsoKey  m_key;
+      obj_handle_t  m_compiler;
+      obj_handle_t  m_vsLibrary;
+      obj_handle_t  m_fsLibrary;
+      const char*   m_vsEntry;   // static strings
+      const char*   m_fsEntry;
+      MtlResidencyTracker* m_residency;  // gets the built PSO (#63)
       bool          m_prewarmed = false;
       uint64_t      m_buildNs = 0u;
       WmtRenderPso  m_pso;

@@ -26,17 +26,6 @@ namespace dxvk {
   bool IsSupportedBackBufferFormat(
           D3D9Format BackBufferFormat);
 
-  inline wsi::WsiMode ConvertDisplayMode(const D3DDISPLAYMODEEX& mode) {
-    wsi::WsiMode wsiMode  = { };
-    wsiMode.width        = mode.Width;
-    wsiMode.height       = mode.Height;
-    wsiMode.refreshRate  = wsi::WsiRational{ mode.RefreshRate, 1 };
-    wsiMode.bitsPerPixel = GetMonitorFormatBpp(EnumerateFormat(mode.Format));
-    wsiMode.interlaced   = mode.ScanLineOrdering == D3DSCANLINEORDERING_INTERLACED;
-    return wsiMode;
-  }
-
-
   inline D3DDISPLAYMODEEX ConvertDisplayMode(const wsi::WsiMode& wsiMode) {
       D3DDISPLAYMODEEX d3d9Mode = { };
       d3d9Mode.Size             = sizeof(D3DDISPLAYMODEEX);

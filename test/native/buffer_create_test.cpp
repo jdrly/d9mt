@@ -20,7 +20,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -31,17 +30,7 @@
 #include "../../driver/util/util_error.h"
 #include "../../driver/util/util_likely.h"
 
-static int g_fail = 0;
-#define CHECK(c) do { if (!(c)) { if (g_fail++ < 20) std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
-
 // ---- Win32 and the bridge ----------------------------------------------------------------
-
-#define MEM_COMMIT 0x1000u
-#define MEM_RESERVE 0x2000u
-#define MEM_RELEASE 0x8000u
-#define PAGE_READWRITE 0x04u
-#define STDMETHODCALLTYPE
-using SIZE_T = size_t;
 
 // What goes wrong in one creation; `at` is the Metal buffer it hits (0: the first one asked for).
 enum class Fail { None, Host, HostOnce, Metal, NoMapping };
@@ -49,7 +38,7 @@ static struct { Fail kind = Fail::None; unsigned at = 0u, hostTries = 0u, newBuf
 
 struct GpuBuffer { std::vector<uint8_t> owned; void* memory; };   // owned: what Metal allocated
 static std::map<obj_handle_t, GpuBuffer> g_gpu;
-static std::map<void*, std::unique_ptr<uint8_t[]>> g_host;
+#include "buffer_fakes.h"
 
 static void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
   const unsigned attempt = g_inject.hostTries++;
@@ -59,11 +48,6 @@ static void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
   void* p = memory.get();
   g_host.emplace(p, std::move(memory));
   return p;
-}
-
-static int VirtualFree(void* p, size_t, unsigned) {
-  CHECK(g_host.erase(p) == 1u);
-  return 1;
 }
 
 extern "C" obj_handle_t MTLDevice_newBuffer(obj_handle_t, WMTBufferInfo* info) {
@@ -86,24 +70,11 @@ extern "C" obj_handle_t MTLDevice_newBuffer(obj_handle_t, WMTBufferInfo* info) {
   return next;
 }
 
-extern "C" void NSObject_retain(obj_handle_t) { CHECK(!"nothing here takes a second reference"); }
-extern "C" void NSObject_release(obj_handle_t h) { CHECK(g_gpu.erase(h) == 1u); }
-
-namespace dxvk::backend::lifetime {
-  const int g_mode = 0;
-  void checkReleaseSlow(obj_handle_t, const char*) { }
-}
-
 // ---- the backend -------------------------------------------------------------------------
 
 namespace dxvk {
   using rstats::CsFamily;
-  struct Logger {
-    static void warn(const std::string&) { }
-    static void err(const std::string&) { }
-  };
   namespace str { template<typename... T> std::string format(const T&...) { return { }; } }
-  using mutex = std::mutex;
 
   #include "buffer_info.inc"
 
@@ -124,25 +95,6 @@ namespace dxvk::backend {
     void bindDevice(MtlDevice* device) { m_device = device; }
   };
 
-  // Nothing is in flight: what is destroyed is freed at once.
-  struct Residency {
-    void allocCreated(obj_handle_t, uint64_t) { }
-    void allocDestroyed(obj_handle_t h, void* hostMem, uint64_t, uint64_t) {
-      NSObject_release(h);
-      if (hostMem)
-        VirtualFree(hostMem, 0, MEM_RELEASE);
-    }
-    void serialRetired(uint64_t) { }
-    bool beforeSubmit(uint64_t) { return true; }
-    void releaseCommitted(uint64_t) { }
-  };
-
-  struct Submissions {
-    void processRetirements() { }
-    uint64_t completedSerial() { return 0u; }
-    uint64_t nextSerial() { return 1u; }
-  };
-
   class MtlDeviceImpl : public MtlDevice {
   public:
     Rc<MtlBuffer> createBuffer(const MtlBufferCreateInfo& info) override;
@@ -160,13 +112,9 @@ namespace dxvk::backend {
     struct { obj_handle_t handle() const { return 1u; } } m_device;
     std::unique_ptr<Residency>   m_residency = std::make_unique<Residency>();
     std::unique_ptr<Submissions> m_tracker   = std::make_unique<Submissions>();
-    bool     m_labels = false;
+    struct { bool labels = false; } m_memProfile;
     uint64_t m_diagBuffersCreated = 0u;
   };
-
-  static WMTResourceOptions storageOptions(MtlCpuAccess access) {
-    return access == MtlCpuAccess::None ? WMTResourceStorageModePrivate : WMTResourceStorageModeShared;
-  }
 
   #include "backend.inc"
 }
@@ -306,7 +254,6 @@ namespace dxvk {
     bool       refuses = false;      // any other DxvkError than a failed allocation
   private:
     void InitDeviceLocalBuffer(MtlBufferSlice Slice);
-    void InitHostVisibleBuffer(MtlBufferSlice Slice);
     void ThrottleAllocationLocked() { }
     template<CsFamily, typename Cmd> void EmitCs(Cmd&& command) {
       if (refuses)

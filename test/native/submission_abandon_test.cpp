@@ -33,7 +33,7 @@ static int g_fail = 0;
 
 static constexpr obj_handle_t kEvent = 0x5eu;
 static std::atomic<uint64_t> g_signaled = { 0u };
-static std::atomic<uint32_t> g_eventReleases = { 0u }, g_terminations = { 0u }, g_batchRuns = { 0u };
+static std::atomic<uint32_t> g_terminations = { 0u }, g_batchRuns = { 0u };
 
 extern "C" obj_handle_t MTLDevice_newSharedEvent(obj_handle_t) { return kEvent; }
 extern "C" uint64_t MTLSharedEvent_signaledValue(obj_handle_t) { return g_signaled.load(); }
@@ -45,7 +45,7 @@ extern "C" bool MTLSharedEvent_waitUntilSignaledValue(obj_handle_t, uint64_t val
   return g_signaled.load() >= value;
 }
 extern "C" void MTL4CommandQueue_signalEvent(obj_handle_t, obj_handle_t, uint64_t) { }
-extern "C" void NSObject_release(obj_handle_t h) { if (h == kEvent) g_eventReleases++; }
+extern "C" void NSObject_release(obj_handle_t) { }
 
 extern "C" int VirtualFree(void*, size_t, unsigned) { return 1; }
 extern "C" void* GetStdHandle(unsigned) { return nullptr; }
@@ -106,10 +106,9 @@ static long long msSince(std::chrono::steady_clock::time_point t0) {
   return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 }
 
-static RetireBatch* batchWith(std::unique_ptr<RetireBatch>& b, obj_handle_t object) {
+static void batchWith(std::unique_ptr<RetireBatch>& b, obj_handle_t object) {
   b = std::make_unique<RetireBatch>();
   b->objects.push_back(object);
-  return b.get();
 }
 
 int main() {

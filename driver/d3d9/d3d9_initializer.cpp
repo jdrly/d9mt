@@ -9,7 +9,6 @@ namespace dxvk {
   D3D9Initializer::D3D9Initializer(
     D3D9DeviceEx*             pParent)
   : m_parent(pParent),
-    m_device(pParent->GetDXVKDevice()),
     m_csChunk(m_parent->AllocCsChunk()) {
 
   }
@@ -28,15 +27,10 @@ namespace dxvk {
 
   void D3D9Initializer::InitBuffer(
           D3D9CommonBuffer*  pBuffer) {
-    const bool hostVisible =
-      pBuffer->GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>()->mapPtr(0) != nullptr;
-
-    hostVisible
-      ? InitHostVisibleBuffer(pBuffer->GetBufferSlice<D3D9_COMMON_BUFFER_TYPE_REAL>())
-      : InitDeviceLocalBuffer(pBuffer->GetBufferSlice<D3D9_COMMON_BUFFER_TYPE_REAL>());
-
-    if (pBuffer->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_BUFFER)
-      InitHostVisibleBuffer(pBuffer->GetBufferSlice<D3D9_COMMON_BUFFER_TYPE_STAGING>());
+    // Host-visible storage is fresh VirtualAlloc pages (MtlDeviceImpl::hostAlloc), already
+    // zero: writing zeros again only touched every page on the creating (app) thread.
+    if (pBuffer->GetBuffer<D3D9_COMMON_BUFFER_TYPE_REAL>()->mapPtr(0) == nullptr)
+      InitDeviceLocalBuffer(pBuffer->GetBufferSlice<D3D9_COMMON_BUFFER_TYPE_REAL>());
   }
 
 
@@ -64,8 +58,6 @@ namespace dxvk {
       InitHostVisibleTexture(pTexture, pInitialData, mapPtr);
       pTexture->UnmapData();
     }
-
-    SyncSharedTexture(pTexture);
   }
 
 
@@ -83,15 +75,6 @@ namespace dxvk {
     });
 
     ThrottleAllocationLocked();
-  }
-
-
-  void D3D9Initializer::InitHostVisibleBuffer(
-          MtlBufferSlice     Slice) {
-    // Nothing to do: CPU-visible Metal buffers are created over fresh
-    // VirtualAlloc pages (MtlDeviceImpl::hostAlloc), which are zero. Writing
-    // zeros again only touched every page on the creating (app) thread.
-    (void) Slice;
   }
 
 
@@ -128,26 +111,16 @@ namespace dxvk {
       uint32_t blockH = std::max(1u, uint32_t(formatInfo->blockHeight));
       uint32_t blockCountW = (mipExtent.width  + blockW - 1u) / blockW;
       uint32_t blockCountH = (mipExtent.height + blockH - 1u) / blockH;
-      uint32_t blockCountD = mipExtent.depth;
 
       uint32_t pitch = blockCountW * formatInfo->elementSize;
       uint32_t alignedPitch = align(pitch, 4);
 
       const uint8_t* src = reinterpret_cast<const uint8_t*>(pInitialData);
       uint8_t*       dst = reinterpret_cast<uint8_t*>(mapPtr);
-      const uint32_t layers   = pTexture->Desc()->ArraySize;
-      const uint32_t srcSlice = pitch * blockCountH;
-      const uint32_t dstSlice = alignedPitch * blockCountH;
 
-      for (uint32_t layer = 0; layer < layers; layer++) {
-        for (uint32_t z = 0; z < blockCountD; z++) {
-          for (uint32_t y = 0; y < blockCountH; y++) {
-            std::memcpy(dst + y * alignedPitch, src + y * pitch, pitch);
-          }
-          src += srcSlice;
-          dst += dstSlice;
-        }
-      }
+      // CreateTexture and CreateOffscreenPlainSurfaceEx pass data for one 2D subresource only.
+      for (uint32_t y = 0; y < blockCountH; y++)
+        std::memcpy(dst + y * alignedPitch, src + y * pitch, pitch);
     } else if (pTexture->GetBuffer() == nullptr) {
       // All subresources live in one chunk, so subresource 0's pointer covers them all.
       // A Metal backing buffer is fresh, zeroed VirtualAlloc memory (hostAlloc)
@@ -165,25 +138,14 @@ namespace dxvk {
   }
 
 
-  void D3D9Initializer::ExecuteFlush() {
-    std::lock_guard lock(m_mutex);
-
-    ExecuteFlushLocked();
-  }
-
-
   void D3D9Initializer::ExecuteFlushLocked() {
     EmitCs<CsFamily::Control>([] (MtlContext* ctx) {
-      ctx->flushCommandList(nullptr, nullptr, false, rstats::Cause::SubmitInit);
+      ctx->flushCommandList(nullptr, false, rstats::Cause::SubmitInit);
     });
 
     FlushCsChunk();
 
     m_transferCommands = 0;
-  }
-
-
-  void D3D9Initializer::SyncSharedTexture(D3D9CommonTexture* pResource) {
   }
 
 

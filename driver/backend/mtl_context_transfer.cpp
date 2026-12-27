@@ -179,14 +179,13 @@ namespace dxvk::backend {
     uint32_t passSamples = 0u;
     for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets && !passSamples; i++) {
       const Rc<MtlTextureView>& v = m_pass.targets.color[i];
-      if (v != nullptr && v->image != nullptr)
+      if (v != nullptr)
         passSamples = v->image->info().sampleCount;
     }
-    if (!passSamples && m_pass.targets.depthStencil != nullptr
-     && m_pass.targets.depthStencil->image != nullptr)
+    if (!passSamples && m_pass.targets.depthStencil != nullptr)
       passSamples = m_pass.targets.depthStencil->image->info().sampleCount;
     if (!passSamples)
-      passSamples = m_msaa.sampleCount ? m_msaa.sampleCount : 1u;
+      passSamples = 1u;
     if (unlikely(passSamples > 1u)) {
       m_pass.sampledSlots[0] |= shaderTextureSlots(*m_vs, 0u);
       if (m_fs != nullptr)
@@ -213,7 +212,6 @@ namespace dxvk::backend {
     snap.blendGen   = m_blendGen;
     snap.msaaPacked = (passSamples << 1)
                     | (m_msaa.alphaToCoverage ? 1u : 0u);
-    snap.topoClass  = 0u;   // not part of the key (RenderPsoKey::topologyClass)
 
     for (uint32_t i = 0u; i < 4u; i++) {
       if (m_psoMruPso[i] != nullptr
@@ -525,6 +523,15 @@ namespace dxvk::backend {
         b.abActive = abShader ? 1u : 0u;
       }
 
+      if (b.pushDirtyHi > 0u) {
+        const uint64_t sz = b.pushExtent;
+        RingSlice rs = m_device->uploadRing().allocate(sz, 256u);
+        std::memcpy(rs.cpuPtr, b.pushData.data(), sz);
+        b.pushGpuAddress = rs.gpuAddress;
+        b.pushDirtyHi = 0u;
+      }
+      appendTableAddress(shadow, table, b.pushGpuAddress, kPushConstantIndex);
+
       if (abShader) {
         const uint64_t fnId = uint64_t(fn->library);
         const bool layoutChanged = b.abFnId != fnId;
@@ -563,8 +570,7 @@ namespace dxvk::backend {
                 v = m_nullAddress;
                 if (e.reg < b.cbvs.size()) {
                   StageBindings::CbvBinding& cbv = b.cbvs[e.reg];
-                  if (cbv.slice.defined() && cbv.slice.storage() != nullptr
-                   && uintptr_t(cbv.slice.storage().ptr()) >= 0x10000u) {
+                  if (cbv.slice.defined() && cbv.slice.storage() != nullptr) {
                     noteBufferRead(cbv.slice.storage());
                     v = cbv.slice.gpuAddress(cbv.rangeOffset);
                   }
@@ -604,23 +610,10 @@ namespace dxvk::backend {
           }
           RingSlice rs = m_device->uploadRing().allocate(
             uint64_t(words) * 8u, 16u);
-          if (rs.cpuPtr) {
-            std::memcpy(rs.cpuPtr, sw, uint64_t(words) * 8u);
-            b.abGpuAddress = rs.gpuAddress;
-          }
+          std::memcpy(rs.cpuPtr, sw, uint64_t(words) * 8u);
+          b.abGpuAddress = rs.gpuAddress;
         }
         appendTableAddress(shadow, table, b.abGpuAddress, kAbIndex);
-
-        if (b.pushDirtyHi > 0u) {
-          uint64_t sz = b.pushExtent;
-          RingSlice prs = m_device->uploadRing().allocate(sz, 256u);
-          if (prs.cpuPtr) {
-            std::memcpy(prs.cpuPtr, b.pushData.data(), sz);
-            b.pushGpuAddress = prs.gpuAddress;
-          }
-          b.pushDirtyLo = b.pushDirtyHi = 0u;
-        }
-        appendTableAddress(shadow, table, b.pushGpuAddress, kPushConstantIndex);
         continue;
       }
 
@@ -646,8 +639,7 @@ namespace dxvk::backend {
         if (airSlot < 0)
           continue;
 
-        if (!cbv.slice.defined() || cbv.slice.storage() == nullptr
-         || uintptr_t(cbv.slice.storage().ptr()) < 0x10000u) {
+        if (!cbv.slice.defined() || cbv.slice.storage() == nullptr) {
           appendTableAddress(shadow, table, m_nullAddress, uint32_t(airSlot));
           continue;
         }
@@ -720,17 +712,6 @@ namespace dxvk::backend {
         auto* sp = static_cast<MtlSamplerStateImpl*>(sampler.ptr());
         appendTableSampler(shadow, table, sp->gpuResourceId, slot);
       }
-
-      if (b.pushDirtyHi > 0u) {
-        uint64_t sz = b.pushExtent;
-        RingSlice rs = m_device->uploadRing().allocate(sz, 256u);
-        if (rs.cpuPtr) {
-          std::memcpy(rs.cpuPtr, b.pushData.data(), sz);
-          b.pushGpuAddress = rs.gpuAddress;
-        }
-        b.pushDirtyLo = b.pushDirtyHi = 0u;
-      }
-      appendTableAddress(shadow, table, b.pushGpuAddress, kPushConstantIndex);
     }
   }
 
@@ -813,11 +794,9 @@ namespace dxvk::backend {
     }
 
     {
-      // Cull mode, winding and depth bias used to be re-sent on every
-      // dynamic-state flush (any viewport, DSS, stencil-ref or blend-color
-      // change): three translated objc_msgSends into AGX each time. Encoder
-      // state doesn't carry over, so 'first' (m_dynValid, reset whenever
-      // materializePass starts an encoder or a deferred pass) sends them all.
+      // Sent only when they change: each is a translated objc_msgSend into AGX. Encoder state
+      // doesn't carry over, so 'first' (m_dynValid, reset whenever materializePass starts an
+      // encoder or a deferred pass) sends them all.
       const uint64_t cullMode = uint64_t(WMTCullMode(m_rasterizer.cullMode));
       if (first || cullMode != m_lastCullMode) {
         m_lastCullMode = cullMode;
@@ -902,8 +881,7 @@ namespace dxvk::backend {
       m_vtxEpoch++;
   }
 
-  void MtlContextImpl::emitGraphicsBarrier(MtlStageMask, MtlBarrierScope,
-                                           MtlStageMask, MtlBarrierScope) {
+  void MtlContextImpl::emitGraphicsBarrier() {
     m_pass.synced = true;
     realizeVisit();
     if (m_pass.active) {
@@ -915,6 +893,12 @@ namespace dxvk::backend {
       MTL4CommandEncoder_barrier(m_pass.encoder, uint64_t(WMTStageFragment), uint64_t(WMTStageAll),
                                  uint64_t(WMTVisibilityOptionDevice));
     }
+  }
+
+  void MtlContextImpl::endEncoder(obj_handle_t encoder, uint64_t afterStages) {
+    emitProducerBarrier(encoder, afterStages);
+    MTLCommandEncoder_endEncoding(encoder);
+    NSObject_release(encoder);
   }
 
   void MtlContextImpl::copyBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
@@ -954,14 +938,7 @@ namespace dxvk::backend {
     noteBufferWrite(d->storage());
     MTL4ComputeCommandEncoder_copyFromBufferToBuffer(
       enc, s->handle.buf, srcOff, d->handle.buf, dstOff, bytes);
-    emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
-    MTLCommandEncoder_endEncoding(enc);
-    NSObject_release(enc);
-  }
-
-  void MtlContextImpl::uploadBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize dstOff,
-                                    const Rc<MtlBuffer>& staging, MtlDeviceSize srcOff, MtlDeviceSize size) {
-    copyBuffer(dst, dstOff, staging, srcOff, size);
+    endEncoder(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
   }
 
   void MtlContextImpl::copyTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff,
@@ -1004,19 +981,13 @@ namespace dxvk::backend {
     // (no encoder of its own at submit; armCanary)
     const uint64_t canary = d->drawable ? canarySlot("present") : ~0ull;
     const obj_handle_t canaryBuf = m_canaryBuffer.handle();
-    encodeDirect([this, keepD = dst, keepS = src, stex, dtex,
-                  srcSub, dstSub, srcOrigin, srcSize, dstOrigin, canary, canaryBuf]
-                 (obj_handle_t cmdbuf) {
-      obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(cmdbuf);
-      MTL4ComputeCommandEncoder_copyFromTextureToTexture(
-        enc, stex, srcSub.baseLayer, srcSub.mipLevel, srcOrigin, srcSize,
-        dtex, dstSub.baseLayer, dstSub.mipLevel, dstOrigin);
-      if (canary != ~0ull)
-        MTL4ComputeCommandEncoder_fillBuffer(enc, canaryBuf, canary, 8u, 0xa5u);
-      emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(m_cmdbuf.handle());
+    MTL4ComputeCommandEncoder_copyFromTextureToTexture(
+      enc, stex, srcSub.baseLayer, srcSub.mipLevel, srcOrigin, srcSize,
+      dtex, dstSub.baseLayer, dstSub.mipLevel, dstOrigin);
+    if (canary != ~0ull)
+      MTL4ComputeCommandEncoder_fillBuffer(enc, canaryBuf, canary, 8u, 0xa5u);
+    endEncoder(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
   }
 
   void MtlContextImpl::logFx(WMTFXStatus status) {
@@ -1089,8 +1060,7 @@ namespace dxvk::backend {
     static const bool enabled = fx::enabled(std::getenv("D9MT_METALFX"));
     if (!enabled || m_fx.unsupported)
       return WMTFXUnsupported;
-    if (!src || !drawable.texture || !drawable.view ||
-        !fx::eligible(src->extent.width, src->extent.height, fit.width, fit.height))
+    if (!src || !fx::eligible(src->extent.width, src->extent.height, fit.width, fit.height))
       return WMTFXInvalid;
     return encodeUpscale(m_fx, src, drawable.view, fit, drawable.framebufferOnly, false);
   }
@@ -1250,17 +1220,11 @@ namespace dxvk::backend {
     const obj_handle_t sbuf = s->handle.buf;
     const obj_handle_t dtex = d->texture.tex;
     lifetime::noteUse(dtex, m_currentSerial, lifetime::Use::CopyDst);
-    encodeDirect([this, keepD = dst, keepS = src, sbuf, dtex, off,
-                  bytesPerRow, bytesPerImage, size, dstSub, origin]
-                 (obj_handle_t cmdbuf) {
-      obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(cmdbuf);
-      MTL4ComputeCommandEncoder_copyFromBufferToTexture(
-        enc, sbuf, off, bytesPerRow, bytesPerImage, size,
-        dtex, dstSub.baseLayer, dstSub.mipLevel, origin);
-      emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(m_cmdbuf.handle());
+    MTL4ComputeCommandEncoder_copyFromBufferToTexture(
+      enc, sbuf, off, bytesPerRow, bytesPerImage, size,
+      dtex, dstSub.baseLayer, dstSub.mipLevel, origin);
+    endEncoder(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
   }
 
   void MtlContextImpl::copyTextureToBuffer(const Rc<MtlBuffer>& dst, MtlDeviceSize off, MtlDeviceSize rowAlign,
@@ -1283,17 +1247,11 @@ namespace dxvk::backend {
     const obj_handle_t stex = s->texture.tex;
     const obj_handle_t dbuf = d->handle.buf;
     lifetime::noteUse(stex, m_currentSerial, lifetime::Use::CopySrc);
-    encodeDirect([this, keepD = dst, keepS = src, stex, dbuf, off,
-                  bytesPerRow, bytesPerImage, size, srcSub, origin]
-                 (obj_handle_t cmdbuf) {
-      obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(cmdbuf);
-      MTL4ComputeCommandEncoder_copyFromTextureToBuffer(
-        enc, stex, srcSub.baseLayer, srcSub.mipLevel, origin, size,
-        dbuf, off, bytesPerRow, bytesPerImage);
-      emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(m_cmdbuf.handle());
+    MTL4ComputeCommandEncoder_copyFromTextureToBuffer(
+      enc, stex, srcSub.baseLayer, srcSub.mipLevel, origin, size,
+      dbuf, off, bytesPerRow, bytesPerImage);
+    endEncoder(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
   }
 
   bool MtlContextImpl::passTargetsMatch(const MtlExtent3D& extent) const {
@@ -1371,8 +1329,7 @@ namespace dxvk::backend {
 
   void MtlContextImpl::resolveTexture(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
                                       MtlResolveRegion region, MtlFormat format,
-                                      MtlResolveMode color, MtlResolveMode stencil) {
-    (void)stencil;
+                                      MtlResolveMode color) {
     realizeVisit();   // never fold into an open pass a visit has left: its later draws would be resolved too
     auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
@@ -1470,12 +1427,8 @@ namespace dxvk::backend {
     info.colors[0].resolve_slice   = region.dstSubresource.baseLayer;
     info.render_target_width       = srcExtent.width;
     info.render_target_height      = srcExtent.height;
-    encodeDirect([this, keepD = dst, keepS = src, info](obj_handle_t cmdbuf) mutable {
-      obj_handle_t enc = newRenderEncoder(cmdbuf, &info);
-      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
+    endEncoder(enc, uint64_t(WMTStageFragment));
   }
 
   void MtlContextImpl::resolveDepthStencil(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src,
@@ -1510,7 +1463,6 @@ namespace dxvk::backend {
         src->info().sampleCount, " fmt=", uint32_t(s->format), " stencil=", hasStencil ? 1 : 0, ")"));
     }
 
-    const MtlExtent3D srcExtent = src->mipLevelExtent(region.srcSubresource.mipLevel);
     const uint8_t depthFilter = uint8_t(
         depthMode == MtlResolveMode::Min ? WMTMultisampleDepthResolveFilterMin
       : depthMode == MtlResolveMode::Max ? WMTMultisampleDepthResolveFilterMax
@@ -1549,14 +1501,42 @@ namespace dxvk::backend {
     info.ds_resolve.slice          = region.dstSubresource.baseLayer;
     info.ds_resolve.depth_filter   = depthFilter;
     info.ds_resolve.stencil_filter = uint8_t(WMTMultisampleStencilResolveFilterSample0);
-    info.render_target_width       = srcExtent.width;
-    info.render_target_height      = srcExtent.height;
-    encodeDirect([this, keepD = dst, keepS = src, info](obj_handle_t cmdbuf) mutable {
-      obj_handle_t enc = newRenderEncoder(cmdbuf, &info);
-      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    info.render_target_width       = srcSize.width;
+    info.render_target_height      = srcSize.height;
+    obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
+    endEncoder(enc, uint64_t(WMTStageFragment));
+  }
+
+  namespace {
+    // The viewport and scissor of a triangle that fills [x0, x1) x [y0, y1) of a target.
+    struct FillRect {
+      WMTViewport    vp = {};
+      WMTScissorRect sc = {};
+    };
+
+    FillRect fillRect(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+      FillRect r;
+      r.vp.originX = double(x0);
+      r.vp.originY = double(y0);
+      r.vp.width   = double(x1 - x0);
+      r.vp.height  = double(y1 - y0);
+      r.vp.znear   = 0.0;
+      r.vp.zfar    = 1.0;
+      r.sc.x      = x0;
+      r.sc.y      = y0;
+      r.sc.width  = x1 - x0;
+      r.sc.height = y1 - y0;
+      return r;
+    }
+
+    void drawFillRect(obj_handle_t enc, const FillRect& rect, obj_handle_t table) {
+      MTL4RenderCommandEncoder_setViewport(enc, rect.vp);
+      MTL4RenderCommandEncoder_setScissorRect(enc, rect.sc);
+      MTL4RenderCommandEncoder_setArgumentTable(
+        enc, table, uint64_t(WMTRenderStageVertex | WMTRenderStageFragment));
+      MTL4RenderCommandEncoder_drawPrimitives(
+        enc, WMTPrimitiveTypeTriangle, 0u, 3u, 1u, 0u);
+    }
   }
 
   bool MtlContextImpl::ensureBlitPipeline() {
@@ -1565,26 +1545,17 @@ namespace dxvk::backend {
     if (m_blitInitFailed)
       return false;
 
-    m_blitVs = m_device->createShaderFunction(
-      MtlShaderStage::Vertex, g_blitMetallib, size_t(g_blitMetallibSize),
-      g_blitMetallibCompat, size_t(g_blitMetallibCompatSize));
-    if (m_blitVs != nullptr)
-      m_blitVs->entryName = "blitVsMain";
-    m_blitFs = m_device->createShaderFunction(
-      MtlShaderStage::Fragment, g_blitMetallib, size_t(g_blitMetallibSize),
-      g_blitMetallibCompat, size_t(g_blitMetallibCompatSize));
-    if (m_blitFs != nullptr)
-      m_blitFs->entryName = "blitFsMain";
-    m_fillFs = m_device->createShaderFunction(
-      MtlShaderStage::Fragment, g_blitMetallib, size_t(g_blitMetallibSize),
-      g_blitMetallibCompat, size_t(g_blitMetallibCompatSize));
-    if (m_fillFs != nullptr)
-      m_fillFs->entryName = "fillFsMain";
-    m_depthClearVs = m_device->createShaderFunction(
-      MtlShaderStage::Vertex, g_blitMetallib, size_t(g_blitMetallibSize),
-      g_blitMetallibCompat, size_t(g_blitMetallibCompatSize));
-    if (m_depthClearVs != nullptr)
-      m_depthClearVs->entryName = "depthClearVsMain";
+    auto create = [this] (MtlShaderStage stage, const char* entry) {
+      Rc<MtlShaderFunction> fn = m_device->createShaderFunction(stage, g_blitMetallib, size_t(g_blitMetallibSize),
+        g_blitMetallibCompat, size_t(g_blitMetallibCompatSize));
+      if (fn != nullptr)
+        fn->entryName = entry;
+      return fn;
+    };
+    m_blitVs       = create(MtlShaderStage::Vertex,   "blitVsMain");
+    m_blitFs       = create(MtlShaderStage::Fragment, "blitFsMain");
+    m_fillFs       = create(MtlShaderStage::Fragment, "fillFsMain");
+    m_depthClearVs = create(MtlShaderStage::Vertex,   "depthClearVsMain");
 
     MtlSamplerKey key = {};
     key.addressU = key.addressV = key.addressW = MtlSamplerAddressMode::ClampToEdge;
@@ -1695,44 +1666,22 @@ namespace dxvk::backend {
     info.render_target_width    = mipExtent.width;
     info.render_target_height   = mipExtent.height;
 
-    WMTViewport vp = {};
-    vp.originX = double(offset.x);
-    vp.originY = double(offset.y);
-    vp.width   = double(x1 - offset.x);
-    vp.height  = double(y1 - offset.y);
-    vp.znear   = 0.0;
-    vp.zfar    = 1.0;
-    WMTScissorRect sc = {};
-    sc.x      = offset.x;
-    sc.y      = offset.y;
-    sc.width  = x1 - offset.x;
-    sc.height = y1 - offset.y;
+    const FillRect rect = fillRect(offset.x, offset.y, x1, y1);
 
     float params[8] = {
       0.f, 0.f, 0.f, 0.f,
       value.color.r, value.color.g, value.color.b, value.color.a,
     };
     RingSlice rs = m_device->uploadRing().allocate(sizeof(params), 256u);
-    if (rs.cpuPtr)
-      std::memcpy(rs.cpuPtr, params, sizeof(params));
+    std::memcpy(rs.cpuPtr, params, sizeof(params));
 
     obj_handle_t table = selectBlitArgTable();
     MTL4ArgumentTable_setAddress(table, rs.gpuAddress, 0u);
 
-    encodeDirect([this, keepView = view, info, pso, vp, sc, table]
-                 (obj_handle_t cmdbuf) mutable {
-      obj_handle_t enc = newRenderEncoder(cmdbuf, &info);
-      MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
-      MTL4RenderCommandEncoder_setViewport(enc, vp);
-      MTL4RenderCommandEncoder_setScissorRect(enc, sc);
-      MTL4RenderCommandEncoder_setArgumentTable(
-        enc, table, uint64_t(WMTRenderStageVertex | WMTRenderStageFragment));
-      MTL4RenderCommandEncoder_drawPrimitives(
-        enc, WMTPrimitiveTypeTriangle, 0u, 3u, 1u, 0u);
-      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
+    MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
+    drawFillRect(enc, rect, table);
+    endEncoder(enc, uint64_t(WMTStageFragment));
     m_dirty = DirtyEverything;
   }
 
@@ -1784,20 +1733,9 @@ namespace dxvk::backend {
     }
     obj_handle_t dsso = m_device->getDepthStencilState(ds);
 
-    WMTViewport vp = {};
-    vp.originX = double(offset.x);
-    vp.originY = double(offset.y);
-    vp.width   = double(x1 - offset.x);
-    vp.height  = double(y1 - offset.y);
-    vp.znear   = 0.0;
-    vp.zfar    = 1.0;
-    WMTScissorRect sc = {};
-    sc.x      = offset.x;
-    sc.y      = offset.y;
-    sc.width  = x1 - offset.x;
-    sc.height = y1 - offset.y;
+    const FillRect rect = fillRect(offset.x, offset.y, x1, y1);
 
-    if (m_inpassClear && clearDepthStencilInPass(view, vp, sc, clearDepth, clearStencil, dsso,
+    if (m_inpassClear && clearDepthStencilInPass(view, rect.vp, rect.sc, clearDepth, clearStencil, dsso,
                                                  value.stencil, value.depth)) {
       if (unlikely(prof::g_profEnabled))
         m_rs[rstats::ClearsInpass + shape / rstats::ShapeSampled]++;
@@ -1843,31 +1781,19 @@ namespace dxvk::backend {
       value.depth, 0.f, 0.f, 0.f,
     };
     RingSlice rs = m_device->uploadRing().allocate(sizeof(params), 256u);
-    if (rs.cpuPtr)
-      std::memcpy(rs.cpuPtr, params, sizeof(params));
+    std::memcpy(rs.cpuPtr, params, sizeof(params));
 
     obj_handle_t table = selectBlitArgTable();
     MTL4ArgumentTable_setAddress(table, rs.gpuAddress, 0u);
 
     const uint32_t stencilRef = value.stencil;
-    encodeDirect([this, keepView = view, info, pso, dsso, clearStencil,
-                  stencilRef, vp, sc, table]
-                 (obj_handle_t cmdbuf) mutable {
-      obj_handle_t enc = newRenderEncoder(cmdbuf, &info);
-      MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
-      MTL4RenderCommandEncoder_setDepthStencilState(enc, dsso);
-      if (clearStencil)
-        MTL4RenderCommandEncoder_setStencilReferenceValue(enc, stencilRef);
-      MTL4RenderCommandEncoder_setViewport(enc, vp);
-      MTL4RenderCommandEncoder_setScissorRect(enc, sc);
-      MTL4RenderCommandEncoder_setArgumentTable(
-        enc, table, uint64_t(WMTRenderStageVertex | WMTRenderStageFragment));
-      MTL4RenderCommandEncoder_drawPrimitives(
-        enc, WMTPrimitiveTypeTriangle, 0u, 3u, 1u, 0u);
-      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
+    MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
+    MTL4RenderCommandEncoder_setDepthStencilState(enc, dsso);
+    if (clearStencil)
+      MTL4RenderCommandEncoder_setStencilReferenceValue(enc, stencilRef);
+    drawFillRect(enc, rect, table);
+    endEncoder(enc, uint64_t(WMTStageFragment));
     m_dirty = DirtyEverything;
   }
 
@@ -1944,8 +1870,6 @@ namespace dxvk::backend {
     const unsigned count = display.count;
     const auto bytes = count * sizeof(display.quads[0]);
     RingSlice slice = m_device->uploadRing().allocate(bytes, 256u);
-    if (!slice.cpuPtr || !slice.gpuAddress)
-      return;
     std::memcpy(slice.cpuPtr, display.quads, bytes);
 
     obj_handle_t table = selectBlitArgTable();
@@ -1967,18 +1891,14 @@ namespace dxvk::backend {
     info.colors[0].store_action = WMTStoreActionStore;
     info.render_target_width = extent.width;
     info.render_target_height = extent.height;
-    encodeDirect([this, table, info, rect, count, pso = resources.pipeline.handle()](obj_handle_t cb) mutable {
-      obj_handle_t enc = newRenderEncoder(cb, &info);
-      if (!enc)
-        return;
-      MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
+    m_prefixWork = true;
+    if (obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info)) {
+      MTL4RenderCommandEncoder_setRenderPipelineState(enc, resources.pipeline.handle());
       MTL4RenderCommandEncoder_setViewport(enc, {rect.x, rect.y, rect.width, rect.height, 0, 1});
       MTL4RenderCommandEncoder_setArgumentTable(enc, table, uint64_t(WMTRenderStageVertex | WMTRenderStageFragment));
       MTL4RenderCommandEncoder_drawPrimitives(enc, WMTPrimitiveTypeTriangleStrip, 0, 4, count, 0);
-      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+      endEncoder(enc, uint64_t(WMTStageFragment));
+    }
     m_dirty = DirtyEverything;
   }
 
@@ -2071,26 +1991,13 @@ namespace dxvk::backend {
     info.render_target_width    = dstExtent.width;
     info.render_target_height   = dstExtent.height;
 
-    WMTViewport vp = {};
-    vp.originX = double(dx0);
-    vp.originY = double(dy0);
-    vp.width   = double(dx1 - dx0);
-    vp.height  = double(dy1 - dy0);
-    vp.znear   = 0.0;
-    vp.zfar    = 1.0;
-    WMTScissorRect sc = {};
-    sc.x      = uint32_t(dx0);
-    sc.y      = uint32_t(dy0);
-    sc.width  = uint32_t(dx1 - dx0);
-    sc.height = uint32_t(dy1 - dy0);
+    const FillRect rect = fillRect(uint32_t(dx0), uint32_t(dy0), uint32_t(dx1), uint32_t(dy1));
 
     float params[4] = {
       sx0 / float(srcExtent.width), sy0 / float(srcExtent.height),
       sx1 / float(srcExtent.width), sy1 / float(srcExtent.height),
     };
     RingSlice rs = m_device->uploadRing().allocate(sizeof(params), 256u);
-    if (!rs.cpuPtr || !rs.gpuAddress)
-      return false;
     std::memcpy(rs.cpuPtr, params, sizeof(params));
 
     obj_handle_t table = selectBlitArgTable();
@@ -2109,20 +2016,10 @@ namespace dxvk::backend {
       m_blitSamplers[filter == MtlSamplerFilter::Linear ? 1u : 0u].ptr());
     MTL4ArgumentTable_setSamplerState(table, smp->gpuResourceId, 0u);
 
-    encodeDirect([this, keepDst = dstView, keepSrc = srcView, info, pso, vp, sc, table]
-                 (obj_handle_t cmdbuf) mutable {
-      obj_handle_t enc = newRenderEncoder(cmdbuf, &info);
-      MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
-      MTL4RenderCommandEncoder_setViewport(enc, vp);
-      MTL4RenderCommandEncoder_setScissorRect(enc, sc);
-      MTL4RenderCommandEncoder_setArgumentTable(
-        enc, table, uint64_t(WMTRenderStageVertex | WMTRenderStageFragment));
-      MTL4RenderCommandEncoder_drawPrimitives(
-        enc, WMTPrimitiveTypeTriangle, 0u, 3u, 1u, 0u);
-      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
+    MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
+    drawFillRect(enc, rect, table);
+    endEncoder(enc, uint64_t(WMTStageFragment));
 
     m_dirty = DirtyEverything;
     return true;
@@ -2131,26 +2028,17 @@ namespace dxvk::backend {
   void MtlContextImpl::generateMipmaps(const Rc<MtlTextureView>& view, MtlSamplerFilter) {
     if (view == nullptr)
       return;
-    auto* tv = static_cast<MtlTextureViewImpl*>(view.ptr());
-    obj_handle_t tex = view->image != nullptr
-      ? static_cast<MtlTextureImpl*>(view->image.ptr())->owned.handle()
-      : tv->owned.handle();
+    const obj_handle_t tex = static_cast<MtlTextureImpl*>(view->image.ptr())->owned.handle();
     if (!tex)
       return;
     prepareDirectEncode(uint32_t(prof::CntPassCloseXfer), rstats::Cause::XferMips);
     if (m_attOpt)
       attWrite(view->image.ptr(), rstore::Reason::MipGen);
-    if (view->image != nullptr) {
-      view->image->setTrackingSerial(m_currentSerial);
-    }
+    view->image->setTrackingSerial(m_currentSerial);
     lifetime::noteUse(tex, m_currentSerial, lifetime::Use::CopyDst);
-    encodeDirect([this, keepView = view, tex](obj_handle_t cmdbuf) {
-      obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(cmdbuf);
-      MTL4ComputeCommandEncoder_generateMipmaps(enc, tex);
-      emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(m_cmdbuf.handle());
+    MTL4ComputeCommandEncoder_generateMipmaps(enc, tex);
+    endEncoder(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
   }
 
   void MtlContextImpl::initBuffer(const Rc<MtlBuffer>& buffer) {
@@ -2161,13 +2049,9 @@ namespace dxvk::backend {
     b->setTrackingSerial(m_currentSerial);
     const obj_handle_t buf  = b->handle.buf;
     const uint64_t     size = b->size;
-    encodeDirect([this, keep = buffer, buf, size](obj_handle_t cmdbuf) {
-      obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(cmdbuf);
-      MTL4ComputeCommandEncoder_fillBuffer(enc, buf, 0u, size, 0u);
-      emitProducerBarrier(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    obj_handle_t enc = MTL4CommandBuffer_computeCommandEncoder(m_cmdbuf.handle());
+    MTL4ComputeCommandEncoder_fillBuffer(enc, buf, 0u, size, 0u);
+    endEncoder(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
   }
 
   void MtlContextImpl::initImage(const Rc<MtlTexture>& image) {
@@ -2218,12 +2102,9 @@ namespace dxvk::backend {
       info.colors[0].clear_color  = { 0.0, 0.0, 0.0, 0.0 };
     }
 
-    encodeDirect([this, keep = image, info](obj_handle_t cmdbuf) mutable {
-      obj_handle_t enc = newRenderEncoder(cmdbuf, &info);
-      emitProducerBarrier(enc, uint64_t(WMTStageFragment));
-      MTLCommandEncoder_endEncoding(enc);
-      NSObject_release(enc);
-    });
+    m_prefixWork = true;
+    obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
+    endEncoder(enc, uint64_t(WMTStageFragment));
 
     // Memory now holds a known clear: passes can Clear-load it, and skip
     // storing it while nothing writes it.
@@ -2274,10 +2155,6 @@ namespace dxvk::backend {
     }
 
     retireBatch().recycles.emplace_back(buffer, std::move(slice));
-  }
-
-  bool MtlContextImpl::ensureTextureUsage(const Rc<MtlTexture>&, MtlTextureUsage) {
-    return true;
   }
 
   void MtlContextImpl::ensureVisBuffer() {
@@ -2404,9 +2281,5 @@ namespace dxvk::backend {
     e->serial  = m_currentSerial;
     e->tracker = &m_device->submissions();
   }
-
-  void MtlContextImpl::beginDebugLabel(const char*)  { }
-  void MtlContextImpl::endDebugLabel()               { }
-  void MtlContextImpl::insertDebugLabel(const char*) { }
 
 }

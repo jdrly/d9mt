@@ -20,19 +20,15 @@
 #include "d3d9_options.h"
 
 #include "d3d9_fixed_function.h"
-#include "d3d9_swvp_emu.h"
 #include "d3d9_debug.h"
 #include "d3d9_staging_stats.h"
 
 
 #include <cstdint>
-#include <unordered_set>
-#include "d3d9_bridge.h"
 
 #include <vector>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "../util/util_fenced_pool.h"
 #include "../util/util_flush.h"
@@ -52,7 +48,6 @@ namespace dxvk {
   class D3D9Initializer;
   class D3D9Query;
   class D3D9StateBlock;
-  class D3D9UserDefinedAnnotation;
 
   enum class D3D9CmdType : uint32_t {
     None,
@@ -76,12 +71,9 @@ namespace dxvk {
     Fog,
     FFVertexData,
     FFVertexBlend,
-    FFVertexShader,
     FFPixelShader,
     FFViewport,
-    FFPixelData,
     SharedPixelShaderData,
-    DepthBounds,
     PointScale,
 
     PushDataShared,
@@ -99,11 +91,6 @@ namespace dxvk {
     Ok = 0,
     Lost = 1,
     NotReset = 2,
-  };
-
-  struct D3D9DrawInfo {
-    uint32_t vertexCount;
-    uint32_t instanceCount;
   };
 
   struct D3D9BufferSlice {
@@ -174,10 +161,6 @@ namespace dxvk {
     constexpr static uint32_t DefaultFrameLatency = 3;
     constexpr static uint32_t MaxFrameLatency     = 20;
 
-    constexpr static uint32_t MinFlushIntervalUs = 750;
-    constexpr static uint32_t IncFlushIntervalUs = 250;
-    constexpr static uint32_t MaxPendingSubmits = 6;
-
     // The state cache's key validator (backend/mtl_pso_key.h,
     // kPsoLastVertexBuffer) assumes the null stream is binding MaxStreams.
     constexpr static uint32_t NullStreamIdx = caps::MaxStreams;
@@ -187,8 +170,6 @@ namespace dxvk {
     friend class D3D9SwapChainEx;
     friend struct D3D9WindowContext;
     friend class D3D9ConstantBuffer;
-    friend class D3D9UserDefinedAnnotation;
-    friend class DxvkD3D8Bridge;
 
     using CbvIndex = D3D9ShaderResourceMapping::CbvIndex;
   public:
@@ -730,8 +711,6 @@ namespace dxvk {
             D3D9TextureStageStateTypes Type,
             DWORD                      Value);
 
-    bool SupportsSWVP();
-
     bool SupportsVCacheQuery() const;
 
     bool IsExtended();
@@ -847,7 +826,6 @@ namespace dxvk {
     bool SynchronizeCsThread(uint64_t SequenceNumber);
 
     void Flush(stats::FlushOrigin Origin);
-    void FlushAndSync9On12();
 
     // Live debug facility (d3d9_debug.cpp), API thread under the device lock.
     void     DebugOnPresent();
@@ -860,8 +838,7 @@ namespace dxvk {
                               uint64_t endFrame, bool flush, const char* note);
     void     DebugSyncQuery();
 
-    void BeginFrame(Rc<MtlLatencyTracker> LatencyTracker, uint64_t FrameId);
-    void EndFrame(Rc<MtlLatencyTracker> LatencyTracker);
+    void EndFrame();
 
     template <uint32_t Index>
     void UpdateAnyColorWrites();
@@ -904,13 +881,6 @@ namespace dxvk {
     void BindFramebuffer();
 
     void BindViewportAndScissor();
-
-    inline bool IsNVDepthBoundsTestEnabled () {
-      if (unlikely(m_isD3D8Compatible))
-        return false;
-
-      return m_state.renderStates[D3DRS_ADAPTIVETESS_X] == uint32_t(D3D9Format::NVDB);
-    }
 
     void UpdateAlphaToCoverangeAndAlphaTest();
 
@@ -963,25 +933,16 @@ namespace dxvk {
             DWORD              RenderTargetIndex,
             IDirect3DSurface9* pRenderTarget);
 
-    D3D9DrawInfo GenerateDrawInfo(
-      D3DPRIMITIVETYPE PrimitiveType,
-      UINT             PrimitiveCount,
-      UINT             InstanceCount);
-
     uint32_t GetInstanceCount() const;
 
-    HRESULT PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs, bool Indexed = false);
+    HRESULT PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs);
 
     /// The draw's effective flat shading: D3DSHADE_FLAT on a topology d9mt
     /// draws flat (triangle lists and strips, line lists and strips). Triangle
     /// fans, whose expansion would give Metal's provoking vertex as the hub
-    /// instead of D3D9's vertex t+1 (until the fan index rotation, #170), and
-    /// points stay Gouraud. Logs the session's first FLAT draw.
-    bool EffectiveFlatShading(D3DPRIMITIVETYPE PrimitiveType, bool Indexed);
+    /// instead of D3D9's vertex t+1, and points stay Gouraud. Logs the session's first FLAT draw.
+    bool EffectiveFlatShading(D3DPRIMITIVETYPE PrimitiveType);
 
-    void EnsureSamplerLimit();
-
-    template <D3D9ShaderType ShaderStage>
     void BindShader(
     const D3D9CommonShader*                 pShaderModule);
 
@@ -1111,7 +1072,7 @@ namespace dxvk {
     void FlushIfCarried(stats::FlushOrigin Origin) {
       if (m_flushDeferPending.load(std::memory_order_acquire)
        && (m_csThread.lastSequenceNumber() < m_flushSeqNum || m_dxvkDevice->carryOpen()))
-        ExecuteFlush(Origin, false);
+        ExecuteFlush(Origin);
     }
 
     /* The backend keeps a pass open under a carried flush (G1). */
@@ -1171,7 +1132,6 @@ namespace dxvk {
     }
 
     void NotifyFullscreen(HWND window, bool fullscreen);
-    void NotifyWindowActivated(HWND window, bool activated);
 
     void IncrementLosableCounter() {
       m_losableResourceCounter++;
@@ -1191,10 +1151,6 @@ namespace dxvk {
 
     bool IsSWVP() const {
       return m_isSWVP;
-    }
-
-    UINT GetSWVPShaderCount() const {
-      return m_swvpEmulator.GetShaderCount();
     }
 
     void InjectCsChunk(
@@ -1217,19 +1173,9 @@ namespace dxvk {
       return DxvkCsChunkRef(chunk, &m_csChunkPool);
     }
 
-    bool Is9On12Device() const {
-      return m_d3d9On12Args.Enable9On12;
-    }
-
     D3D9Adapter* GetAdapter() const {
       return m_adapter;
     }
-
-
-    const D3D9ConstantBufferCopy* GetOrCreateConstantLayout(
-            D3D9ConstantBufferLayout  FloatLayout,
-            D3D9ConstantBufferLayout  IntLayout,
-            D3D9ConstantBufferLayout  BoolLayout);
 
   private:
 
@@ -1297,11 +1243,7 @@ namespace dxvk {
       }
     }
 
-    uint32_t GetResetCounter() {
-      return m_resetCtr;
-    }
-
-    void ExecuteFlush(stats::FlushOrigin Origin, bool Synchronize9On12, bool Deferrable = false);
+    void ExecuteFlush(stats::FlushOrigin Origin, bool Deferrable = false);
 
     void        DebugInitPath();
     void        DebugPoll();
@@ -1314,7 +1256,7 @@ namespace dxvk {
     uint32_t    DebugObjId(const void* p);
     std::string DebugSurfaceDesc(D3D9CommonTexture* tex);
     void        DebugWriteShader(const std::string& name, const void* code, size_t size);
-    void        DebugWriteShaderAlways(const std::string& name, const void* code, size_t size);
+    void        DebugDumpRejectedShader(const std::string& name, const void* code, size_t size);
     template <typename Shader>
     std::string DebugShaderName(Shader* shader);
     void        DebugEvent(const std::string& text);
@@ -1553,8 +1495,6 @@ namespace dxvk {
       HANDLE                        handle,
       const dxvk::D3D9_BUFFER_DESC& bufferDesc) const;
 
-    bool HasFormatsUnlocked() const { return m_unlockAdditionalFormats; }
-
     void InitShaderOptions();
 
     void InitStateCache();
@@ -1591,7 +1531,6 @@ namespace dxvk {
     D3D9Initializer*                m_initializer = nullptr;
 
     D3D9FFShaderModuleSet           m_ffModules;
-    D3D9SWVPEmulator                m_swvpEmulator;
 
     // Programs of the PS bound at draw time and the VS it was linked to, and
     // whether that function is the flat one (D3DSHADE_FLAT, the effective
@@ -1611,7 +1550,6 @@ namespace dxvk {
     Rc<MtlBuffer>                   m_upBuffer;
     Rc<MtlAllocation>               m_upBufferAllocation;
     MtlDeviceSize                   m_upBufferOffset  = 0ull;
-    void*                           m_upBufferMapPtr  = nullptr;
 
     MtlStagingBuffer                m_stagingBuffer;
     Rc<sync::Fence>                 m_stagingBufferFence;
@@ -1679,13 +1617,10 @@ namespace dxvk {
 
     bool                            m_alphaTestEnabled = false;
     bool                            m_atocEnabled      = false;
-    bool                            m_nvdbEnabled      = false;
 
     bool                            m_inScene          = false;
     bool                            m_validSampleMask  = false;
 
-
-    uint32_t                        m_resetCtr = 0u;
 
     float                           m_depthBiasScale  = 0.0f;
     // The bound depth-stencil is float-backed (Depth32Float*): the constant
@@ -1702,12 +1637,7 @@ namespace dxvk {
     };
     uint8_t                         m_depthBiasDrawBits = 0u;
 
-    uint32_t                        m_robustSSBOAlignment     = 1;
-    uint32_t                        m_robustUBOAlignment      = 1;
-
     D3D9ConstantSets                m_consts[uint32_t(D3D9ShaderType::PixelShader) + 1];
-
-    D3D9UserDefinedAnnotation*      m_annotation = nullptr;
 
     D3D9ViewportInfo                m_viewportInfo;
 
@@ -1721,7 +1651,6 @@ namespace dxvk {
 
     Rc<sync::Fence>                 m_submissionFence;
     uint64_t                        m_submissionId = 0ull;
-    MtlSubmitStatus                 m_submitStatus;
 
     uint64_t                        m_flushSeqNum = 0ull;
     std::atomic<bool>               m_flushDeferPending = { false };
@@ -1740,34 +1669,15 @@ namespace dxvk {
     lru_list<D3D9CommonTexture*>    m_mappedTextures;
 #endif
 
-    dxvk::mutex                     m_constantLayoutMutex;
-    std::unordered_set<D3D9ConstantBufferCopy,
-      DxvkHash, DxvkEq>             m_constantLayouts;
-
     // Members below are destroyed first; their objects can call back into the device on teardown.
     Direct3DState9                  m_state;
     D3D9PushData                    m_pushData = {};
     D3D9SpecData                    m_specData = {};
 
-    D3D9ON12_ARGS                   m_d3d9On12Args = { };
-    DxvkD3D8Bridge                  m_d3d8Bridge;
 
     // Pipeline state cache (nullptr: off). Shut down in the destructor,
     // before the shader module sets it points into.
     Rc<MtlStateCache>               m_stateCache;
-
-    constexpr static uint32_t       SamplerCountBits = 12u;
-    constexpr static uint64_t       SamplerCountMask = (1u << SamplerCountBits) - 1u;
-
-    uint64_t                        m_samplerBindCount = 0u;
-
-    uint64_t                        m_lastSamplerLiveCount = 0u;
-    uint64_t                        m_lastSamplerBindCount = 0u;
-
-    alignas(CACHE_LINE_SIZE)
-    std::atomic<uint64_t>           m_lastSamplerStats = { 0u };
-
-    bool m_unlockAdditionalFormats = false;
 
     D3D9DebugState                  m_dbg;
 

@@ -81,8 +81,8 @@ int main() {
     CHECK(controlErrors > 0);
   }
 
-  // 3. the table's limits: an empty or wrapping range isn't added, a long name is cut, the 65th
-  //    module doesn't fit
+  // 3. the table's limits: an empty or wrapping range isn't added, a long name is cut, one
+  //    more than kMaxModules doesn't fit
   {
     rtsample::ModuleTable t;
     CHECK(t.add(0x1000u, 0u, "empty.dll") == -1);
