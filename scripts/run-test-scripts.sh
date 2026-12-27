@@ -42,6 +42,7 @@ portable   test-layout-cmp.py
 portable   test-check-arm64ec.py
 portable   test-check-arm64-bridge.py
 portable   test-cache-paths.py
+portable   test-merge-statecache.py
 portable   test-build-args.sh
 portable   test-build-deps.sh
 build-jobs test-build-jobs.sh

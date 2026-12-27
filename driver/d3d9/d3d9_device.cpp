@@ -8230,6 +8230,7 @@ namespace dxvk {
 
     MtlStateCacheConfig config;
     config.keySignature = m_dxvkDevice->psoKeySignature();
+    config.staticKeySignature = m_dxvkDevice->psoStaticKeySignature();
 
     std::string reason;
     if (!MtlStateCache::resolveConfig(config, reason)) {

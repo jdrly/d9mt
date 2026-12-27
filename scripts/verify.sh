@@ -334,6 +334,7 @@ with tempfile.TemporaryDirectory() as d:
   run_cmd "test-check-arm64ec" python3 -I "$V2/scripts/test-check-arm64ec.py"
   run_cmd "test-check-arm64-bridge" python3 -I "$V2/scripts/test-check-arm64-bridge.py"
   run_cmd "test-cache-paths" python3 -I "$V2/scripts/test-cache-paths.py"
+  run_cmd "test-merge-statecache" python3 -I "$V2/scripts/test-merge-statecache.py"
   if command -v clang >/dev/null 2>&1; then
     run_cmd "test-layout-cmp" python3 -I "$V2/scripts/test-layout-cmp.py"
   else

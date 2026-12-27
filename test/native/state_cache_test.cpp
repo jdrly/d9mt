@@ -8,8 +8,9 @@
 //    stale entries, links only against D3D9 vertex shaders;
 //  - a launch burst: what the draws wait for with the prewarm half done, each pipeline built once;
 //  - the record ring (single producer/consumer, never allocates);
-//  - the read-only seed (merge, cap, bad files, crash guard) and the
-//    prewarm workers' wake and pause rules;
+//  - the read-only seed (merge, cap, bad files, crash guard, never saved before a draw uses
+//    it) and the prewarm workers' wake and pause rules;
+//  - files, journals and guard markers from before dynamicVertexStride, converted;
 //  - the shader store: format, damage, size cap, and shaders created and
 //    prewarmed before the game creates them;
 //  - the whole cache with a fake backend: record -> write -> load ->
@@ -2107,7 +2108,16 @@ static void testSeedDatabase() {
 
   // The cap drops unused seed entries before older entries of the player's own.
   CHECK(!db.use(makeEntry(9u), 40u));
-  CHECK(db.get(makeEntry(9u))->sessionsUsed == 1u);
+  // Its first use is the measured one: the seed's was earlier (0).
+  CHECK(db.get(makeEntry(9u))->sessionsUsed == 1u && db.get(makeEntry(9u))->firstUseMs == 9u);
+  // The same when another process's file brings the use, and never the other way round.
+  Entry unused = makeEntry(8u);
+  unused.sessionsUsed = 0u;
+  unused.firstUseMs = 0u;
+  for (const Entry& e : { makeEntry(8u), unused }) {
+    CHECK(!db.merge(e));
+    CHECK(db.get(e)->sessionsUsed == 1u && db.get(e)->firstUseMs == 8u && db.get(e)->lastSession == 1u);
+  }
   CHECK(db.applyCap(5u) == 2u);
   for (uint32_t i : { 0u, 1u, 2u, 3u, 9u })
     CHECK(db.get(makeEntry(i)));
@@ -2153,8 +2163,9 @@ static void testSeedMerge() {
       CHECK(e.lastSession == 1u && e.sessionsUsed == 1u);
   }
 
-  // Into a cache with 50 of them: those keep their counters, only the rest is added. A cap
-  // leaves room for 30, and new records later push out seed entries, never the player's.
+  // Into a cache with 50 of them: those keep their counters, only the rest is added, and a
+  // session that draws nothing leaves the file alone. A cap leaves room for 30, and new records
+  // push out seed entries, never the player's.
   for (uint32_t cap : { 1024u, 80u }) {
     const std::string dir = tempDir();
     const auto own = recordTo(dir, w, 150u);
@@ -2163,6 +2174,7 @@ static void testSeedMerge() {
     cfg.seedFile = seedFile;
     cfg.maxEntries = cap;
     const uint32_t added = std::min(150u, cap - 50u);
+    const auto ownBytes = readFile(cfg.file);
     {
       FakeBackend be;
       Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
@@ -2170,12 +2182,7 @@ static void testSeedMerge() {
       sc->shutdown();
       CHECK(sc->stats().seeded == added && sc->stats().entries == 50u + added);
     }
-    auto onDisk = entriesOf(cfg.file);
-    CHECK(onDisk.size() == 50u + added);
-    for (const Entry& e : own) {
-      const Entry* d = findEntry(onDisk, e);
-      CHECK(d && !std::memcmp(d, &e, sizeof(e)));
-    }
+    CHECK(readFile(cfg.file) == ownBytes);
     if (cap != 80u)
       continue;
 
@@ -2183,17 +2190,16 @@ static void testSeedMerge() {
     FakeBackend be;
     Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
     waitLoaded(sc.ptr());
-    CHECK(sc->stats().seeded == 0u);
+    CHECK(sc->stats().seeded == added);
     fresh.render(sc.ptr(), be);
     sc->shutdown();
-    onDisk = entriesOf(cfg.file);
-    CHECK(onDisk.size() == cap);
+    CHECK(sc->stats().entries == cap);
+    const auto onDisk = entriesOf(cfg.file);
+    CHECK(onDisk.size() == 70u);
     for (const Entry& e : own)
       CHECK(findEntry(onDisk, e));
-    uint32_t unused = 0u;
     for (const Entry& e : onDisk)
-      unused += !e.sessionsUsed;
-    CHECK(unused == 10u);
+      CHECK(e.sessionsUsed);
   }
 
   CHECK(readFile(seedFile) == seedBytes);
@@ -2336,14 +2342,15 @@ static void testSeedGuard() {
   auto s = session(0xffu);
   CHECK(s.guardTripped && s.seeded == 59u && s.built == 59u);
   s = session(0xffu);
-  CHECK(!s.guardTripped && s.seeded == 0u && s.built == 59u);
+  CHECK(!s.guardTripped && s.seeded == 59u && s.built == 59u);
+  CHECK(!exists(cfg.file));
 
   // Builds that fail: tried once.
   cfg.file = tempDir() + "/test.d9mtstate";
   s = session(2u);
   CHECK(s.seeded == 60u && s.failed == failing && s.entries == 60u - failing);
   s = session(2u);
-  CHECK(s.seeded == 0u && s.failed == 0u && s.built == 60u - failing);
+  CHECK(s.seeded == 60u - failing && s.failed == 0u && s.built == 60u - failing);
 
   // The guard gave up on the file (6 trips in a row): the seed doesn't fill it again.
   cfg.file = tempDir() + "/test.d9mtstate";
@@ -2363,6 +2370,70 @@ static void testSeedGuard() {
     CHECK(sc->stats().entries == 60u);
   }
   CHECK(session(0xffu).built == 60u);
+}
+
+static void copyFileIfExists(const std::string& from, const std::string& to);
+
+// Seed entries live in memory until a draw uses them: switching seeds never grows the player's
+// file, and the ones a draw used stay without the seed.
+static void testSeedTransient() {
+  Workload w(8u, 40u, 200u, 27u);
+  const std::string seedDirs[2] = { tempDir(), tempDir() };
+  for (uint32_t i = 0u; i < 2u; i++) {
+    Workload half = w;
+    half.draws.assign(w.draws.begin() + 100u * i, w.draws.begin() + 100u * (i + 1u));
+    CHECK(recordTo(seedDirs[i], half).size() == 100u);
+  }
+  Workload played = w;
+  played.draws.resize(10u);
+
+  MtlStateCacheConfig cfg = configFor(tempDir(), 2u);
+  for (uint32_t session = 1u; session <= 6u; session++) {
+    cfg.seedFile = seedDirs[(session - 1u) % 2u] + "/test.d9mtstate";
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    w.announceAll(sc.ptr());
+    CHECK(sc->waitPrewarmIdle(10000u));
+    const bool first = session % 2u;
+    CHECK(sc->stats().seeded == (session > 1u && first ? 90u : 100u));
+    CHECK(sc->stats().built == (session > 1u && !first ? 110u : 100u));
+    if (session == 1u) {
+      uint64_t hits = 0u;
+      played.render(sc.ptr(), be, &hits);
+      CHECK(hits == 10u);
+      // Killed before the first write: the journal has exactly the used ones.
+      CHECK(waitFor([&] { return sc->stats().journaled == 10u; }));
+      MtlStateCacheConfig killed = configFor(tempDir(), 0u);
+      copyFileIfExists(cfg.file + ".journal", killed.file + ".journal");
+      FakeBackend be2;
+      Rc<MtlStateCache> next = new MtlStateCache(&be2, killed);
+      waitLoaded(next.ptr());
+      next->shutdown();
+      CHECK(next->stats().journalReplayed == 10u && entriesOf(killed.file).size() == 10u);
+    }
+    sc->shutdown();
+    const auto onDisk = entriesOf(cfg.file);
+    CHECK(onDisk.size() == 10u);
+    for (const Entry& e : onDisk)
+      CHECK(e.sessionsUsed == 1u && e.lastSession == 1u);
+  }
+
+  // Unused entries an older d9mt saved: gone at load, and again when another process writes them.
+  auto stale = entriesOf(seedDirs[1] + "/test.d9mtstate");
+  for (Entry& e : stale)
+    e.sessionsUsed = 0u;
+  auto file = entriesOf(cfg.file);
+  file.insert(file.end(), stale.begin(), stale.end());
+  writeFile(cfg.file, serialize(file, Sig, 1u));
+  cfg.seedFile = seedDirs[0] + "/test.d9mtstate";
+  FakeBackend be;
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  waitLoaded(sc.ptr());
+  CHECK(sc->stats().entries == 100u && sc->stats().seeded == 90u);
+  writeFile(cfg.file, serialize(stale, Sig, 1u));
+  sc->shutdown();
+  CHECK(entriesOf(cfg.file).size() == 10u);
 }
 
 // ---------------------------------------------------------------------------
@@ -2765,6 +2836,166 @@ static void testJournalSessions() {
 }
 
 // After a write that fails, the next try waits another debounce, not one poll of the writer (250 ms).
+constexpr uint64_t StaticSig = Sig ^ 2u;
+
+// An entry of the shaders `shader` as a draw records it with every stride in the key.
+static Entry staticEntry(uint32_t shader, uint32_t stride, uint32_t step = backend::kPsoStepPerVertex) {
+  Entry e;
+  e.vsOrigin = e.psOrigin = uint8_t(Origin::D3D9);
+  e.psLinked = 1u;
+  e.lastSession = e.sessionsUsed = 1u;
+  e.firstUseMs = 100u * stride;
+  const uint32_t vs = 1000u + shader, ps = 5000u + shader;
+  std::memcpy(e.vsSha, &vs, sizeof(vs));
+  std::memcpy(e.psSha, &ps, sizeof(ps));
+  backend::RenderPsoKey k = drawShapedKey();   // stream 0: 16 bytes per vertex
+  k.layouts[0].stride = uint16_t(stride);
+  k.layouts[0].stepFunction = uint8_t(step);
+  std::memcpy(e.key, k.stateBytes(), sizeof(e.key));
+  return e;
+}
+
+// The same pipeline as a draw of the swtor app profile records it.
+static Entry dynamicEntry(uint32_t shader) {
+  Entry e = staticEntry(shader, 16u);
+  backend::RenderPsoKey k = drawShapedKey();
+  k.layouts[0].stride = 0u;
+  k.dynamicStrides = 1u;
+  std::memcpy(e.key, k.stateBytes(), sizeof(e.key));
+  return e;
+}
+
+// The state cache of a game from before dynamicVertexStride: converted at load, from the file and
+// a torn journal, and saved at once; converted again when another process's write is merged.
+static void testStrideMigration() {
+  // 0: strides that become one pipeline. 1: one that overlaps, constant and instance data.
+  std::vector<Entry> old = { staticEntry(0u, 32u), staticEntry(0u, 16u), staticEntry(1u, 15u),
+    staticEntry(1u, 16u, backend::kPsoStepConstant), staticEntry(1u, 32u, 2u) };
+  old[0].lastSession = 7u;
+  old[1].sessionsUsed = 5u;
+  std::vector<Entry> kept(old.begin() + 2, old.end());
+  Entry reserved = staticEntry(2u, 16u);
+  reserved.reserved[0] = 1u;
+  Entry seed = staticEntry(2u, 16u);
+  seed.sessionsUsed = 0u;
+  const std::vector<Entry> journaled = { staticEntry(0u, 20u), staticEntry(3u, 16u), staticEntry(3u, 24u) };
+
+  auto file = old;
+  file.insert(file.end(), { reserved, seed, staticEntry(4u, 16u) });
+  auto fileBytes = serialize(file, StaticSig, 7u);
+  fileBytes[fileBytes.size() - 1u] ^= 1u;   // damages the last one
+  auto journal = journalHeader(StaticSig);
+  appendRecords(journal, { journaled[0] });
+  journal.insert(journal.end(), 100u, 0x5au);
+  appendRecords(journal, { journaled[1], journaled[2], staticEntry(5u, 16u) });
+  journal.resize(journal.size() - 9u);
+
+  // The converted file: dynamic for shaders 0 and 3, the other strides as they were.
+  auto check = [&] (const std::string& path) {
+    const auto onDisk = entriesOf(path);
+    CHECK(onDisk.size() == 5u);
+    const Entry* merged = findEntry(onDisk, dynamicEntry(0u));
+    CHECK(merged && merged->firstUseMs == 1600u && merged->lastSession == 7u && merged->sessionsUsed == 5u);
+    CHECK(findEntry(onDisk, dynamicEntry(3u)));
+    for (const Entry& e : kept) {
+      const Entry* d = findEntry(onDisk, e);
+      CHECK(d && !std::memcmp(d, &e, sizeof(e)));
+    }
+  };
+
+  std::string line;
+  auto session = [&] (const MtlStateCacheConfig& cfg, auto&& during) {
+    captureInfo = [&] (const std::string& m) {   // the writer thread's, before loaded() is checked
+      if (m.find("STATECACHE load ") == 0u)
+        line = m;
+    };
+    Workload w(6u, 6u, 0u, 1u);
+    FakeBackend be;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    w.announceAll(sc.ptr());
+    waitLoaded(sc.ptr());
+    CHECK(sc->waitPrewarmIdle(10000u));
+    during(*sc);
+    sc->shutdown();
+    captureInfo = nullptr;
+    return sc->stats();
+  };
+  auto none = [] (MtlStateCache&) { };
+
+  MtlStateCacheConfig cfg = configFor(tempDir(), 1u);
+  cfg.staticKeySignature = StaticSig;
+  auto plant = [&] {
+    writeFile(cfg.file, fileBytes);
+    writeFile(cfg.file + ".journal", journal);
+  };
+  plant();
+  auto s = session(cfg, [&] (MtlStateCache& sc) {
+    CHECK(waitFor([&] { return sc.stats().writes == 1u; }));   // not after the usual 20 s
+    check(cfg.file);
+    CHECK(!exists(cfg.file + ".journal"));
+    // Another process with the old key writes meanwhile.
+    writeFile(cfg.file, serialize({ staticEntry(0u, 48u), staticEntry(4u, 40u) }, StaticSig, 9u));
+  });
+  CHECK(line.find(" status=migrated ") != std::string::npos && line.find(" corrupt=1 ") != std::string::npos);
+  CHECK(line.find(" converted=9 skipped=1 unusedSeed=1 ") != std::string::npos);
+  CHECK(line.find(" journal=migrated/3/3 corrupt=1 torn=375") != std::string::npos);
+  CHECK(s.built == 5u && s.entries == 5u && s.journalReplayed == 3u);
+
+  // Saved: the next session, where the other process's file is what it finds.
+  s = session(cfg, none);
+  CHECK(line.find(" status=migrated ") != std::string::npos && s.entries == 2u && s.built == 2u);
+  const auto two = entriesOf(cfg.file);
+  CHECK(two.size() == 2u && findEntry(two, dynamicEntry(0u)) && findEntry(two, dynamicEntry(4u)));
+  s = session(cfg, none);
+  CHECK(line.find(" status=ok ") != std::string::npos && s.entries == 2u && s.writes == 0u);
+
+  // The write merges a file with the old key.
+  {
+    FakeBackend be;
+    Workload w(1u, 1u, 1u, 3u);
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    writeFile(cfg.file, fileBytes);
+    w.render(sc.ptr(), be);
+    sc->shutdown();
+    CHECK(entriesOf(cfg.file).size() == 4u + 2u);   // shaders 0 and 4, the three kept, the draw's
+  }
+
+  // Without the app profile field, or with another signature: dropped, as before.
+  for (uint64_t from : { uint64_t(0u), StaticSig ^ 4u }) {
+    plant();
+    MtlStateCacheConfig other = cfg;
+    other.staticKeySignature = from;
+    s = session(other, none);
+    CHECK(line.find(" status=key-changed ") != std::string::npos && s.entries == 0u && s.built == 0u);
+    CHECK(!exists(cfg.file + ".journal"));
+  }
+
+  // The crash-loop guard's marker names the old keys. In flight: a stride only the journal has, of
+  // a pipeline the file has with other strides.
+  plant();
+  writeFile(cfg.file + ".prewarm", markerText(0u, { journaled[0], kept[0] }));
+  s = session(cfg, none);
+  CHECK(s.guardTripped && s.suspects == 2u && !s.unknownSuspects && !s.prewarmOff && s.built == 3u);
+  auto left = entriesOf(cfg.file);
+  CHECK(left.size() == 3u && !findEntry(left, dynamicEntry(0u)) && !findEntry(left, kept[0]));
+  CHECK(findEntry(left, dynamicEntry(3u)));
+
+  // One that couldn't be converted is gone anyway. One the files don't have (the damaged one):
+  // nothing is built this session, and nothing is lost.
+  plant();
+  writeFile(cfg.file + ".prewarm", markerText(0u, { reserved }));
+  s = session(cfg, none);
+  CHECK(!s.unknownSuspects && s.built == 5u);
+  plant();
+  writeFile(cfg.file + ".prewarm", markerText(0u, { staticEntry(4u, 16u) }));
+  s = session(cfg, none);
+  CHECK(s.unknownSuspects == 1u && s.prewarmOff && s.built == 0u && s.entries == 5u);
+  check(cfg.file);
+  s = session(cfg, none);
+  CHECK(!s.prewarmOff && s.built == 5u);
+}
+
 static void testFailedWriteDebounce() {
   if (!::geteuid()) return;   // root writes anywhere
   constexpr auto Debounce = std::chrono::milliseconds(3000);
@@ -3613,9 +3844,11 @@ int main(int argc, char** argv) {
   testSeedBad();
   testSeedNewerCache();
   testSeedGuard();
+  testSeedTransient();
   testWorkerRules();
   testJournalFormat();
   testJournalSessions();
+  testStrideMigration();
   testFailedWriteDebounce();
   testJournalOpen();
   testJournalConcurrentAppend();

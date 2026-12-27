@@ -54,6 +54,23 @@ namespace dxvk::statecache {
       return a.sessionsUsed > b.sessionsUsed;
     }
 
+    bool migrate(Entry& e, StrideMigration& migration) {
+      const uint64_t before = identityHash(e);
+      const bool ok = !e.flags
+        && std::all_of(std::begin(e.reserved), std::end(e.reserved), [] (uint8_t b) { return !b; })
+        && backend::psoMakeStridesDynamic(e.key);
+      migration.ids[before] = identityHash(e);
+      return ok;
+    }
+
+    /// Ok, KeyMismatch or Migrated.
+    ParseStatus signatureStatus(uint64_t found, uint64_t expected, const StrideMigration* pMigration) {
+      if (found == expected)
+        return ParseStatus::Ok;
+      return pMigration && pMigration->from && found == pMigration->from
+        ? ParseStatus::Migrated : ParseStatus::KeyMismatch;
+    }
+
   }
 
 
@@ -199,7 +216,7 @@ namespace dxvk::statecache {
 
 
   ParseResult parse(const uint8_t* data, size_t size, uint64_t keySignature,
-                    std::vector<Entry>& out) {
+                    std::vector<Entry>& out, StrideMigration* pMigration) {
     ParseResult r;
     out.clear();
 
@@ -234,10 +251,9 @@ namespace dxvk::statecache {
 
     r.session = get<uint32_t>(data + 32u);
 
-    if (get<uint64_t>(data + 24u) != keySignature) {
-      r.status = ParseStatus::KeyMismatch;
+    r.status = signatureStatus(get<uint64_t>(data + 24u), keySignature, pMigration);
+    if (r.status == ParseStatus::KeyMismatch)
       return r;
-    }
 
     const uint32_t count = get<uint32_t>(data + 20u);
     const size_t   avail = (size - HeaderSize) / EntrySize;
@@ -258,10 +274,14 @@ namespace dxvk::statecache {
         continue;
       }
 
+      if (r.status == ParseStatus::Migrated && !migrate(e, *pMigration)) {
+        r.skipped++;
+        continue;
+      }
+
       out.push_back(e);
     }
 
-    r.status = ParseStatus::Ok;
     return r;
   }
 
@@ -308,7 +328,7 @@ namespace dxvk::statecache {
 
 
   JournalParseResult parseJournal(const uint8_t* data, size_t size, uint64_t keySignature,
-                                  std::vector<Entry>& out) {
+                                  std::vector<Entry>& out, StrideMigration* pMigration) {
     JournalParseResult r;
     out.clear();
 
@@ -333,10 +353,9 @@ namespace dxvk::statecache {
       return r;
     }
 
-    if (get<uint64_t>(data + 16u) != keySignature) {
-      r.status = ParseStatus::KeyMismatch;
+    r.status = signatureStatus(get<uint64_t>(data + 16u), keySignature, pMigration);
+    if (r.status == ParseStatus::KeyMismatch)
       return r;
-    }
 
     out.reserve((size - JournalHeaderSize) / EntrySize);
 
@@ -359,7 +378,10 @@ namespace dxvk::statecache {
           }
           r.records++;
           r.maxSession = std::max(r.maxSession, e.lastSession);
-          out.push_back(e);
+          if (r.status == ParseStatus::Migrated && !migrate(e, *pMigration))
+            r.skipped++;
+          else
+            out.push_back(e);
           pos += EntrySize;
           continue;
         }
@@ -371,13 +393,14 @@ namespace dxvk::statecache {
     }
 
     r.tornBytes = uint32_t(size - std::min(skipFrom, pos));
-
-    r.status = ParseStatus::Ok;
     return r;
   }
 
 
   void noteUse(Entry& e, uint32_t session, uint32_t firstUseMs) {
+    if (!e.sessionsUsed)
+      e.firstUseMs = firstUseMs;
+
     if (e.lastSession != session) {
       e.lastSession = std::max(e.lastSession, session);
       if (e.sessionsUsed != ~0u)
@@ -409,6 +432,11 @@ namespace dxvk::statecache {
     }
 
     Entry& d = m_entries[uint32_t(i)];
+    if (!d.sessionsUsed != !e.sessionsUsed) {
+      if (e.sessionsUsed)
+        d = e;
+      return false;
+    }
     d.lastSession  = std::max(d.lastSession,  e.lastSession);
     d.sessionsUsed = std::max(d.sessionsUsed, e.sessionsUsed);
     d.firstUseMs   = std::min(d.firstUseMs,   e.firstUseMs);

@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <memory>
 #include <unordered_set>
 
@@ -655,6 +656,7 @@ namespace dxvk {
         case ParseStatus::OlderVersion: return "older-version";
         case ParseStatus::NewerVersion: return "newer-version";
         case ParseStatus::KeyMismatch:  return "key-changed";
+        case ParseStatus::Migrated:     return "migrated";
       }
       return "?";
     }
@@ -1037,6 +1039,7 @@ namespace dxvk {
     s.boosts     = m_boosts.load();
     s.guardTripped = m_guardTripped.load();
     s.suspects     = m_suspects.load();
+    s.unknownSuspects = m_unknownSuspects.load();
     s.trips        = m_loadTrips.load();
     s.fileDropped  = m_fileDropped.load();
     s.prewarmOff   = m_prewarmOff.load();
@@ -1141,6 +1144,10 @@ namespace dxvk {
     if (m_config.shaderStore)
       loadShaderStore();
 
+    // Before the first append: openJournal() replaces a journal with another key signature.
+    if (m_migrated)
+      write();
+
     std::unique_ptr<MissProfile> profile;
     if (dxvk::profileEnabled()) {
       profile = std::make_unique<MissProfile>();
@@ -1240,17 +1247,40 @@ namespace dxvk {
     readAll(file, data);
 
     std::vector<Entry> entries;
-    const ParseResult r = parse(data.data(), data.size(), m_config.keySignature, entries);
-    uint32_t invalid = 0u;
+    StrideMigration migration;
+    migration.from = m_config.staticKeySignature;
+    const ParseResult r = parse(data.data(), data.size(), m_config.keySignature, entries, &migration);
+    uint32_t invalid = 0u, unused = 0u;
     const char* invalidWhy = "";
+
+    // The journal: what a session that ended without writing recorded (docs/state-cache-journal.md
+    // §4). Parsed before the file's entries are filtered: a suspect only it can translate may be
+    // the same pipeline as one of them.
+    JournalParseResult jr;
+    std::vector<Entry> jentries;
+    std::vector<uint8_t> jdata;
+    const bool journalFound = r.status != ParseStatus::NewerVersion && readAll(journalPath(), jdata);
+    if (journalFound)
+      jr = parseJournal(jdata.data(), jdata.size(), m_config.keySignature, jentries, &migration);
+
+    m_migrated = r.status == ParseStatus::Migrated || jr.status == ParseStatus::Migrated;
+    if (m_migrated)
+      translateSuspects(suspects, migration, entries, jentries);
 
     switch (r.status) {
       case ParseStatus::Ok:
+      case ParseStatus::Migrated:
         // Only what the draw path could have built is ever replayed.
         for (const Entry& e : entries) {
           if (!suspects.empty() && suspects.count(identityHash(e))) {
-            m_suspects.fetch_add(1u, std::memory_order_relaxed);
-            m_dropped.insert(identityHash(e));
+            if (m_dropped.insert(identityHash(e)).second)
+              m_suspects.fetch_add(1u, std::memory_order_relaxed);
+            continue;
+          }
+
+          // From a seed, saved by an older d9mt: only the seed in use brings such entries.
+          if (!e.sessionsUsed) {
+            unused++;
             continue;
           }
 
@@ -1264,7 +1294,7 @@ namespace dxvk {
           m_db.merge(e);
         }
         m_invalid.store(invalid);
-        m_dirty = r.corrupt || r.truncated || invalid || m_suspects.load();
+        m_dirty = r.corrupt || r.truncated || invalid || unused || m_suspects.load() || m_migrated;
         break;
 
       case ParseStatus::Empty:
@@ -1286,7 +1316,9 @@ namespace dxvk {
       // in a row (a crash the suspects didn't explain, or a player who keeps
       // quitting during the prewarm), skip it once; the count carries on,
       // and at GuardDropTrips the file was dropped above.
-      m_prewarmOff.store(m_trips == GuardSkipTrips);
+      // One that ended while a pipeline was building that this session can't name runs without
+      // prewarm too.
+      m_prewarmOff.store(m_trips == GuardSkipTrips || m_unknownSuspects.load());
       if (m_fileDropped.load()) {
         Logger::warn(str::format("STATECACHE ", m_trips, " sessions in a row ended while prewarm"
           " builds were running: dropped ", m_config.displayPath, "; recording afresh"));
@@ -1294,6 +1326,7 @@ namespace dxvk {
         Logger::warn(str::format("STATECACHE the last session ended while prewarm builds were running"
           " (crash, kill, or exit without releasing the device; ", m_trips, " in a row): dropped ",
           m_suspects.load(), " in-flight entries, kept the rest",
+          m_unknownSuspects.load() ? str::format("; ", m_unknownSuspects.load(), " more not in the converted file") : std::string(),
           m_prewarmOff.load() ? "; no prewarm this session" : ""));
       }
     }
@@ -1301,24 +1334,20 @@ namespace dxvk {
     if (m_fileDropped.load())
       m_trips = 0u;
 
-    // The journal: what a session that ended without writing recorded, through the same
-    // filters as the file's entries (docs/state-cache-journal.md §4). No journal: one failed open.
-    JournalParseResult jr;
+    // The journal's entries go through the same filters as the file's.
     uint32_t journalInvalid = 0u;
-    bool journalFound = false;
     if (m_readOnly) {
       m_journalOn = false;
-    } else if (std::vector<uint8_t> jdata; readAll(journalPath(), jdata)) {
-      journalFound = true;
-      std::vector<Entry> jentries;
-      jr = parseJournal(jdata.data(), jdata.size(), m_config.keySignature, jentries);
-      if (jr.status == ParseStatus::Ok) {
+    } else if (journalFound) {
+      if (jr.status == ParseStatus::Ok || jr.status == ParseStatus::Migrated) {
         for (const Entry& e : jentries) {
           const uint64_t id = identityHash(e);
           if (m_fileDropped.load() || (!suspects.empty() && suspects.count(id)) || m_dropped.count(id)) {
             m_dropped.insert(id);
             continue;
           }
+          if (!e.sessionsUsed)
+            continue;
           if (!m_config.noValidate && !m_backend->psoStateValid(e.key, nullptr)) {
             journalInvalid++;
             m_dropped.insert(id);
@@ -1368,6 +1397,9 @@ namespace dxvk {
       " session=", m_session, " prewarmable=", indexed, " readyAtLoad=", ready,
       " corrupt=", r.corrupt, " truncated=", r.truncated, " invalid=", invalid,
       invalid ? str::format(" (first: ", invalidWhy, ")") : std::string(),
+      m_migrated ? str::format(" converted=", entries.size() + jentries.size(), " skipped=", r.skipped + jr.skipped)
+        : std::string(),
+      unused ? str::format(" unusedSeed=", unused) : std::string(),
       " capped=", capped, " max=", m_config.maxEntries,
       m_guardTripped.load() ? " guard=tripped" : "",
       journalFound ? str::format(" journal=", statusName(jr.status), "/", jr.records, "/",
@@ -1375,6 +1407,31 @@ namespace dxvk {
         journalInvalid ? str::format(" invalid=", journalInvalid) : std::string()) : std::string(),
       " threads=", m_config.threads,
       " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count()));
+  }
+
+
+  void MtlStateCache::translateSuspects(
+          std::unordered_set<uint64_t>& suspects,
+    const StrideMigration&              migration,
+    const std::vector<Entry>&           entries,
+    const std::vector<Entry>&           journal) {
+    if (suspects.empty())
+      return;
+
+    std::unordered_set<uint64_t> known;
+    for (const std::vector<Entry>* list : { &entries, &journal }) {
+      for (const Entry& e : *list)
+        known.insert(identityHash(e));
+    }
+
+    std::unordered_set<uint64_t> translated;
+    for (uint64_t id : suspects) {
+      if (auto e = migration.ids.find(id); e != migration.ids.end())
+        translated.insert(e->second);
+      else if (!known.count(id))
+        m_unknownSuspects.fetch_add(1u, std::memory_order_relaxed);
+    }
+    suspects.insert(translated.begin(), translated.end());
   }
 
 
@@ -1419,7 +1476,6 @@ namespace dxvk {
     const size_t   usable = candidates.size();
     const uint32_t added  = m_db.seed(std::move(candidates), m_session, m_config.maxEntries);
     m_seeded.store(added);
-    m_dirty |= added != 0u;
 
     const char* status = read ? (data.empty() ? "empty" : statusName(r.status))
       : dirExists(m_config.seedFile) ? "directory"
@@ -1745,11 +1801,14 @@ namespace dxvk {
     for (const Entry& e : failed) {
       if (m_db.eraseUnlessUsedIn(e, m_session)) {
         m_dropped.insert(identityHash(e));
-        m_dirty = true;
-        m_lastChange = Clock::now();
-        // sessionsUsed 0: from the seed, which would bring it back at the next load.
-        if (!m_config.seedFile.empty() && !e.sessionsUsed)
+        // sessionsUsed 0: from the seed, which would bring it back at the next load. The file
+        // doesn't have it.
+        if (!e.sessionsUsed) {
           seedFailed |= m_seedSkip.insert(identityHash(e)).second;
+        } else {
+          m_dirty = true;
+          m_lastChange = Clock::now();
+        }
       }
     }
 
@@ -1829,12 +1888,23 @@ namespace dxvk {
   void MtlStateCache::write() {
     const auto t0 = Clock::now();
     uint32_t session = m_session;
+    StrideMigration migration;
+    migration.from = m_config.staticKeySignature;
+
+    // Another process's entries are checked like ours at load.
+    const auto merge = [this] (const std::vector<Entry>& entries) {
+      for (const Entry& e : entries) {
+        if (e.sessionsUsed && !m_dropped.count(identityHash(e))
+         && (m_config.noValidate || m_backend->psoStateValid(e.key, nullptr)))
+          m_db.merge(e);
+      }
+    };
 
     // Merge what other processes wrote meanwhile.
     std::vector<uint8_t> disk;
     if (readAll(m_config.file, disk)) {
       std::vector<Entry> entries;
-      const ParseResult r = parse(disk.data(), disk.size(), m_config.keySignature, entries);
+      const ParseResult r = parse(disk.data(), disk.size(), m_config.keySignature, entries, &migration);
 
       if (r.status == ParseStatus::NewerVersion) {
         m_readOnly = true;
@@ -1845,13 +1915,8 @@ namespace dxvk {
         return;
       }
 
-      if (r.status == ParseStatus::Ok) {
-        // Another process's entries are checked like ours at load.
-        for (const Entry& e : entries) {
-          if (!m_dropped.count(identityHash(e))
-           && (m_config.noValidate || m_backend->psoStateValid(e.key, nullptr)))
-            m_db.merge(e);
-        }
+      if (r.status == ParseStatus::Ok || r.status == ParseStatus::Migrated) {
+        merge(entries);
         session = std::max(session, r.session);
       }
     }
@@ -1867,19 +1932,20 @@ namespace dxvk {
       std::vector<uint8_t> jdata;
       if (readAll(journalPath(), jdata)) {
         std::vector<Entry> jentries;
-        const JournalParseResult jr = parseJournal(jdata.data(), jdata.size(), m_config.keySignature, jentries);
-        for (const Entry& e : jentries) {
-          if (!m_dropped.count(identityHash(e))
-           && (m_config.noValidate || m_backend->psoStateValid(e.key, nullptr)))
-            m_db.merge(e);
-        }
+        const JournalParseResult jr = parseJournal(jdata.data(), jdata.size(), m_config.keySignature, jentries, &migration);
+        merge(jentries);
         session = std::max(session, jr.maxSession);
       }
     }
 
     m_db.applyCap(m_config.maxEntries);
 
-    const std::vector<uint8_t> bytes = serialize(m_db.entries(), m_config.keySignature, session);
+    // A seed entry no draw has used stays in memory: the seed brings it back while it is in use.
+    std::vector<Entry> used;
+    std::copy_if(m_db.entries().begin(), m_db.entries().end(), std::back_inserter(used),
+      [] (const Entry& e) { return e.sessionsUsed != 0u; });
+
+    const std::vector<uint8_t> bytes = serialize(used, m_config.keySignature, session);
     const auto now = Clock::now();
     m_lastWrite = now;
 
@@ -1904,7 +1970,7 @@ namespace dxvk {
     }
     m_entries.store(m_db.size());
 
-    Logger::info(str::format("STATECACHE write entries=", m_db.size(), " bytes=", bytes.size(),
+    Logger::info(str::format("STATECACHE write entries=", used.size(), " bytes=", bytes.size(),
       " ms=", std::chrono::duration<double, std::milli>(Clock::now() - t0).count()));
 
     if (storesShaders())
