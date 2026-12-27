@@ -155,12 +155,14 @@ namespace dxvk {
 
     /// Render thread, once per miss of its PSO cache. pState: the PSO
     /// key bytes after the two library cookies (statecache::KeyBytes).
+    /// demandNs: when the draw asked, for the timing line (0 = not profiled).
     void record(
       const uint8_t*            pState,
       const MtlShaderFunction*  pVs,
       const MtlShaderFunction*  pFs,
             MtlCompileTask*     pPso,
-            MtlPsoUse           use);
+            MtlPsoUse           use,
+            uint64_t            demandNs = 0u);
 
     /// Render thread: a draw is about to wait for pPso, which a prewarm
     /// thread may be building at the lowest priority; that thread is raised
@@ -212,6 +214,8 @@ namespace dxvk {
       statecache::Entry   entry;
       Rc<MtlCompileTask>  pso;
       uint8_t             use = 0u;
+      uint64_t            demandNs = 0u;
+      uint64_t            shaderReadyNs = 0u;
     };
 
     using Clock = std::chrono::steady_clock;

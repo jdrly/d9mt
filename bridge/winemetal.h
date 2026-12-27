@@ -1054,10 +1054,26 @@ struct WMTOverlayPipeline {
   uint32_t build, format;
 };
 
+enum WMTFrameTimeStatus : uint32_t {
+  WMTFrameTimeOk,
+  WMTFrameTimeMissing,  /* no feedback within eight frames, or without valid timestamps */
+  WMTFrameTimeOverflow, /* more commits than a frame's history holds */
+  WMTFrameTimeError,    /* a commit failed */
+};
+
+struct WMTFrameTime {
+  uint64_t number;
+  double ms;
+  uint32_t status, reserved;
+};
+
 struct WMTOverlayTiming {
   obj_handle_t storage;
   uint64_t frame;
   double ms;
+  uint64_t number;             /* the caller's name for frame */
+  uint32_t done_count, reserved;
+  struct WMTFrameTime done[8]; /* out: the earlier frames that finished since the last commit, each once */
 };
 #pragma pack(pop)
 

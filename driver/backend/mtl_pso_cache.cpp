@@ -82,6 +82,8 @@ namespace dxvk::backend {
   Rc<RenderPsoCache::Entry> RenderPsoCache::Registry::adoptOrInsert(
     const RenderPsoKey& key, const Rc<Entry>& fresh) {
     std::lock_guard lock(m_mutex);
+    if (unlikely(compile_stats::g_enabled))
+      fresh->times.registeredNs = compile_stats::nowNs();
     auto r = m_map.emplace(key, fresh);
 
     // A prewarm build that failed is not adopted: the draw builds its own
@@ -96,6 +98,8 @@ namespace dxvk::backend {
 
   bool RenderPsoCache::Registry::insertIfAbsent(const Rc<Entry>& e) {
     std::lock_guard lock(m_mutex);
+    if (unlikely(compile_stats::g_enabled))
+      e->times.registeredNs = compile_stats::nowNs();
     return m_map.emplace(e->m_key, e).second;
   }
 
@@ -145,6 +149,7 @@ namespace dxvk::backend {
     auto entry = m_cache.find(key);
     if (entry == m_cache.end()) {
       prof::bump(prof::CntPsoMiss);
+      const uint64_t demandNs = unlikely(compile_stats::g_enabled) ? compile_stats::nowNs() : 0u;
 
       Rc<Entry> e = new Entry(m_compiler, m_residency, key, vsLibrary, fsLibrary, vsEntry, fsEntry);
 
@@ -171,7 +176,7 @@ namespace dxvk::backend {
         m_device->submitCompile(e, true);
 
       if (unlikely(stateCache != nullptr))
-        stateCache->record(key.stateBytes(), vsFn, fsFn, e.ptr(), use);
+        stateCache->record(key.stateBytes(), vsFn, fsFn, e.ptr(), use, demandNs);
     }
 
     m_lastKey = key;

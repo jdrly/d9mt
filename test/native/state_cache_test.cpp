@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <unordered_set>
 #include <cstdio>
 #include <cstdlib>
@@ -1159,6 +1160,96 @@ static backend::RenderPsoKey drawShapedKey() {
   k.sampleCount = 1u;
   k.topologyClass = 0u;   // always 0 since kPsoKeyMappingVersion 4
   return k;
+}
+
+static void testTimingLine() {
+  constexpr uint64_t T0 = 5000000000ull, ms = 1000000u;
+  MissTiming t;
+  t.id = 0xabcu;
+  t.fields = Attributes | Strides;
+  t.shaderReadyNs = T0 - 2u * ms;   // before the cache
+  t.registeredNs = T0 + 10u * ms;
+  t.queuedNs = T0 + 10u * ms + 1500u;
+  t.demandNs = T0 + 9u * ms;
+  t.doneNs = T0 + 25u * ms;
+  t.buildNs = 12u * ms;
+  t.waitNs = 14u * ms + 250000u;
+  t.state = "ok";
+  CHECK(missTimingLine(t, T0) == "STATECACHE timing id=0000000000000abc use=miss class=attributes+strides"
+    " shaderReady=-2.000 registered=10.000 queued=10.002 demand=9.000 done=25.000 leadMs=11.000"
+    " buildMs=12.000 waitMs=14.250 state=ok");
+  MissTiming open;   // still building, never queued, shaders from before profiling
+  open.late = true;
+  open.fields = Exact;
+  open.registeredNs = T0;
+  open.demandNs = T0 + ms;
+  CHECK(missTimingLine(open, T0) == "STATECACHE timing id=0000000000000000 use=late class=exact-existing"
+    " shaderReady=n/a registered=0.000 queued=n/a demand=1.000 done=n/a leadMs=n/a buildMs=n/a waitMs=n/a state=building");
+}
+
+// The timing lines of a profiled session: one per miss and late use, once its build and the render
+// thread's wait are over, none for a hit.
+static void testTimings() {
+  const auto cfg = configFor(tempDir(), 0u);
+  FakeBackend be;
+  auto vs = makeShader(MtlShaderStage::Vertex, 1u)->drawFunction(nullptr);
+  vs->task->wait();
+  std::vector<std::string> lines;
+  std::mutex mutex;
+  captureInfo = [&](const std::string& line) {
+    std::lock_guard lock(mutex);
+    if (!line.find("STATECACHE timing "))
+      lines.push_back(line);
+  };
+  auto count = [&](const char* text) {
+    std::lock_guard lock(mutex);
+    return std::count_if(lines.begin(), lines.end(), [&](const auto& l) { return l.find(text) != std::string::npos; });
+  };
+  auto value = [&](size_t i, const char* name) {
+    std::lock_guard lock(mutex);
+    const size_t at = lines[i].find(std::string(" ") + name + "=");
+    return at == std::string::npos ? NAN : std::strtod(lines[i].c_str() + at + std::strlen(name) + 2u, nullptr);
+  };
+
+  auto key = drawShapedKey();
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  auto record = [&](Rc<FakePso>& pso, MtlPsoUse use) {
+    sc->record(key.stateBytes(), vs.ptr(), nullptr, pso.ptr(), use, compile_stats::nowNs());
+  };
+  std::atomic<bool> gate = { false }, started = { false };
+  Rc<FakePso> slow = new FakePso(), hit = new FakePso(), late = new FakePso(), open = new FakePso();
+  slow->gate = &gate;
+  slow->started = &started;
+  hit->wait();
+  late->fail = true;
+
+  record(slow, MtlPsoUse::Miss);
+  record(hit, MtlPsoUse::Hit);
+  std::thread render([&] { compile_stats::waitOnRenderThread(slow.ptr()); });
+  CHECK(waitFor([&] { return started.load(); }, 5000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));   // an intake sees it unfinished
+  CHECK(count("STATECACHE timing ") == 0);
+  gate = true;
+  render.join();
+  CHECK(waitFor([&] { return count("STATECACHE timing ") == 1; }, 5000));
+  CHECK(count("use=miss class=new-pair ") == 1 && count("registered=n/a queued=n/a ") == 1 && count("state=ok") == 1);
+  if (!lines.empty()) {
+    CHECK(value(0, "shaderReady") <= value(0, "demand") && value(0, "demand") + 300.0 <= value(0, "done"));
+    CHECK(value(0, "waitMs") >= 300.0 && value(0, "buildMs") == 0.3 && value(0, "leadMs") >= 0.0);
+  }
+
+  CHECK(waitFor([&] { return sc->stats().recorded == 1u; }, 5000));
+  record(late, MtlPsoUse::Late);
+  late->wait();
+  CHECK(waitFor([&] { return count("STATECACHE timing ") == 2; }, 5000));
+  CHECK(count("use=late class=exact-existing ") == 1 && count("waitMs=0.000 state=failed") == 1);
+
+  key.layouts[0].stride++;
+  record(open, MtlPsoUse::Miss);
+  sc->shutdown();
+  CHECK(count("STATECACHE timing ") == 3);
+  CHECK(count("use=miss class=strides ") == 1 && count("done=n/a") == 1 && count("state=building") == 1);
+  captureInfo = {};
 }
 
 static void testMissClasses() {
@@ -3353,6 +3444,12 @@ int main(int argc, char** argv) {
     return benchRecord();
   }
 
+  if (argc > 1 && !std::strcmp(argv[1], "timing")) {
+    testTimings();
+    std::printf("state_cache_test: %s\n", g_failures ? "timing FAILED" : "OK");
+    return g_failures ? 1 : 0;
+  }
+
   testFormat();
   testCorruption();
   testVersions();
@@ -3366,6 +3463,7 @@ int main(int argc, char** argv) {
   testConcurrency();
   testResolveConfig();
   testMissClasses();
+  testTimingLine();
   testMissProfile();
   testStepFunction();
   testKeyValidator();
@@ -3394,6 +3492,14 @@ int main(int argc, char** argv) {
   testShaderStoreNewer();
   testShaderStoreGuard();
   testShaderStoreThreads();
+
+  if (!compile_stats::g_enabled) {   // read at start: the last test runs in a profiled copy
+    if (!g_failures) {
+      setenv("D9MT_PROFILE", "1", 1);
+      execl(argv[0], argv[0], "timing", nullptr);
+      g_failures++;
+    }
+  }
 
   if (g_failures) {
     std::printf("state_cache_test: %d FAILED\n", g_failures);

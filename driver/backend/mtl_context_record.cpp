@@ -41,7 +41,7 @@ namespace dxvk::backend {
     m_psoCache(m_device->wmtCompiler(), m_device.ptr(), &m_device->m_psoRegistry, &m_device->residency()) {
     const auto lines = m_device->overlayConfig().lines;
     m_countDrawArgs = prof::g_profEnabled || (lines & overlay::Draws);
-    if (lines & overlay::Gpu)
+    if ((lines & overlay::Gpu) || prof::g_profEnabled)
       m_overlayTiming.frame = 1;
     // D9MT_ASYNC_SKIP=1 wins and is the same as a wait budget of 0.
     const int32_t budgetMs = m_device->memoryProfile().pipelineWaitBudgetMs;
@@ -335,9 +335,12 @@ namespace dxvk::backend {
 
     gpuCaptureBeforeCommit(m_device->wmtDevice());
     fatal::breadcrumb("command buffer commit");
-    if (unlikely(m_overlayTiming.frame))
+    if (unlikely(m_overlayTiming.frame)) {
+      m_overlayTiming.number = m_device->gpuTimes().number();
       MTL4CommandQueue_commitTimed(m_device->wmtQueue(), cbs, cbCount, &m_overlayTiming);
-    else
+      if (prof::g_profEnabled)
+        m_device->gpuTimes().add(m_overlayTiming.done, m_overlayTiming.done_count);
+    } else
       MTL4CommandQueue_commit(m_device->wmtQueue(), cbs, cbCount);
     gpuCaptureAfterCommit();
     if (unlikely(prof::g_profEnabled))
@@ -613,7 +616,22 @@ namespace dxvk::backend {
     }
     m_submitReason = reason;
     submit(false, origin);
+    if (unlikely(m_overlayTiming.frame) && origin == rstats::Cause::SubmitDrawable)
+      endTimedFrame(false);
     beginRecording();
+  }
+
+  void MtlContextImpl::endTimedFrame(bool whole) {
+    static_assert(uint32_t(rstats::GpuTime::Ok) == WMTFrameTimeOk
+               && uint32_t(rstats::GpuTime::Missing) == WMTFrameTimeMissing
+               && uint32_t(rstats::GpuTime::Overflow) == WMTFrameTimeOverflow
+               && uint32_t(rstats::GpuTime::Error) == WMTFrameTimeError);
+    m_device->gpuTimes().endFrame(whole);
+    ++m_overlayTiming.frame;
+    if (std::exchange(m_overlayTiming.discontinuity, false)) {
+      m_overlayTiming.frame += 8;
+      m_overlayTiming.ms = 0;
+    }
   }
 
   void MtlContextImpl::endFrame() {
@@ -684,13 +702,8 @@ namespace dxvk::backend {
     m_submitReason = "present";
     submit(false, rstats::Cause::SubmitDrawable);
 
-    if (unlikely(m_overlayTiming.frame)) {
-      ++m_overlayTiming.frame;
-      if (std::exchange(m_overlayTiming.discontinuity, false)) {
-        m_overlayTiming.frame += 8;
-        m_overlayTiming.ms = 0;
-      }
-    }
+    if (unlikely(m_overlayTiming.frame))
+      endTimedFrame(!sync.frameBreak);
     MTL4CommandQueue_signalDrawable(m_device->wmtQueue(), sync.drawable);
     // D9MT_PROFILE: the same present with a presented handler (the SCREEN line, d3d9_screen.h)
     if (unlikely(sync.screenStream)) {

@@ -439,6 +439,8 @@ namespace dxvk {
     // D9MT_PROFILE: put a break marker into the stream before this present (the first present
     // after a window switch or after skipped presents: no on-screen interval across the gap)
     bool            screenBreak  = false;
+    // the work since the last present isn't one Present's (gpuGap in STATS)
+    bool            frameBreak   = false;
     screen::PresentTrace* trace = nullptr;
     screen::Delivery* delivery = nullptr; // with screenStream (DELIVERY line)
   };

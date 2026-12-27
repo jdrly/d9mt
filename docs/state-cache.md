@@ -782,6 +782,27 @@ a hit or late use) or outstanding miss sets `incomplete=1`. Exclude those
 reports from specialization decisions. Abrupt exit can lose the tail
 after the last report.
 
+Each on-demand miss and each late use also gets one `STATECACHE timing` line, once its build and
+the render thread's wait for it are over, or with `state=building` at shutdown:
+
+    STATECACHE timing id=9f1c0a5be2d47733 use=miss class=strides shaderReady=61200.114
+      registered=61950.402 queued=61950.405 demand=61950.398 done=61958.911 leadMs=750.284
+      buildMs=8.310 waitMs=8.492 state=ok
+
+- `id`: the hash of the entry's shaders and key, the same in every session.
+- `use`: `miss` (the draw built it) or `late` (the draw caught up with its prewarm build). `class`
+  is as above, and a late use's is normally `exact-existing`.
+- `shaderReady`: both shader functions were compiled. `registered`: the pipeline got its place in
+  the registry, from the draw or from the prewarm. `queued`: the draw gave it to the compile
+  workers. `demand`: the draw asked for it. `done`: the build ended. All in ms since cache
+  creation, `n/a` if it didn't happen or isn't known.
+- `leadMs`: from `shaderReady` to `demand`, the time a prewarm would have had.
+- `buildMs`: the build alone. `waitMs`: how long the render thread was blocked on it.
+- `state`: `ok`, `failed` or `building`.
+
+The times are taken where a pipeline or shader is built or first asked for. A draw that finds its
+pipeline in the local PSO cache takes none.
+
 ## 8. Which files change; winemetal.so stays byte-identical
 
 The cache lives in `d3d9.dll` alone. It uses only existing `winemetal` thunks and does its

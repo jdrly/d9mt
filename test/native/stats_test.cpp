@@ -383,6 +383,34 @@ static void checkLines(const stats::Window::Lines& lines) {
   CHECK(!has(lines.stats, "drawCalls=") && !has(lines.stats, "splitMiBSubmit="));
 }
 
+static void testGpuTimes() {
+  using rstats::GpuTime;
+  struct Time { uint64_t number; double ms; uint32_t status; };   // WMTFrameTime's fields
+  rstats::GpuTimes times;
+  CHECK(stats::gpuFields(times.take())
+        == " | gpuMs=n/a gpuSamples=0 gpuFrames=n/a");
+
+  // 24 frames, the first and the tenth not one presented frame's work, reported three frames late
+  // and in pairs the wrong way round; one of each loss.
+  std::vector<Time> done;
+  for (uint64_t frame = 1; frame <= 24; frame++) {
+    CHECK(times.number() == frame);
+    const GpuTime status = frame == 5 ? GpuTime::Missing : frame == 6 ? GpuTime::Overflow
+                         : frame == 7 ? GpuTime::Error : GpuTime::Ok;
+    done.push_back({ frame, status == GpuTime::Ok ? double(frame) : 0.0, uint32_t(status) });
+    times.endFrame(frame != 1 && frame != 10);
+    if (frame >= 4 && frame % 2 == 0) {
+      const Time pair[] = { done[frame - 3], done[frame - 4] };
+      times.add(pair, 2);
+    }
+  }
+  const std::string line = stats::gpuFields(times.take());
+  std::printf("%s\n", line.c_str());
+  // 22 reported: 2 to 4, 8, 9 and 11 to 22
+  CHECK(line == " | gpuMs=14.00/22.00/22.00 gpuSamples=17 gpuFrames=2/22 gpuMiss=1 gpuOver=1 gpuErr=1 gpuGap=2");
+  CHECK(times.take().ms.empty());   // the next window starts empty
+}
+
 int main(int, char** argv) {
   testFrontend();
   if (!hitch::g_enabled) {
@@ -479,6 +507,10 @@ int main(int, char** argv) {
   CHECK(lw.cs == 1u && lw.gpu == 2u && lw.staticBuffer == 2u && lw.readback == 1u);
   CHECK(lw.csNs == 1500000u && lw.gpuNs == 4250000u && lw.readbackNs == 2000000u);
 
+  const struct { uint64_t number; double ms; uint32_t status; } gpu = { 1u, 7.125, 0u };
+  rstats::GpuTimes gpuTimes;
+  gpuTimes.add(&gpu, 1u);
+  extra.gpu = gpuTimes.take();
   auto lines = w.take(t, rs, ct, extra, fc, cc, lw);
   const auto& line = lines.stats;
   checkLines(lines);
@@ -496,7 +528,8 @@ int main(int, char** argv) {
                   " | constVs=4.0/3.0 constPs=2.0/2.0 upVs=2.0 upVsKiB=8.0 upVsPadKiB=1.0"
                   " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0"));
   CHECK(has(line, " upPs=1.0 upPsKiB=0.2 upPsPadKiB=0.0 upSpec=4.0 upSpecKiB=0.3 upWrap=1.00"
-                  " | lockCs=1/1.50ms lockGpu=2/4.25ms lockStatic=2 demoted=1 readWait=1/2.00ms"));
+                  " | lockCs=1/1.50ms lockGpu=2/4.25ms lockStatic=2 demoted=1 readWait=1/2.00ms"
+                  " | gpuMs=7.12/7.12/7.12 gpuSamples=1 gpuFrames=1/1"));
   { // #80: countSplit (splitCheck's classification) picks the first reason that holds, and the
     // reasons' bytes add up to SplitBytes.
     uint64_t c[rstats::Count] = { };
@@ -586,6 +619,8 @@ int main(int, char** argv) {
   checkLines(lines);
   CHECK(has(line, "STATS t=3 ") && has(line, " readWait=10000000000000000000/0.00ms"));
   CHECK(has(lines.elig, "ELIG t=3 | drawCalls=9999999999999999997 streamCalls=9999999999999999999 "));
+
+  testGpuTimes();
 
   // RESTORE: what the restores were for, per second and for the session.
   {

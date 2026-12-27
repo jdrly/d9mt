@@ -1053,11 +1053,11 @@ namespace dxvk {
       cSignal       = m_wctx->frameLatencySignal,
       cMinDuration  = MinDuration,
       cOverlay      = m_overlay,
-      cBreak        = m_overlay && std::exchange(m_overlayBreak, false),
+      cBreak        = std::exchange(m_overlayBreak, false),
       cScreenBreak  = screenBreak
     ] (MtlContext* ctx) {
       const uint64_t start = cOverlay ? clockNs() : 0;
-      if (unlikely(cBreak))
+      if (unlikely(cBreak && cOverlay != nullptr))
         cOverlay->reset();
       auto* trace = cPresenter->trace();
       if (unlikely(trace != nullptr))
@@ -1151,6 +1151,7 @@ namespace dxvk {
       // above while hidden, where a held drawable would never retire).
       cDrawable.sync.minDuration = cMinDuration;
       cDrawable.sync.trace = trace;
+      cDrawable.sync.frameBreak = cBreak;
       ctx->synchronizeWsi(cDrawable.sync);
       Logger::debug("D3D9: frame presented");
 

@@ -6130,6 +6130,7 @@ namespace dxvk {
       extra.allocBytes = m_dxvkDevice->allocatedBytes();
       extra.att = !m_dxvkDevice->memoryProfile().attachmentOpt ? "off"
                 : (d9mtdbg::flags() & d9mtdbg::NoAttachOpt) ? "live-off" : "on";
+      extra.gpu = m_dxvkDevice->gpuTimes().take();
       const rstats::Snapshot rs = m_dxvkDevice->renderStats().snapshot();
       // Present has released the device lock by now; the flush, constant and lock-wait counts are
       // written under it.

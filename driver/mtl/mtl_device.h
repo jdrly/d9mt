@@ -183,6 +183,7 @@ namespace dxvk {
 
     // D9MT_PROFILE: render-thread totals for the STATS line (mtl_render_stats.h).
     rstats::Totals& renderStats() { return m_renderStats; }
+    rstats::GpuTimes& gpuTimes() { return m_gpuTimes; }
 
     // D9MT_PROFILE: what the attachment optimization's restores were for
     // (mtl_restore_stats.h), for the RESTORE lines.
@@ -210,6 +211,7 @@ namespace dxvk {
     overlay::Config  m_overlay;
     FrontendStats    m_frontendStats;
     rstats::Totals   m_renderStats;
+    rstats::GpuTimes m_gpuTimes;
     rstore::Log      m_restoreLog;
 
     MtlDeviceInfo    m_info = { };

@@ -7,10 +7,12 @@
 //
 // Header-only and dependency-free (test/native/stats_test.cpp).
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace dxvk::rstats {
 
@@ -478,6 +480,73 @@ namespace dxvk::rstats {
 
     mutable std::mutex m_mutex;
     Snapshot m_snapshot;
+
+  };
+
+  // How a frame's GPU time came out, as WMTFrameTimeStatus.
+  enum class GpuTime : uint32_t { Ok, Missing, Overflow, Error, Count };
+
+  // The frames whose GPU time became known in one STATS window. Each is in one place only.
+  struct GpuWindow {
+    std::vector<float> ms;            // the measured ones
+    uint64_t first = 0u, last = 0u;   // the lowest and highest number among them
+    uint64_t lost[uint32_t(GpuTime::Count)] = { };   // by status; Ok stays 0
+    uint64_t gaps = 0u;               // measured, but not one presented frame's work
+  };
+
+  // GPU time per frame. A frame is what the render thread commits up to and including a present;
+  // its time arrives a few frames later.
+  class GpuTimes {
+
+  public:
+
+    // Render thread: the number of the frame being recorded, from 1.
+    uint64_t number() const {
+      return m_number;
+    }
+
+    // Render thread. whole: it was presented, and holds the work of one Present.
+    void endFrame(bool whole) {
+      if (!whole)
+        m_gaps[m_number % 8u] = m_number;
+      m_number++;
+    }
+
+    // Render thread: finished frames (WMTFrameTime), at most eight frames after they ended.
+    template<typename Time>
+    void add(const Time* times, uint32_t count) {
+      if (!count)
+        return;
+      std::lock_guard<std::mutex> lock(m_mutex);
+      for (uint32_t i = 0u; i < count; i++) {
+        const Time& t = times[i];
+        if (GpuTime(t.status) != GpuTime::Ok) {
+          m_window.lost[t.status]++;
+        } else if (m_gaps[t.number % 8u] == t.number) {
+          m_window.gaps++;
+        } else {
+          m_window.first = m_window.ms.empty() ? t.number : std::min<uint64_t>(m_window.first, t.number);
+          m_window.last  = std::max<uint64_t>(m_window.last, t.number);
+          m_window.ms.push_back(float(t.ms));
+        }
+      }
+    }
+
+    // What came in since the last call.
+    GpuWindow take() {
+      GpuWindow result;
+      std::lock_guard<std::mutex> lock(m_mutex);
+      std::swap(result, m_window);
+      return result;
+    }
+
+  private:
+
+    uint64_t m_number  = 1u;
+    uint64_t m_gaps[8] = { };
+
+    std::mutex m_mutex;
+    GpuWindow  m_window;
 
   };
 
