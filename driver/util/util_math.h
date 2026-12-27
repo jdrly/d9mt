@@ -1,10 +1,11 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 
 namespace dxvk {
 
-  constexpr size_t CACHE_LINE_SIZE = 64;
+  constexpr std::size_t CACHE_LINE_SIZE = 64;
   constexpr double pi = 3.14159265359;
 
   template<typename T>

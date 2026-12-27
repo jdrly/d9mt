@@ -41,8 +41,7 @@ def main():
             + cut(header, '  enum D3D9ConversionFormat : uint32_t {', '  D3D9_FORMAT_BLOCK_SIZE GetFormatAlignedBlockSize('),
         'format_table.inc': cut(table, '  D3D9_MTL_FORMAT_MAPPING ConvertFormatUnfixed(D3D9Format Format) {',
                                 '  D3D9_FORMAT_BLOCK_SIZE GetFormatAlignedBlockSize(')
-            + cut(table, '  D3D9MtlFormatTable::D3D9MtlFormatTable(',
-                  '  const MtlFormatInfo* D3D9MtlFormatTable::GetUnsupportedFormatInfo('),
+            + cut(table, '  D3D9MtlFormatTable::D3D9MtlFormatTable(', '\n\n}'),
         'check_format.inc': cut(driver / 'd3d9/d3d9_adapter.cpp', '  HRESULT D3D9Adapter::CheckDeviceFormat(',
                                 '  HRESULT D3D9Adapter::CheckDeviceMultiSampleType('),
         'supports_format.inc': cut(driver / 'backend/mtl_device_impl.cpp', '  bool MtlDeviceImpl::supportsFormat(', '\n\n}'),

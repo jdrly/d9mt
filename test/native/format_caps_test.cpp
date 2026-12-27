@@ -62,8 +62,9 @@ namespace dxvk {
   public:
     D3D9MtlFormatTable(D3D9Adapter* pParent, const D3D9Options& options);
     D3D9_MTL_FORMAT_MAPPING GetFormatMapping(D3D9Format Format) const;
+    const MtlFormatInfo* GetUnsupportedFormatInfo(D3D9Format Format) const;
   private:
-    [[maybe_unused]] bool m_isExtended;
+    bool m_isExtended;
     bool m_dfSupport, m_x4r4g4b4Support, m_w11v11u10Support, m_d16lockableSupport,
       m_d32flockableSupport, m_d24fs8Support;
   };
@@ -165,6 +166,20 @@ static void testOptions() {
   CHECK(without.check(0u, D3DRTYPE_TEXTURE, D3D9Format::A4R4G4B4) == D3D_OK);
 }
 
+static void testUnsupportedFormatInfo() {
+  Parent plain, ex;
+  ex.extended = true;
+  const D3D9Adapter base(plain), extended(ex);
+
+  const MtlFormatInfo* d32 = extended.m_table.GetUnsupportedFormatInfo(D3D9Format::D32_LOCKABLE);
+  CHECK(d32->elementSize == 4u && d32->aspects == MtlAspectDepth);
+  const MtlFormatInfo* s8 = extended.m_table.GetUnsupportedFormatInfo(D3D9Format::S8_LOCKABLE);
+  CHECK(s8->elementSize == 1u && s8->aspects == MtlAspectStencil);
+
+  for (auto f : { D3D9Format::D32_LOCKABLE, D3D9Format::S8_LOCKABLE })
+    CHECK(base.m_table.GetUnsupportedFormatInfo(f)->elementSize == 0u);
+}
+
 static void testSupportsFormat() {
   const MtlDeviceImpl device;
   const MtlFormat dxt = ConvertFormatUnfixed(D3D9Format::DXT5).FormatColor;
@@ -206,6 +221,7 @@ static void testSampler() {
 int main() {
   testCheckDeviceFormat();
   testOptions();
+  testUnsupportedFormatInfo();
   testSupportsFormat();
   testSampler();
   if (g_fails) {

@@ -2540,6 +2540,7 @@ static void testJournalSessions() {
 
 // After a write that fails, the next try waits another debounce, not one poll of the writer (250 ms).
 static void testFailedWriteDebounce() {
+  if (!::geteuid()) return;   // root writes anywhere
   constexpr auto Debounce = std::chrono::milliseconds(3000);
   const std::string ro = tempDir();
   MtlStateCacheConfig cfg = configFor(ro, 0u);

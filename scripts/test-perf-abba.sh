@@ -199,13 +199,15 @@ else bad "RUN_WRAPPER with an assignment: exit $rc, $(lines "$D9MT_TEST_SEEN") r
 # the environments (and umask, nice) without the test's own D9MT_TEST_SEEN, whose file names differ
 envs() { grep -v '^D9MT_TEST_SEEN=' "$1" 2>/dev/null; }
 k=0
+max_nice=19
+[ "$(uname -s)" = Darwin ] && max_nice=20
 # nice +3 on the caller's: a wrapper that is dropped (+0) or cut after its first word (nice's default, +10) shows
 for wr in "" "/usr/bin/nice -n 3" $'/usr/bin/nice\n-n 3' $'\n/usr/bin/nice -n 3'; do
   export D9MT_TEST_SEEN="$T/seen-wrap-$k"
   RUN_WRAPPER="$wr" WORK="$T/w9b" bash "$ABBA" --native --variant a="$T/prog-a" --variant bbbb="$T/prog-bbbb" --rounds 1 -- bench 5 >/dev/null 2>&1
   if [ "$k" = 0 ]; then
     n0=$(sed -n 's/^nice //p' "$T/seen-wrap-0.env" 2>/dev/null | head -1)
-    n3=$((n0 + 3 > 19 ? 19 : n0 + 3))
+    n3=$((n0 + 3 > max_nice ? max_nice : n0 + 3))
   else
     if [ "$(lines "$D9MT_TEST_SEEN")" = 2 ] && [ -n "$(envs "$T/seen-wrap-0.env")" ] \
        && [ "$(envs "$T/seen-wrap-0.env" | sed "s/^nice $n0\$/nice $n3/")" = "$(envs "$D9MT_TEST_SEEN.env")" ]; then
