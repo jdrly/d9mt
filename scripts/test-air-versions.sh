@@ -13,9 +13,6 @@
 # Set 2, legacy 26 and legacy 27 (D9MT_AIR_LEGACY=1): the fields 0.1.7 (d9mt 73511be) wrote:
 #  triple air64-apple-macosx15.0.0, AIR 2.7, Metal 3.0, container 2.7, header OS 15.0, and VERS
 #  2.7/3.0 under 26 and 2.9/3.0 under 27 (the known #110 mismatch, asserted as expected).
-# Set 3, only with OLD_LOOPBACK=<build/airlib of a 73511be tree> (PR "AIR target per macOS"'s
-#  acceptance check): legacy-26 and legacy-27 output byte-identical to that build's under the
-#  same D9MT_AIR_MACOS. Later codegen PRs change legacy bitcode on purpose, so default runs skip it.
 # Then the parse cases on the first shader: 27.2 and 26.6.2 parse; 27junk, -1, an overflow, 1000
 # and "27." give target 26; D9MT_AIR_LEGACY=0 is not legacy.
 # Needs build/airlib from scripts/build-bridge.sh (or build-d9mtair.sh), Xcode's metal toolchain
@@ -28,17 +25,9 @@ WORK="${WORK:-$OUT/versions-test}"
 LOOP="$OUT/airlib_loopback"
 [ -x "$LOOP" ] && [ -f "$OUT/d9mtair.so" ] || { echo "FATAL: no $LOOP or d9mtair.so (run scripts/build-bridge.sh)" >&2; exit 1; }
 xcrun --find metallib >/dev/null || { echo "FATAL: no metallib (Xcode's metal toolchain)" >&2; exit 1; }
-if [ -z "${LLVM_DIS:-}" ]; then
-  for c in "$V2/toolchains/llvm-build/bin/llvm-dis" /opt/homebrew/opt/llvm@15/bin/llvm-dis; do
-    [ -x "$c" ] && { LLVM_DIS=$c; break; }
-  done
-fi
-[ -n "${LLVM_DIS:-}" ] && [ -x "$LLVM_DIS" ] \
-  || { echo "FATAL: no llvm-dis (set LLVM_DIS, or: ninja -C toolchains/llvm-build llvm-dis)" >&2; exit 1; }
-if [ -n "${OLD_LOOPBACK:-}" ]; then
-  [ -x "$OLD_LOOPBACK/airlib_loopback" ] && [ -f "$OLD_LOOPBACK/d9mtair.so" ] \
-    || { echo "FATAL: OLD_LOOPBACK=$OLD_LOOPBACK has no airlib_loopback and d9mtair.so" >&2; exit 1; }
-fi
+# shellcheck source=scripts/cache-env.sh
+source "$V2/scripts/cache-env.sh"
+d9mt_find_llvm_dis "$V2"
 HOST=$(sw_vers -productVersion | cut -d. -f1)
 HOSTMODE=26; [ "$HOST" -ge 27 ] && HOSTMODE=27
 rm -rf "$WORK"; mkdir -p "$WORK/apple"
@@ -69,13 +58,13 @@ for os in 26 27; do
   xcrun -sdk macosx metallib "$WORK/apple/$os.air" -o "$WORK/apple/$os.metallib"
 done
 
-# compile <out.metallib> <D9MT_AIR_MACOS or "unset"> <D9MT_AIR_LEGACY or "unset"> <shader> [<loopback dir>]
+# compile <out.metallib> <D9MT_AIR_MACOS or "unset"> <D9MT_AIR_LEGACY or "unset"> <shader>
 compile() {
-  local out=$1 mac=$2 leg=$3 bin=$4 dir=${5:-$OUT}
+  local out=$1 mac=$2 leg=$3 bin=$4
   local -a env_args=(env -u D9MT_AIR_MACOS -u D9MT_AIR_LEGACY)
   [ "$mac" != unset ] && env_args+=("D9MT_AIR_MACOS=$mac")
   [ "$leg" != unset ] && env_args+=("D9MT_AIR_LEGACY=$leg")
-  "${env_args[@]}" "$dir/airlib_loopback" "$dir/d9mtair.so" "$bin" "$out" >/dev/null 2> "$out.err"
+  "${env_args[@]}" "$LOOP" "$OUT/d9mtair.so" "$bin" "$out" >/dev/null 2> "$out.err"
 }
 FIELDS=(python3 -I "$V2/scripts/air-fields.py" --llvm-dis "$LLVM_DIS")
 
@@ -120,16 +109,7 @@ for bin in "$V2"/air/tests/bin/*.bin; do
   else
     ok=0; detail+="unset: compile failed; "
   fi
-  if [ -n "${OLD_LOOPBACK:-}" ]; then
-    for os in 26 27; do
-      if compile "$w.old$os.metallib" "$os" unset "$bin" "$OLD_LOOPBACK"; then
-        cmp -s "$w.old$os.metallib" "$w.L$os.metallib" || { ok=0; detail+="set 3: legacy $os differs from OLD_LOOPBACK's; "; }
-      else
-        ok=0; detail+="set 3: OLD_LOOPBACK compile failed under $os; "
-      fi
-    done
-  fi
-  result "$name" "$ok" "${detail:-26 and 27 = Apple, legacy = the 0.1.7 fields${OLD_LOOPBACK:+ and bytes}}"
+  result "$name" "$ok" "${detail:-26 and 27 = Apple, legacy = the 0.1.7 fields}"
 done
 
 first="$(ls "$V2"/air/tests/bin/*.bin | head -1)"
@@ -148,5 +128,5 @@ for spec in 27.2:27:unset 26.6.2:26:unset 27junk:26:unset -1:26:unset 9999999999
   fi
 done
 echo "----"
-echo "pass=$pass fail=$fail${OLD_LOOPBACK:+ (with set 3, OLD_LOOPBACK=$OLD_LOOPBACK)}"
+echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

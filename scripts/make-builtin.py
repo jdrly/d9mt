@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Mark a PE dll as a wine builtin: write the 16-byte signature
+"""Mark a PE dll as a wine builtin: write the 32-byte signature
 "Wine builtin DLL" at offset 0x40 (inside the DOS stub), exactly what
-`winebuild --builtin` produces. Requires e_lfanew >= 0x50.
+`winebuild --builtin` produces. Requires e_lfanew >= 0x60.
 
 From neo773's d9mt (https://github.com/neo773/d9mt, tools/make-builtin.py)."""
 import struct

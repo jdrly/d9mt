@@ -147,8 +147,6 @@ namespace dxvk {
     // Otherwise Metal allocates and owns the mapping then, which a 32-bit process can't address.
     virtual Rc<MtlAllocation> renameBuffer(MtlBuffer* buffer, bool requireHostMemory);
 
-    virtual MtlStageMask getShaderStages() const;
-
     bool isResourceInUse(const MtlResource& resource) {
       return !isSerialComplete(resource.trackingSerial());
     }
@@ -157,9 +155,6 @@ namespace dxvk {
     // serial. An unsubmitted command buffer never signals, so calling this
     // without flushing first stalls forever.
     virtual void waitForResource(const MtlResource& resource);
-
-    virtual Rc<MtlStagingBuffer> createStagingBuffer(MtlDeviceSize size);
-    virtual MtlStagingBufferStats getStagingMemoryStatistics();
 
     virtual Rc<MtlQuery> createGpuQuery(MtlQueryType type);
     virtual Rc<MtlEvent> createGpuEvent();
@@ -266,8 +261,6 @@ namespace dxvk {
 
     virtual const MtlDeviceInfo& deviceInfo() const;
 
-    virtual bool supportsFormat(MtlFormat format, MtlUsage usage) const;
-
     virtual Rc<MtlDevice> createDevice();
 
   protected:
@@ -286,7 +279,6 @@ namespace dxvk {
     virtual Rc<MtlAdapter> enumAdapters(uint32_t index);
 
     const Config& config() const { return m_config; }
-    void setConfig(const Config& config) { m_config = config; }
 
     // The game's app profile (mtl_app_profile.h), resolved once per instance.
     const AppProfile& appProfile() const { return m_appProfile; }

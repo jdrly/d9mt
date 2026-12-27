@@ -45,7 +45,7 @@ check "MTL4 queue domain named" "$(grep -c '^D9MT-GPU-ERROR [0-9:.]* queue Acces
 
 echo "[commit-feedback] limit"
 run limit D9MT_COMMIT_FEEDBACK_TEST=2 -- 50 late
-check "lines in the first 10 s" "$(grep -c 'Timeout (2)' "$OUT/limit.err")" 31
+check "lines in the whole run" "$(grep -c 'Timeout (2)' "$OUT/limit.err")" 31
 check "the late line counts the suppressed" "$(grep -c 'commits=51 encoders=3 .* \[20 earlier lines suppressed\]$' "$OUT/limit.err")" 1
 
 echo "[commit-feedback] wsilog"

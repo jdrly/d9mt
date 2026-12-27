@@ -196,9 +196,7 @@ A change is done only when all of these hold:
 - [ ] The issue's UAT scenario has been played through and ticked off in the issue.
 
 The hash suite's runner is `scripts/run-hash-tests.sh`, with `scripts/cmp-hash-runs.py` for base
-against head ([docs/testing.md](docs/testing.md#hash-suite)). The native tests' runner
-(`scripts/run-native-tests.sh`) and the benchmarks (`test/perf/`, `test/bench_4k.c`,
-PERFORMANCE.md §3) are on `main` too.
+against head ([docs/testing.md](docs/testing.md#hash-suite)).
 
 ## Never do these things
 

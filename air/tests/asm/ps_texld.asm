@@ -1,4 +1,4 @@
-; texture sample — XFAIL until AIR texture support lands
+; texture sample
 ps_3_0
 dcl_texcoord0 v0
 dcl_2d s0

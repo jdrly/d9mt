@@ -12,8 +12,6 @@
 
 #include "../util_env.h"
 
-#include "../sha1/sha1_util.h"
-
 namespace dxvk {
 
   using ProfileList = std::vector<std::pair<const char*, Config>>;
@@ -21,121 +19,8 @@ namespace dxvk {
 
   const static ProfileList g_profiles = {
 
-    { R"(\\Diablo IV\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-      { "dxvk.hideIntegratedGraphics",      "True" },
-    }} },
-    { R"(\\RiftApart\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-    }} },
-    { R"(\\P3R\.exe$)", {{
-      { "dxgi.syncInterval",                   "1" },
-    }} },
-    { R"(\\Wow(Classic)?\.exe$)", {{
-      { "dxvk.hideIntegratedGraphics",      "True" },
-    }} },
-    { R"(\\BrightMemory_EP1-Win64-Shipping\.exe$)", {{
-      { "dxvk.hideIntegratedGraphics",      "True" },
-    }} },
-    { R"(\\ACShadows\.exe$)", {{
-      { "dxgi.enableDummyCompositionSwapchain", "True" }
-    }} },
-    { R"(\\Anno117\.exe$)", {{
-      { "dxgi.enableDummyCompositionSwapchain", "True" }
-    }} },
-
-
-    { R"(\\BatmanAK\.exe$)", {{
-      { "dxgi.hideIntelGpu",                "True" },
-    }} },
-    { R"(\\ACS\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\dffnt\.exe$)", {{
-      { "dxgi.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\EliteDangerous64\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\evelauncher\.exe$)", {{
-      { "d3d11.maxFeatureLevel",            "12_1" },
-    }} },
-    { R"(\\EvilWithin(Demo)?\.exe$)", {{
-      { "d3d11.cachedDynamicResources",       "vi" },
-    }} },
-    { R"(\\(farcry3|fc3_blooddragon)_d3d11\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-      { "dxgi.hideIntelGpu",                "True" },
-    }} },
-    { R"(\\(FarCry4|FCPrimal)\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-      { "dxgi.hideIntelGpu",                "True" },
-    }} },
-    { R"(\\FarCry(5|NewDawn)\.exe$)", {{
-      { "d3d11.forceComputeLdsBarriers",    "True" },
-    }} },
-    { R"(\\Frostpunk\.exe$)", {{
-      { "dxgi.deferSurfaceCreation",        "True" },
-      { "d3d11.cachedDynamicResources",        "c" },
-    }} },
     { R"(\\nioh\.exe$)", {{
       { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\Anno1800\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "c" },
-    }} },
-    { R"(\\FIFA(19|20|21|22)(_demo)?\.exe$)", {{
-      { "dxvk.useRawSsbo",                  "True" },
-    }} },
-    { R"(\\re(2|3|3demo)\.exe$)", {{
-      { "d3d11.relaxedBarriers",            "True" },
-    }} },
-    { R"(\\DevilMayCry5\.exe$)", {{
-      { "d3d11.relaxedBarriers",            "True" },
-    }} },
-    { R"(\\s2_sp64_ship\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-    }} },
-    { R"(\\NFS16\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-    }} },
-    { R"(\\MassEffectAndromeda\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-    }} },
-    { R"(\\MirrorsEdgeCatalyst(Trial)?\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\starwarsbattlefront(trial)?\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\NieR Replicant ver\.1\.22474487139\.exe)", {{
-      { "d3d11.cachedDynamicResources",       "vi" },
-    }} },
-    { R"(\\HITMAN2\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-      { "d3d11.cachedDynamicResources",        "c" },
-    }} },
-    { R"(\\h1(_[ms]p64_ship|-mod)\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\h2m-mod\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\hmw-mod\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\iw7(_ship|-mod)\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\MW2CR\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\Crysis3\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\Crysis3Remastered\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
     }} },
     { R"(\\Atelier_(Ayesha|Escha_and_Logy|Shallie)(_EN)?\.exe$)", {{
       { "d3d9.deferSurfaceCreation",        "True" },
@@ -158,171 +43,14 @@ namespace dxvk {
     { R"(\\CNN\.exe$)", {{
       { "d3d9.deferSurfaceCreation",        "True" },
     }} },
-    { R"(\\starwarsbattlefrontii\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\F1_20(1[89]|[2-9][0-9])\.exe$)", {{
-      { "d3d11.forceComputeLdsBarriers",    "True" },
-    }} },
-    { R"(\\darksiders1\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\MonsterHunterWorld\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\KingdomCome\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\Homefront2_Release\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\SGWContracts\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\armoredwarfare\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "c" },
-    }} },
-    { R"(\\nioh2\.exe$)", {{
-      { "dxgi.deferSurfaceCreation",        "True" },
-      { "dxvk.zeroMappedMemory",            "True" },
-    }} },
-    { R"(\\cm3\.exe$)", {{
-      { "dxgi.customDeviceDesc",     "DXVK Device" },
-    }} },
-    { R"(\\WOFF\.exe$)", {{
-      { "d3d11.disableMsaa",                "True" },
-      { "dxgi.customDeviceDesc",     "DXVK Device" },
-    }} },
-    { R"(\\MarySkelter2\.exe$)", {{
-      { "d3d11.disableMsaa",                "True" },
-    }} },
-    { R"(\\ffxiv_dx11\.exe$)", {{
-      { "d3d11.cachedDynamicResources",       "vi" },
-    }} },
-    { R"(\\ffxv_s\.exe$)", {{
-      { "d3d11.relaxedGraphicsBarriers",    "True" },
-    }} },
-    { R"(\\GoW\.exe$)", {{
-      { "d3d11.relaxedBarriers",            "True" },
-      { "dxgi.hideNvidiaGpu",              "False" },
-      { "dxgi.maxFrameLatency",                "1" },
-    }} },
-    { R"(\\AoE2DE_s\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\ac(3|4bf)[sm]p\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
     { R"(\\SOPFFO\.exe$)", {{
       { "d3d9.deferSurfaceCreation",        "True" },
     }} },
     { R"(\\SRBT\.exe$)", {{
       { "d3d9.deferSurfaceCreation",        "True" },
     }} },
-    { R"(\\AWayOut(_friend)?\.exe$)", {{
-      { "dxgi.maxFrameLatency",                "1" },
-    }} },
-    { R"(\\GW2\.Main_Win64_Retail\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-    }} },
-    { R"(\\DayZ_x64\.exe$)", {{
-      { "d3d11.cachedDynamicResources",       "cr" },
-    }} },
-    { R"(\\Stray-Win64-Shipping\.exe$)", {{
-      { "d3d11.relaxedGraphicsBarriers",    "True" },
-    }} },
-    { R"(\\MgsGroundZeroes\.exe$)", {{
-      { "dxgi.maxDeviceMemory",             "4095" },
-    }} },
-    { R"(\\ShantaeCurse\.exe$)", {{
-      { "dxgi.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\MSFC\.exe$)", {{
-      { "dxgi.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\TEW2\.exe$)", {{
-      { "dxgi.maxFrameRate",                "-120" },
-    }} },
-    { R"(\\SonicFrontiers\.exe$)", {{
-      { "dxgi.maxFrameLatency",                "1" },
-    }} },
-    { R"(\\SF3ClientFinal\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "v" },
-    }} },
-    { R"(\\GRB\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",              "False" },
-    }} },
-    { R"(\\GTA5\.exe$)", {{
-      { "d3d11.cachedDynamicResources",       "vi" },
-    }} },
-    { R"(\\CrashBandicootNSaneTrilogy\.exe$)", {{
-      { "dxgi.syncInterval",                   "1" },
-    }} },
-    { R"(\\Fallout76\.exe$)", {{
-      { "dxgi.syncInterval",                   "1" },
-    }} },
-    { R"(\\BLADESTORM Nightmare\\Launch_(EA|JP)\.exe$)", {{
-      { "dxgi.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\Vindictus(_x64)?\.exe$)", {{
-      { "d3d11.cachedDynamicResources",       "cr" },
-      { "dxvk.zeroMappedMemory",            "True" },
-    }} },
-    { R"(\\RidersRepublic(_BE)?\.exe$)", {{
-      { "dxgi.hideAmdGpu",                  "True" },
-    }} },
-    { R"(\\kenshi_x64\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "v" },
-    }} },
-    { R"(\\granblue_fantasy_relink\.exe$)", {{
-      { "d3d11.relaxedGraphicsBarriers",    "True" },
-      { "d3d11.exposeDriverCommandLists",  "False" },
-      { "dxgi.hideNvidiaGpu",              "False" },
-    }} },
     { R"(\\Crysis(64)?\.exe$)", {{
       { "d3d9.maxFrameRate",                  "-1" },
-      { "dxgi.maxFrameRate",                  "-1" },
-    }} },
-    { R"(\\EDF6\.exe$)", {{
-      { "d3d11.enableContextLock",          "True" },
-    }} },
-    { R"(\\Kena-Win64-Shipping\.exe$)", {{
-      { "dxgi.hideIntelGpu",                "True" },
-    }} },
-    { R"(\\(LibertyCity|ViceCity|SanAndreas)\.exe$)", {{
-      { "dxgi.enableUe4Workarounds",        "True" },
-    }} },
-    { R"(\\x86_64\\Warcraft III\.exe$)", {{
-      { "dxvk.hideIntegratedGraphics",      "True" },
-    }} },
-    { R"(\\EDF5\.exe$)", {{
-      { "dxgi.tearFree",                   "False" },
-      { "dxgi.syncInterval",                   "1" },
-    }} },
-    { R"(\\Varstray_steam(_demo)?\.exe$)", {{
-      { "dxgi.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\WatchDogs2\.exe$)", {{
-      { "d3d11.forceComputeUavBarriers",    "True" },
-    }} },
-    { R"(\\Rocketbirds 2\\Game\.exe$)", {{
-      { "d3d11.disableDirectImageMapping",  "True" },
-    }} },
-    { R"(\\LEGOLCUR_DX11\.exe$)", {{
-      { "d3d11.disableDirectImageMapping",  "True" },
-    }} },
-    { R"(\\Wargame European Escalation\\WarGame\.exe$)", {{
-      { "dxgi.hideNvidiaGpu",               "True" },
-    }} },
-    { R"(\\GuiltyGear\.exe$)", {{
-      { "dxgi.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\Rapture_Release\.exe$)", {{
-      { "d3d11.cachedDynamicResources",        "a" },
-    }} },
-    { R"(\\Pharaoh\.exe$)", {{
-      { "d3d11.disableDirectImageMapping",  "True" },
-      { "dxvk.enableImplicitResolves",     "False" },
     }} },
 
 
@@ -396,7 +124,6 @@ namespace dxvk {
     }} },
     { R"(\\(GTAIV|EFLC)\.exe$)", {{
       { "d3d9.hideNvidiaGpu",               "True" },
-      { "dxgi.maxDeviceMemory",              "128" },
       { "d3d9.supportDFFormats",           "False" },
       { "d3d9.deviceLossOnFocusLoss",       "True" },
     }} },
@@ -528,7 +255,6 @@ namespace dxvk {
     { R"(\\(ShippingPC-AFEARGame|ARageMP)\.exe$)", {{
       { "d3d9.customVendorId",              "10de" },
       { "d3d9.customDeviceId",              "05E0" },
-      { "dxgi.hideNvidiaGpu",              "False" },
     }} },
     { R"(\\bf10\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
@@ -597,7 +323,6 @@ namespace dxvk {
     }} },
     { R"(\\prototypef\.exe$)", {{
       { "d3d9.hideAmdGpu",                  "True" },
-      { "dxgi.maxDeviceMemory",             "2047" },
     }} },
     { R"(\\SWTFU\.exe$)", {{
       { "d3d9.deviceLossOnFocusLoss",       "True" },
@@ -615,11 +340,6 @@ namespace dxvk {
     }} },
     { R"(\\WRC4\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
-    }} },
-    { R"(\\conviction_game\.exe$)", {{
-      { "dxgi.customVendorId",              "10de" },
-      { "dxgi.customDeviceId",              "05e0" },
-      { "dxgi.customDeviceDesc", "GeForce GTX 295" },
     }} },
     { R"(\\RaccoonCity\.exe$)", {{
       { "d3d9.textureMemory",                  "0" },
@@ -720,9 +440,6 @@ namespace dxvk {
     { R"(\\(BioDungeon|BioLab2|MineDungeon2)\.exe$)", {{
       { "d3d9.countLosableResources",      "False" },
     }} },
-    { R"(\\RRU(_demo)?\.exe$)", {{
-      { "dxvk.zeroMappedMemory",            "True" },
-    }} },
     { R"(\\TS3(W)?\.exe$)", {{
       { "d3d9.customVendorId",              "10de" },
       { "d3d9.customDeviceId",              "1080" },
@@ -730,9 +447,6 @@ namespace dxvk {
     }} },
     { R"(\\Pirates!\.exe$)", {{
       { "d3d9.countLosableResources",      "False" },
-    }} },
-    { R"(\\W40k(_gog)?\.exe$)", {{
-      { "dxvk.zeroMappedMemory",            "True" },
     }} },
     { R"(\\insurgency\.exe$)", {{
       { "d3d9.forceDrawTimeBufferUpload",   "True" },
@@ -890,18 +604,6 @@ namespace dxvk {
   };
 
 
-  const static ProfileList g_deckProfiles = {
-    { R"(\\Fallout4\.exe$)", {{
-      { "dxgi.syncInterval",                   "1" },
-      { "dxgi.maxFrameRate",                 "-60" },
-    }} },
-  };
-
-
-  const static ProfileList g_hashedProfiles = {
-  };
-
-
   const Config* findProfile(const ProfileList& profiles, const std::string& appName) {
     auto appConfig = std::find_if(profiles.begin(), profiles.end(),
       [&appName] (const std::pair<const char*, Config>& pair) {
@@ -912,28 +614,6 @@ namespace dxvk {
           Logger::err(str::format("Failed to parse regular expression: ", pair.first));
           return false;
         }
-      });
-
-    return appConfig != profiles.end()
-      ? &appConfig->second
-      : nullptr;
-  }
-
-
-  const Config* findHashedProfile(const ProfileList& profiles, const std::string& appName) {
-    if (profiles.empty())
-      return nullptr;
-
-    auto n = appName.find_last_of('\\') + 1u;
-
-    if (n >= appName.size())
-      return nullptr;
-
-    auto hash = Sha1Hash::compute(&appName[n], appName.size() - n).toString();
-
-    auto appConfig = std::find_if(profiles.begin(), profiles.end(),
-      [&hash] (const std::pair<const char*, Config>& pair) {
-        return hash == pair.first;
       });
 
     return appConfig != profiles.end()
@@ -1181,16 +861,7 @@ namespace dxvk {
 
 
   Config Config::getAppConfig(const std::string& appName) {
-    const Config* config = nullptr;
-
-    if (env::getEnvVar("SteamDeck") == "1")
-      config = findProfile(g_deckProfiles, appName);
-
-    if (!config)
-      config = findProfile(g_profiles, appName);
-
-    if (!config)
-      config = findHashedProfile(g_hashedProfiles, appName);
+    const Config* config = findProfile(g_profiles, appName);
 
     if (config) {
       Logger::info(str::format("Found built-in config:"));

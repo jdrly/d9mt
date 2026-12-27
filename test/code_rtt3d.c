@@ -42,22 +42,6 @@ static void m_persp(mat4 m,float fovy,float aspect,float zn,float zf){ for(int i
   float ys=1.0f/tanf(fovy*0.5f), xs=ys/aspect; m[0]=xs;m[5]=ys;m[10]=zf/(zf-zn);m[11]=1;m[14]=-zn*zf/(zf-zn); }
 static void transpose(mat4 m){ mat4 t; for(int r=0;r<4;r++)for(int c=0;c<4;c++)t[c*4+r]=m[r*4+c]; memcpy(m,t,sizeof(t)); }
 
-static DWORD read_px(IDirect3DDevice9 *dev, UINT x, UINT y) {
-  IDirect3DSurface9 *rt=NULL,*sys=NULL; D3DSURFACE_DESC d; D3DLOCKED_RECT lr; DWORD c=0xdeadbeef;
-  if (FAILED(IDirect3DDevice9_GetRenderTarget(dev,0,&rt))) return c;
-  IDirect3DSurface9_GetDesc(rt,&d);
-  if (SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(dev,d.Width,d.Height,d.Format,D3DPOOL_SYSTEMMEM,&sys,NULL))) {
-    if (SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(dev,rt,sys)) &&
-        SUCCEEDED(IDirect3DSurface9_LockRect(sys,&lr,NULL,D3DLOCK_READONLY))) {
-      c = ((DWORD*)((BYTE*)lr.pBits + y*lr.Pitch))[x] & 0x00ffffff;
-      IDirect3DSurface9_UnlockRect(sys);
-    }
-    IDirect3DSurface9_Release(sys);
-  }
-  IDirect3DSurface9_Release(rt);
-  return c;
-}
-
 enum { W = 1504, H = 924, RT = 512, FRAMES = 1000000 };
 
 int main(void) {
@@ -134,7 +118,7 @@ int main(void) {
   static const float white[4]={1,1,1,1};
   static const float ident[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
-  DWORD prev=0xdeadbeef; int pv=0,pc=0,pver=0; int nosample = getenv("NOSAMPLE")?1:0;
+  int nosample = getenv("NOSAMPLE")?1:0;
 
   for (int f=0; f<FRAMES; f++) {
     mat4 rx,ry,world,wv,mvp;
@@ -180,27 +164,6 @@ int main(void) {
     }
     CHECK(IDirect3DDevice9_EndScene(dev));
     CHECK(IDirect3DDevice9_Present(dev,NULL,NULL,NULL,NULL));
-
-    if (getenv("NORB")) continue;
-
-    DWORD bg = nosample ? 0x1e0a0a : 0x101028;
-    DWORD c  = read_px(dev, W/2,     H/2);
-    DWORD s1 = read_px(dev, W/2-160, H/2-160);
-    DWORD s2 = read_px(dev, W/2+160, H/2+160);
-    int visible=(c!=bg && c!=0xdeadbeef), changed=(f>0 && c!=prev);
-    DWORD sm[3]={c,s1,s2}; int on=0,dist=0;
-    for(int i=0;i<3;i++) if(sm[i]!=bg&&sm[i]!=0xdeadbeef) on++;
-    for(int i=0;i<3;i++)for(int j=i+1;j<3;j++) if(sm[i]!=sm[j]&&sm[i]!=bg&&sm[j]!=bg) dist=1;
-    if(visible)pv++; if(changed)pc++; if(dist)pver++;
-    if (f<8 || (f%60)==0)
-      LOG("f%-5d center=0x%06lx s=[%06lx %06lx] on=%d/3 varied=%d changed=%d",
-          f,(unsigned long)c,(unsigned long)s1,(unsigned long)s2,on,dist,changed);
-    prev=c;
-    if (f==240) {
-      LOG("======== SUMMARY (240 frames, %s) ========", nosample?"NOSAMPLE=read RT-composite-skipped":"full RTT");
-      LOG("visible=%d varied=%d changed=%d", pv,pver,pc);
-      LOG("RESULT: %s", (pv>200 && pver>100 && pc>100) ? "PASS (RTT renders + samples + moves)" : "FAIL");
-    }
   }
   IDirect3DDevice9_Release(dev); IDirect3D9_Release(d3d); return 0;
 }

@@ -66,9 +66,9 @@ and falls back to Compat where Metal rejects it (MSL 4.1 on macOS 26).
   `driver`, `bridge`, `air`, or `full`). Pure `docs` changes skip all C++
   compiles.
 - `build-bridge.sh` ends with a smoke test that needs reference metallibs
-  from `scripts/build-air-compiler.sh` (Homebrew `llvm@15` and a SPIRV-Cross
-  checkout in `third_party/SPIRV-Cross`). Without them the test is skipped;
-  `SMOKE=0` skips it explicitly.
+  from `scripts/build-air-compiler.sh` (LLVM 15 from `toolchains/llvm-build` or
+  Homebrew's `llvm@15`, and a SPIRV-Cross checkout in `third_party/SPIRV-Cross`). Without them
+  the test is skipped; `SMOKE=0` skips it explicitly.
 - The driver and the bridge share an ABI: always rebuild and install them
   together.
 - Two from-scratch builds of the same commit with the same toolchain give
@@ -89,7 +89,7 @@ x64 builds don't change, and releases don't include this one yet; builds of `mai
 ```bash
 export LLVM_MINGW=<llvm-mingw directory>
 ARCH=arm64ec scripts/build-driver.sh  # build/driver-arm64ec/d3d9.dll
-ARCH=arm64ec scripts/build-bridge-pe.sh  # build/bridge-arm64/d9mtmetal.dll and libd9mtmetal.a
+ARCH=arm64ec scripts/build-bridge-pe.sh  # build/bridge-arm64/d9mtmetal.dll
 scripts/build-llvm-arm64.sh           # macOS: LLVM 15.0.7 in toolchains/llvm-arm64; once, and slow
 ARCH=arm64 scripts/build-bridge.sh    # macOS: d9mtmetal.so, and d9mtmetal.dll as above
 ```

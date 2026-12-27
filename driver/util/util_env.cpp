@@ -1,6 +1,5 @@
 #include <array>
 #include <cstdlib>
-#include <filesystem>
 #include <numeric>
 
 #ifdef __linux__
@@ -32,15 +31,6 @@ namespace dxvk::env {
 #else
     const char* result = std::getenv(name);
     return result ? result : "";
-#endif
-  }
-
-
-  bool isWineVulkan() {
-#ifdef _WIN32
-    return bool(::GetModuleHandleA("winevulkan.dll"));
-#else
-    return false;
 #endif
   }
 
@@ -136,26 +126,6 @@ namespace dxvk::env {
     std::array<char, 16> posixName = {};
     dxvk::str::strlcpy(posixName.data(), name.c_str(), 16);
     ::pthread_setname_np(pthread_self(), posixName.data());
-#endif
-  }
-
-
-  bool createDirectory(const std::string& path) {
-#ifdef _WIN32
-    std::array<WCHAR, MAX_PATH + 1> widePath;
-
-    size_t length = str::transcodeString(
-      widePath.data(), widePath.size() - 1,
-      path.data(), path.size());
-
-    widePath[length] = L'\0';
-
-    if (!CreateDirectoryW(widePath.data(), nullptr))
-      return GetLastError() == ERROR_ALREADY_EXISTS;
-
-    return true;
-#else
-    return std::filesystem::is_directory(path) || std::filesystem::create_directories(path);
 #endif
   }
 

@@ -92,15 +92,6 @@ namespace dxvk {
     MtlTextureUsage    usage      = MtlTextureUsageShaderRead;
     MtlAspectMask      aspects    = MtlAspectColor;
     MtlTextureViewType viewType   = MtlTextureViewType::e2D;
-
-    bool operator == (const MtlImageViewKey& o) const {
-      return format == o.format && swizzle == o.swizzle
-          && baseMip == o.baseMip && mipCount == o.mipCount
-          && baseLayer == o.baseLayer && layerCount == o.layerCount
-          && usage == o.usage && aspects == o.aspects
-          && viewType == o.viewType;
-    }
-    bool operator != (const MtlImageViewKey& o) const { return !(*this == o); }
   };
 
   class MtlResource : public RcObject {
@@ -273,12 +264,9 @@ namespace dxvk {
       if (offset + size > m_size)
         return MtlBufferSlice();
       m_offset = offset + size;
-      m_stats.used += size;
       m_stats.allocated += size;
       return MtlBufferSlice(m_buffer, offset, size);
     }
-
-    void reset() { m_offset = 0u; m_stats.used = 0u; }
 
     // Rebinds to an idle block from a pool; contents are stale, never zeroed.
     void reuse(Rc<MtlBuffer>&& buffer, MtlDeviceSize size) {

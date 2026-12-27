@@ -107,7 +107,6 @@ Rc<Function> Program::get(Program* prev) {
 }
 
 static void iteration(uint32_t seed, uint32_t threads, bool teardownEarly) {
-  std::mt19937 rng(seed);
   auto* pool = new MtlCompileWorkers(threads);
 
   std::vector<Rc<Program>> programs;
@@ -156,8 +155,6 @@ static void iteration(uint32_t seed, uint32_t threads, bool teardownEarly) {
   } else {
     delete pool;
   }
-
-  (void)rng;
 }
 
 // A task that runs until released.

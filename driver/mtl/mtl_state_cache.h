@@ -167,11 +167,6 @@ namespace dxvk {
     /// to normal priority until the build is done.
     void boostPrewarm(MtlCompileTask* pPso);
 
-    /// Render thread: a PSO miss that can't be recorded (internal shaders).
-    void noteUnrecorded() {
-      m_unrecorded.fetch_add(1u, std::memory_order_relaxed);
-    }
-
     /// Stops the threads, writes the file and drops every reference to
     /// shaders and pipelines. Idempotent; call before the device goes away.
     void shutdown();
@@ -219,10 +214,6 @@ namespace dxvk {
       uint8_t             use = 0u;
     };
 
-    struct ShaderSlot {
-      MtlStateCacheShader*  shader = nullptr;
-    };
-
     using Clock = std::chrono::steady_clock;
 
     MtlStateCacheBackend*   m_backend;
@@ -236,7 +227,7 @@ namespace dxvk {
     dxvk::mutex                   m_mutex;
     dxvk::condition_variable      m_prewarmCond;
     statecache::PrewarmIndex      m_index;
-    std::unordered_map<statecache::ShaderRef, ShaderSlot, statecache::ShaderRefHash> m_shaders;
+    std::unordered_map<statecache::ShaderRef, MtlStateCacheShader*, statecache::ShaderRefHash> m_shaders;
     std::vector<statecache::Entry> m_failed;
     uint32_t                      m_activeJobs = 0u;
     bool                          m_indexBuilt = false;
@@ -345,13 +336,13 @@ namespace dxvk {
     void stopShaderStore();
     void intake(bool final, MissProfile* profile);
     bool ingest(Record& r);
-    bool write();
+    void write();
     void appendJournal();
     std::string journalPath() const { return m_config.file + ".journal"; }
     void logUse(bool final, const MissProfile* profile);
 
     void prewarmMain(uint32_t index);
-    bool prewarmOne(uint32_t index, const statecache::Entry& e, const ShaderSlot& vs, const ShaderSlot& ps);
+    bool prewarmOne(uint32_t index, const statecache::Entry& e, MtlStateCacheShader* vs, MtlStateCacheShader* ps);
     bool finishFunction(MtlShaderFunction* pFn);
     bool yieldToRenderThread(uint32_t index);
     void writeMarker();

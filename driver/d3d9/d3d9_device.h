@@ -730,10 +730,6 @@ namespace dxvk {
             D3D9TextureStageStateTypes Type,
             DWORD                      Value);
 
-    MtlStageMask GetEnabledShaderStages() const {
-      return m_dxvkDevice->getShaderStages();
-    }
-
     bool SupportsSWVP();
 
     bool SupportsVCacheQuery() const;

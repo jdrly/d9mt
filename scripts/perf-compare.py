@@ -95,10 +95,9 @@ def load(paths, metric):
     return vals, skipped, metric, keys_seen, clients, visible
 
 
-def pct(x, width=0):
+def pct(x):
     """A signed percentage, or n/a (the reference's median is 0: e.g. sd=0)."""
-    s = "n/a" if x is None else f"{x * 100:+.3f}%"
-    return f"{s:>{width}}" if width else s
+    return "n/a" if x is None else f"{x * 100:+.3f}%"
 
 
 def bimodal(xs):
@@ -131,15 +130,11 @@ def main():
     if len(set(a.files)) != len(a.files):
         ap.error("duplicate result file")
     vals, skipped, metric, keys_seen, clients, visible = load(a.files, a.metric)
-    def print_no_results(message):
-        print(message, file=sys.stderr)
-        sys.exit(1 if skipped["fail"] else 3)
-
     if not vals:
         avail = " ".join(sorted(k for k in keys_seen if k not in ("round", "pair", "block", "load") + META))
-        print_no_results(f"no results for metric {a.metric or ' / '.join(METRICS)}"
-                 f" (skipped: {counts(skipped)})"
-                 + (f"; keys present: {avail} (--metric)" if avail else ""))
+        invalid(f"no results for metric {a.metric or ' / '.join(METRICS)}"
+                f" (skipped: {counts(skipped)})"
+                + (f"; keys present: {avail} (--metric)" if avail else ""), skipped["fail"])
     # The metadata of the runs in the table only (a run without the metric isn't in it).
     clients, visible = ({v: {k: x for k, x in d.items() if k in vals.get(v, {})} for v, d in md.items()}
                         for md in (clients, visible))

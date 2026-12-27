@@ -1,4 +1,4 @@
-; sincos — XFAIL until AIR transcendental support lands
+; sincos
 ps_3_0
 dcl_color0 v0
 sincos r0.xy, v0.x

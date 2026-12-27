@@ -4,7 +4,6 @@
 #include "d3d9_options.h"
 
 #include "../mtl/mtl_types.h"
-#include "../mtl/mtl_format.h"
 
 #include <unordered_map>
 

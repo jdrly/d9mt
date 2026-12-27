@@ -2405,11 +2405,6 @@ namespace dxvk::backend {
     e->tracker = &m_device->submissions();
   }
 
-  void MtlContextImpl::track(Rc<MtlResource>&& resource) {
-    if (resource != nullptr)
-      m_keepAlive.push_back(std::move(resource));
-  }
-
   void MtlContextImpl::beginDebugLabel(const char*)  { }
   void MtlContextImpl::endDebugLabel()               { }
   void MtlContextImpl::insertDebugLabel(const char*) { }

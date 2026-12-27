@@ -6,8 +6,8 @@ calls. There is no Vulkan or MoltenVK layer in between.
 
 It joins DXVK's D3D9 front-end to a Metal 4 backend and a shader compiler of its own. The
 compiler turns D3D9 shader bytecode into Apple's AIR, the LLVM bitcode inside a metallib, so
-nothing compiles MSL at runtime. Metal calls cross from the game's Windows code to macOS through
-a fork of DXMT's `winemetal` bridge.
+no game shader is compiled from MSL at runtime. Metal calls cross from the game's Windows code
+to macOS through a fork of DXMT's `winemetal` bridge.
 
 Two free apps ship d9mt at a pinned commit:
 [SWTOR on Mac](https://github.com/jdrly/swtor-on-mac) and
@@ -36,38 +36,6 @@ d9mt uses Metal 4 only: MTL4 command queues, allocators, argument tables, reside
 the MTL4 compiler. It has no Metal 3 path, so it needs macOS 26 or later. Most testing has been
 on macOS 27.
 
-### Recent fixes
-
-- With 4x MSAA, an M4 drew flickering lines and specks, and turning lossless texture compression
-  off removed them. On M1 to M4 GPUs, d9mt now turns it off for multisampled textures and for
-  the textures their resolves write; the M5 keeps it. `D9MT_TEX_PFV` narrows it down for a
-  tester. [#140](https://github.com/jdrly/d9mt/pull/140)
-- On macOS 26, Metal rejected every game shader, which left the screen black after the first
-  loading screen. The AIR compiler had tagged its metallibs with macOS 27's AIR version, 2.9.
-  It now writes the AIR 2.7 its bitcode declares on macOS 26 and keeps 2.9 on macOS 27, so
-  Metal's shader caches there stay valid.
-  [#110](https://github.com/jdrly/d9mt/pull/110)
-- A DEFAULT-pool texture that the game sampled before writing it showed undefined memory. An
-  M4 decoded it as magenta icons. d9mt now binds a null texture until the first write, and a
-  player confirmed the fix on an M4 MacBook Air.
-  [#105](https://github.com/jdrly/d9mt/pull/105)
-- After a GPU hang, the game stayed frozen with its GPU context alive. Now a submitted command
-  buffer that doesn't finish within 10 s ends the game with a `D9MT-GPU-HUNG` log line and exit
-  code 0xD9D9. [#53](https://github.com/jdrly/d9mt/pull/53)
-- A per-draw vertex upload could read past the end of a vertex buffer's CPU copy and
-  page-fault. d9mt now clamps the copy from the first vertex the draw reads.
-  [#57](https://github.com/jdrly/d9mt/pull/57)
-- The GPU canary detects command buffers that the GPU dropped after a page fault and logs them
-  as `D9MT-GPU-LOST`. It now marks every presented frame, scaled and MetalFX presents included.
-  [#67](https://github.com/jdrly/d9mt/pull/67)
-
-Weak flush hints no longer submit a command buffer mid-frame in SWTOR, as upstream DXVK does on
-tiling GPUs ([#113](https://github.com/jdrly/d9mt/pull/113)): the `swtor` app profile turns it on,
-other games keep it off. Under [ADR-0007](docs/adr/0007-correctness-and-representative-performance.md),
-a change made for speed waits until it shows a representative gain, a comparable before/after
-game session and identical rendering on other Mac generations, a slower and a
-fanless one among them.
-
 ### Known issues
 
 - d9mt's bridge replaces the Wine engine's `winemetal`, which DXMT also uses for D3D10 and
@@ -84,9 +52,7 @@ fanless one among them.
 - d9mt ignores `SetGammaRamp`, so brightness sliders that use it do nothing.
 - On GPUs before Apple10 (M1–M4), d9mt ignores a sampler's `D3DSAMP_MIPMAPLODBIAS`: their Metal
   samplers have no LOD bias. Apple10 GPUs (M5) apply it (`D9MT_SAMPLER_LOD_BIAS`).
-- Code review found these unimplemented or unverified: instance divisors above 1, indexed
-  triangle fans and stride-0 vertex streams. d9mt rejects hardware vertex shaders that address
-  more than 256 float constants, as DXVK does.
+- d9mt rejects hardware vertex shaders that address more than 256 float constants, as DXVK does.
 
 ## How it works
 
@@ -145,23 +111,6 @@ sequenceDiagram
   ret->>ret: SubmissionTracker retires what the serial used
   cs->>cs: checkCanaries() logs D9MT-GPU-LOST for a completed serial without its mark
   Note over cs,gpu: a wait on a submitted serial that stays unsignalled for 10 s calls SubmissionTracker hung(), which logs D9MT-GPU-HUNG and exits with 0xD9D9
-```
-
-The same stack as text:
-
-```
-YourGame.exe   32- or 64-bit Windows PE, x86 code under Rosetta 2
-   │  loads
-   ▼
-d3d9.dll       this project, mingw PE: DXVK's D3D9 front-end + d9mt's Metal 4 backend
-   │           shader bytecode → dxbc-spirv IR, serialized for the bridge
-   ▼
-winemetal.dll  this project, fork of DXMT's bridge, PE side, Wine builtin
-   │  Wine unix call
-   ▼
-winemetal.so   this project, x86_64 Mach-O on Wine's unix side:
-               IR → AIR (LLVM 15 bitcode) → metallib, shader and pipeline caches,
-               Metal 4 command path  ──►  Metal  ──►  CAMetalLayer
 ```
 
 The front-end in `driver/d3d9` is DXVK's D3D9 code with Vulkan removed. It tracks all D3D9
@@ -290,13 +239,6 @@ cadence alone, set [`D9MT_PRESENT_TRACE=1`](docs/configuration.md#present-trace)
 For an on-screen readout that appears in recordings, set `D9MT_OVERLAY=1`.
 The [performance overlay](docs/configuration.md#performance-overlay) is off by default.
 
-| Variable | Setting |
-|---|---|
-| `D9MT_OVERLAY` | Choose any of `fps,frametime,gpu,draws,cpu,switches,version`. Both `1` and `full` select `fps,frametime,draws,version`. |
-| `D9MT_OVERLAY_POS` | One of nine anchors, default `top-left`. Both `bottom-right` and `bottomright` work. |
-| `D9MT_OVERLAY_OFFSET` | Signed `x,y` in points, default `0,0`. Try `-12,12` from the top right. |
-| `D9MT_OVERLAY_SCALE` | Text scale from `0.5` to `4`, default `1`. |
-
 ## Tests
 
 The hash suite is the correctness gate of every pull request. It runs the D3D9 test programs
@@ -309,7 +251,7 @@ Metal 4 and a Wine engine.
 The native unit tests need no Wine and no GPU:
 
 ```bash
-scripts/run-native-tests.sh   # the 15 host clang++ tests in test/native/
+scripts/run-native-tests.sh   # the host tests in test/native/
 scripts/test-upload-copy.sh   # UploadPerDrawData's clamp and copy under ASan/UBSan
 ```
 

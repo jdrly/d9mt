@@ -50,11 +50,7 @@ namespace dxvk {
     struct Data {
       size_t size = 0u;
 
-      #ifdef DXVK_USE_UNMAPPABLE_MEMORY
       HANDLE mapping = INVALID_HANDLE_VALUE;
-      #else
-      void* memory = nullptr;
-      #endif
     };
 
     Data m_data;
@@ -125,7 +121,6 @@ namespace dxvk {
     std::atomic<uint64_t> m_memoryMapped = { 0u };
 
     std::vector<ChunkInfo>  m_chunks;
-    std::vector<PageInfo>   m_pageInfo;
     std::vector<AllocInfo>  m_allocations;
     std::vector<int32_t>    m_freeList;
 

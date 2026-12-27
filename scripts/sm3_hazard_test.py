@@ -94,13 +94,11 @@ def targeted():
 
 # --- independent scan of the assembly text ------------------------------------
 
-USAGES = ['position', 'blendweight', 'blendindices', 'normal', 'psize', 'texcoord', 'tangent',
-          'binormal', 'tessfactor', 'positiont', 'color', 'fog', 'depth', 'sample']
 REG = re.compile(r'^-?!?(?:1-)?(vPos|vFace|oC|oDepth|[a-zA-Z])(\d*)(\[[^\]]*\])?')
 
 
-def mask_str(m, omit_full=True):
-    return '' if (m == 'xyzw' and omit_full) else '.' + m
+def mask_str(m):
+    return '' if m == 'xyzw' else '.' + m
 
 
 def scan(text):

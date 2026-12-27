@@ -46,7 +46,7 @@
 //               of those, with a command buffer submit (DXVK's flush rule,
 //               queries, waits), else a copy/blit/resolve, else a clear in
 //               between; the rest ended on a view change (read-only depth,
-//               sRGB) or a vertex fence. splitMiB: the bytes they load.
+//               sRGB), a vertex fence, an image init or a folded resolve. splitMiB: the bytes they load.
 //   carried     per frame, deferrable flushes that kept the open pass (G1,
 //               docs/g1-early-commit.md; the work before it is committed, if any);
 //               carryRefused: ... that the backlog gate refused (the GPU had caught up);
@@ -82,7 +82,7 @@
 //               spec data's
 //   splitMiBSubmit/Xfer/Clear/Other   per frame (#80): splitMiB by the reason the split's
 //               previous pass ended, as split= is classified (splitSubmit, splitXfer,
-//               splitClear, else Other: a view change or a vertex fence). The four add up to
+//               splitClear, else Other, the rest). The four add up to
 //               splitMiB (each rounded on its own).
 //   clrOpen     per frame (#127): full-surface clears (D3D9 Clear, ColorFill) that ended an open
 //               pass (any pass, the target's or not); the clear then folds or gets its own pass

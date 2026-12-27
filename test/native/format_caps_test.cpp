@@ -2,7 +2,6 @@
 // CheckDeviceFormat, supportsFormat and BindSampler's key, cut out of the driver by
 // format_caps_extract.py. scripts/run-native-tests.sh builds and runs it.
 #include "../../driver/mtl/mtl_types.h"
-#include "../../driver/mtl/mtl_format.h"
 
 #include <algorithm>
 #include <cstdint>

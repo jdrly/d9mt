@@ -41,9 +41,10 @@ This table is the status source of truth. Update both it and the ADR's frontmatt
 | [0008](0008-tuned-for-swtor-behind-an-app-profile.md) | Game-specific tuning goes behind an app profile, and every other game keeps the generic path | `accepted` |
 | [0009](0009-reorder-shadow-visits-with-lazy-renaming.md) | Reorder drawing shadow visits ahead of the open scene pass with lazy shadow-map renaming | `deprecated` |
 | [0010](0010-swg-app-profile.md) | SWGL gets its own `swg` app profile, and every tuning change targets a proven root cause | `accepted` |
+| [0011](0011-metal-4-only.md) | d9mt runs on Metal 4 only, and unused DXMT code may be deleted | `accepted` |
 
 ## Candidates
 
-Recorded elsewhere and worth an ADR once someone needs the reasoning: Metal 4 only, no Metal 3 path
-(README, *Status*); d9mt's own AIR compiler instead of MSL at runtime (README). Their rationale is
-only partly written down (`docs/dev-notes/`, historical).
+Recorded elsewhere and worth an ADR once someone needs the reasoning: d9mt's own AIR compiler
+instead of MSL at runtime (README). Its rationale is only partly written down (`docs/dev-notes/`,
+historical).

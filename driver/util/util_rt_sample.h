@@ -287,10 +287,8 @@ namespace dxvk::rtsample {
       if (counts[i] != 0u)
         rows.emplace_back(counts[i], i);
     }
-    for (size_t i = 1u; i < rows.size(); i++) {
-      for (size_t j = i; j > 0u && rows[j - 1u].first < rows[j].first; j--)
-        std::swap(rows[j - 1u], rows[j]);
-    }
+    std::stable_sort(rows.begin(), rows.end(),
+      [] (const auto& a, const auto& b) { return a.first > b.first; });
     return rows;
   }
 

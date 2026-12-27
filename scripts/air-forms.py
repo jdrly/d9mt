@@ -12,9 +12,8 @@
       <corpus dir>/*.ll: optional, every SM3 corpus shader's bitcode, whose air.* declarations
       must all be inventory forms.
       Fails when a fixture doesn't declare its form, when a form's normalized declaration differs
-      from Apple's, when Apple's group lacks the form (unless apple-unmatched), or when any fixture
-      or corpus shader declares an air.* function the inventory doesn't list. Prints one line per
-      form and lists the apple-unmatched ones for review.
+      from Apple's, when Apple's group lacks the form, or when any fixture or corpus shader
+      declares an air.* function the inventory doesn't list. Prints one line per form.
 
 Normalization (both sides): named struct types compare by name; attribute groups (#N),
 local_unnamed_addr and the parameter attributes nocapture and readonly are dropped; return and
@@ -37,16 +36,12 @@ def load_inventory(path):
             continue
         kind, rest = line.split(None, 1)
         if kind == 'form':
-            unmatched = None
-            if 'apple-unmatched:' in rest:
-                rest, unmatched = rest.split('apple-unmatched:', 1)
-                unmatched = unmatched.strip()
             tok = rest.split()
             name, fixtures = tok[0], [t for t in tok[1:] if t.startswith(('ir:', 'sm3:'))]
             groups = [t for t in tok[1:] if not t.startswith(('ir:', 'sm3:'))]
             if not fixtures or len(groups) != 1:
                 sys.exit('%s:%d: a form needs fixtures and one apple group' % (path, n))
-            forms[name] = {'fixtures': fixtures, 'group': groups[0], 'unmatched': unmatched}
+            forms[name] = {'fixtures': fixtures, 'group': groups[0]}
         elif kind == 'site':
             m = re.match(r'"([^"]+)"\s+(.*)$', rest)
             sites[m.group(1)] = m.group(2).split()
@@ -127,7 +122,7 @@ def cmd_groups(inv):
 
 def cmd_compare(inv, target, ours, apple, corpus=None):
     forms, _, _ = load_inventory(inv)
-    fail, unmatched = 0, []
+    fail = 0
     cache = {}
 
     def decls(path):
@@ -150,10 +145,7 @@ def cmd_compare(inv, target, ours, apple, corpus=None):
             elif d[name] != ours_decl:
                 errs.append('%s declares it differently: %s' % (fx, d[name]))
         a = decls(os.path.join(apple, '%s.ll' % f['group']))
-        if f['unmatched']:
-            unmatched.append('%s (%s)' % (name, f['unmatched']))
-            note = 'apple-unmatched, review: %s' % f['unmatched']
-        elif a is None:
+        if a is None:
             errs.append('Apple rejected group %s' % f['group'])
         elif name not in a:
             errs.append("Apple's group %s doesn't declare it" % f['group'])
@@ -163,7 +155,7 @@ def cmd_compare(inv, target, ours, apple, corpus=None):
             fail = 1
             print('%-44s FAIL [%s] %s' % (name, target, '; '.join(errs)))
         else:
-            print('%-44s PASS [%s] %s' % (name, target, note if f['unmatched'] else ours_decl))
+            print('%-44s PASS [%s] %s' % (name, target, ours_decl))
     # nothing outside the inventory
     seen = {}
     for path in sorted(glob.glob(os.path.join(ours, '*.ll'))
@@ -173,8 +165,6 @@ def cmd_compare(inv, target, ours, apple, corpus=None):
     for n in sorted(set(seen) - set(forms)):
         fail = 1
         print('%-44s FAIL [%s] declared by %s but not in the inventory' % (n, target, seen[n]))
-    if unmatched:
-        print('apple-unmatched, for review: %s' % ', '.join(unmatched))
     return fail
 
 

@@ -301,8 +301,6 @@ WORK="$T/failed-report" DIRTY_CHECK=0 bash "$ABBA" --native \
 if [ "$?" = 1 ] && grep -q '2 failed run(s)' "$T/failed-report.out"; then
   ok "wrapper preserves failed-run status 1"
 else bad "wrapper failed-run status"; fi
-if python3 "$V2/scripts/test-perf-compare.py"; then ok "synthetic comparison cases"
-else bad "synthetic comparison cases"; fi
 
 [ "$fail" = 0 ] && echo "test-perf-abba: all passed ($ABBA)" || echo "test-perf-abba: $fail FAILED ($ABBA)"
 [ "$fail" = 0 ]

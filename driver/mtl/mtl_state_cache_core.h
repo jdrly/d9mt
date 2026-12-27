@@ -181,8 +181,6 @@ namespace dxvk::statecache {
     /// sessionsUsed 1, an existing one noteUse(). True if inserted.
     bool use(const Entry& e, uint32_t session);
 
-    bool erase(const Entry& e);
-
     /// The stored entry with e's identity (merged counters), or null.
     const Entry* get(const Entry& e) const;
 
@@ -277,8 +275,6 @@ namespace dxvk::statecache {
     /// Records the shader; appends newly ready entries to the queue.
     /// Returns how many became ready.
     uint32_t announce(const ShaderRef& ref);
-
-    bool announced(const ShaderRef& ref) const { return m_announced.count(ref) != 0u; }
 
     /// Next ready entry by priority; false if none.
     bool pop(Entry& out);

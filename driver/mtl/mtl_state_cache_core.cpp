@@ -212,7 +212,7 @@ namespace dxvk::statecache {
 
   std::vector<uint8_t> serialize(const std::vector<Entry>& entries,
                                  uint64_t keySignature, uint32_t session) {
-    std::vector<uint8_t> out(HeaderSize + entries.size() * EntrySize, uint8_t(0u));
+    std::vector<uint8_t> out(HeaderSize, uint8_t(0u));
 
     std::memcpy(out.data(), Magic, sizeof(Magic));
     put<uint32_t>(out, 8u,  FormatVersion);
@@ -223,11 +223,7 @@ namespace dxvk::statecache {
     put<uint32_t>(out, 32u, session);
     put<uint64_t>(out, CheckedHeader, fnv1a(out.data(), CheckedHeader));
 
-    for (size_t i = 0u; i < entries.size(); i++) {
-      const size_t offset = HeaderSize + i * EntrySize;
-      put<uint64_t>(out, offset, fnv1a(&entries[i], sizeof(Entry)));
-      std::memcpy(out.data() + offset + 8u, &entries[i], sizeof(Entry));
-    }
+    appendRecords(out, entries);
 
     return out;
   }
@@ -388,17 +384,6 @@ namespace dxvk::statecache {
   }
 
 
-  bool Database::erase(const Entry& e) {
-    const int32_t i = find(e, identityHash(e));
-    if (i < 0)
-      return false;
-
-    m_entries.erase(m_entries.begin() + i);
-    rebuildIndex();
-    return true;
-  }
-
-
   bool Database::eraseUnlessUsedIn(const Entry& e, uint32_t session) {
     const int32_t i = find(e, identityHash(e));
     if (i < 0 || m_entries[uint32_t(i)].lastSession == session)
@@ -475,14 +460,8 @@ namespace dxvk::statecache {
   }
 
 
-  std::vector<ShaderRef> shadersByUse(const std::vector<Entry>& entries) {
-    std::vector<const Entry*> order;
-    order.reserve(entries.size());
-    for (const Entry& e : entries)
-      order.push_back(&e);
-    std::stable_sort(order.begin(), order.end(),
-      [] (const Entry* a, const Entry* b) { return moreRecentlyUsed(*a, *b); });
-
+  /// The entries' D3D9 shaders, each once, in order, VS before PS.
+  static std::vector<ShaderRef> uniqueD3D9Shaders(const std::vector<const Entry*>& order) {
     std::vector<ShaderRef> out;
     std::unordered_set<ShaderRef, ShaderRefHash> seen;
     for (const Entry* e : order) {
@@ -492,6 +471,18 @@ namespace dxvk::statecache {
       }
     }
     return out;
+  }
+
+
+  std::vector<ShaderRef> shadersByUse(const std::vector<Entry>& entries) {
+    std::vector<const Entry*> order;
+    order.reserve(entries.size());
+    for (const Entry& e : entries)
+      order.push_back(&e);
+    std::stable_sort(order.begin(), order.end(),
+      [] (const Entry* a, const Entry* b) { return moreRecentlyUsed(*a, *b); });
+
+    return uniqueD3D9Shaders(order);
   }
 
 
@@ -505,15 +496,7 @@ namespace dxvk::statecache {
     std::stable_sort(order.begin(), order.end(),
       [] (const Entry* a, const Entry* b) { return lowerPriority(*b, *a); });
 
-    std::vector<ShaderRef> out;
-    std::unordered_set<ShaderRef, ShaderRefHash> seen;
-    for (const Entry* e : order) {
-      for (const ShaderRef& ref : { vsRef(*e), psRef(*e) }) {
-        if (ref.origin == uint8_t(Origin::D3D9) && seen.insert(ref).second)
-          out.push_back(ref);
-      }
-    }
-    return out;
+    return uniqueD3D9Shaders(order);
   }
 
 

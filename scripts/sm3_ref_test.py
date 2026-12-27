@@ -195,6 +195,14 @@ def pred_mask(pred, comps):
     return [c for c in comps if PRED[c] == want]
 
 
+def pass_through(stage, code):
+    """The shader pair that runs code on its two inputs in the given stage and returns r2."""
+    if stage == 'ps':
+        return VS_PASS2, 'ps_3_0\ndcl_texcoord0 v0\ndcl_texcoord1 v1\n' + '\n'.join(code) + '\nmov oC0, r2\n'
+    return ('vs_3_0\ndcl_position v0\ndcl_texcoord0 v1\ndcl_texcoord1 v2\ndcl_position o0\n'
+            'dcl_texcoord0 o1\n' + '\n'.join(code) + '\nmov o0, v0\nmov o1, r2\n'), PS_PASS1
+
+
 def crs_case(stage, mask, pred='', sat=False, pp=False, mods=('', ''), sws=('xyzw', 'xyzw'),
              values='i', source='input', legacy=False):
     a, b, ulps = VALUES[values]
@@ -210,13 +218,7 @@ def crs_case(stage, mask, pred='', sat=False, pp=False, mods=('', ''), sws=('xyz
     op = 'crs' + ('_sat' if sat else '') + ('_pp' if pp else '')
     code += ['%s%s r2.%s, %s, %s' % (pred, op, mask, src_text('r0', mods[0], sws[0]),
                                        src_text('r1', mods[1], sws[1]))]
-    if stage == 'ps':
-        vs = VS_PASS2
-        ps = 'ps_3_0\ndcl_texcoord0 v0\ndcl_texcoord1 v1\n' + '\n'.join(code) + '\nmov oC0, r2\n'
-    else:
-        vs = ('vs_3_0\ndcl_position v0\ndcl_texcoord0 v1\ndcl_texcoord1 v2\ndcl_position o0\n'
-              'dcl_texcoord0 o1\n' + '\n'.join(code) + '\nmov o0, v0\nmov o1, r2\n')
-        ps = PS_PASS1
+    vs, ps = pass_through(stage, code)
     sa = apply_mod(swz(a, sws[0]), mods[0])
     sb = apply_mod(swz(b, sws[1]), mods[1])
     res = crs(sa, sb, legacy)
@@ -225,9 +227,9 @@ def crs_case(stage, mask, pred='', sat=False, pp=False, mods=('', ''), sws=('xyz
     out = list(INIT)
     for c in pred_mask(pred, [c for c in mask_set(mask) if c < 3]):
         out[c] = res[c]
-    name = 'crs_%s_%s_%s%s%s%s_%s%s_%s_%s_%s' % (
+    name = 'crs_%s_%s_%s%s%s_%s%s_%s_%s_%s' % (
         stage, mask, {'': 'np', '(p0) ': 'p', '(!p0) ': 'np0', '(p0.y) ': 'py'}[pred],
-        '_sat' if sat else '', '_pp' if pp else '', '', mods[0] or 'id', mods[1] or 'id',
+        '_sat' if sat else '', '_pp' if pp else '', mods[0] or 'id', mods[1] or 'id',
         sws[0] + sws[1] if sws != ('xyzw', 'xyzw') else 'swid', values, source)
     return Case(name, vs, ps, ELEMS3, POS + a + b, expect_rt(out), ulps)
 
@@ -246,13 +248,7 @@ def setp_case(stage, mask, cmp, neg=False, sw='xyzw'):
             'setp_%s p0.%s, %s, r1' % (cmp, mask, src_text('r0', '', sw)),
             'mov r2, c0',
             '%s mov r2, c5' % ('(!p0)' if neg else '(p0)')]
-    if stage == 'ps':
-        vs = VS_PASS2
-        ps = 'ps_3_0\ndcl_texcoord0 v0\ndcl_texcoord1 v1\n' + '\n'.join(code) + '\nmov oC0, r2\n'
-    else:
-        vs = ('vs_3_0\ndcl_position v0\ndcl_texcoord0 v1\ndcl_texcoord1 v2\ndcl_position o0\n'
-              'dcl_texcoord0 o1\n' + '\n'.join(code) + '\nmov o0, v0\nmov o1, r2\n')
-        ps = PS_PASS1
+    vs, ps = pass_through(stage, code)
     a = swz(SETP_A, sw)
     p = [CMP[cmp](a[c], SETP_B[c]) if c in mask_set(mask) else True for c in range(4)]
     out = [1.0 if (x != neg) else 0.0 for x in p]
@@ -337,10 +333,10 @@ def vs_out_cases():
     cases = []
     val = [1.0, 2.0, 3.0, 6.0]
 
-    def case(name, dcls, body, sems, outs, corner=None, extra_defs=''):
+    def case(name, dcls, body, sems, outs, corner=None):
         vs = ('vs_3_0\ndcl_position v0\ndcl_position o0\n'
               + ''.join('dcl_%s %s%s\n' % (s, r, '.' + m if m else '') for s, r, m in dcls)
-              + def_line('c0', val) + '\n' + def_line('c1', [7, 8, 9, 10]) + '\n' + extra_defs
+              + def_line('c0', val) + '\n' + def_line('c1', [7, 8, 9, 10]) + '\n'
               + 'mov o0, v0\n' + body)
         ps = ('ps_3_0\n' + ''.join('dcl_%s v%d\n' % (s, i) for i, s in enumerate(sems))
               + ''.join('mov oC%d, v%d\n' % (i, i) for i in range(len(sems))))
@@ -421,14 +417,11 @@ def vs_in_cases():
 
 def pin_cases():
     """The dxbc-spirv 76236b82 pin (PR "dxbc-spirv pin"), all named pin_*:
-    - pin_fix_*: fixes that fail on the old pin c5c1a5b9 and must pass now: an unpacked v[aL]
-      over two registers and every component (1005c5f), and the two assert paths a loop or
-      block made unreachable takes (dcd27e1, fcfbee3; witnesses, which may also pass on the old
-      pin if an earlier fold hides the pattern: the night records which).
+    - pin_fix_*: upstream's fixes: an unpacked v[aL] over two registers and every component
+      (1005c5f), and the two assert paths a loop or block made unreachable takes (dcd27e1,
+      fcfbee3).
     - pin_pred_*: the predicate truth table, if p0 / if !p0 / breakp p0 / breakp !p0, each with
-      the predicate true (_t) and false (_f). The old pin rejects all of them; 76236b82 without
-      patch 0003 must get if !p0 wrong and abort on breakp p0, and pass if p0 and breakp !p0
-      (the controls); with 0003 all eight pass.
+      the predicate true (_t) and false (_f); if !p0 and breakp p0 need patches/dxbc-spirv 0003.
     - pin_sz_*: the signed-zero gate of ConditionPass (76236b8): x == +0.0 and x == -0.0 are
       both true at x = 0, but distinct constants make the pass judge them exclusive. Nested
       predication (select in select) and nested if_eq, at x = +0, -0 (both true: 1) and 1
@@ -436,10 +429,10 @@ def pin_cases():
     cases = []
     z4, o4 = [0.0] * 4, [1.0] * 4
 
-    def ps_case(name, body, a=z4, b=o4, want=None):
+    def ps_case(name, body, a=z4, want=None):
         ps = ('ps_3_0\ndcl_texcoord0 v0\ndcl_texcoord1 v1\n' + def_line('c0', z4) + '\n'
               + def_line('c1', o4) + '\ndefi i0, 4, 0, 1, 0\nmov r0, c0\n' + body + 'mov oC0, r0\n')
-        cases.append(Case('pin_' + name, VS_PASS2, ps, ELEMS3, POS + list(a) + list(b), expect_rt(want)))
+        cases.append(Case('pin_' + name, VS_PASS2, ps, ELEMS3, POS + list(a) + o4, expect_rt(want)))
 
     # 1005c5f: relative input reads of unpacked registers, PS and VS
     dcls = [('texcoord0', 'v0', ''), ('texcoord1', 'v1', '')]
@@ -572,11 +565,9 @@ def corpus_cases(d, tag='c0'):
                 l = 'mov o0, v0'
             keep.append(l)
         text = '\n'.join(keep) + '\n'
-        usage = {'position': 0, 'blendweight': 1, 'normal': 3, 'texcoord': 5, 'tangent': 6,
-                 'binormal': 7, 'color': 10}
         elems, data = [], []
         for i, (u, idx, reg) in enumerate(sorted(decl, key=lambda x: x[2])):
-            elems.append((usage[u], idx, T_F4, 16 * i))
+            elems.append((sm3_corpus.USAGE[u], idx, T_F4, 16 * i))
             data += POS if u == 'position' else [0.5 + reg, -1.25 * reg, 2.0 - reg, 0.75 * reg]
         for k in range(0, len(outs), 4):
             sems = outs[k:k + 4]
@@ -588,9 +579,6 @@ def corpus_cases(d, tag='c0'):
 
 
 # --- runner ----------------------------------------------------------------------
-
-REL_STORE_TOKENS = None
-
 
 def assemble(text):
     """sm3_corpus.assemble, plus "REL_STORE" = mov o[aL + 1], c0 (the corpus

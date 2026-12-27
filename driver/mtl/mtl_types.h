@@ -31,10 +31,6 @@ namespace dxvk {
   constexpr MtlStageMask MtlStageVertex   = 1u << 0;
   constexpr MtlStageMask MtlStageFragment = 1u << 1;
 
-  enum class MtlPipeline : uint32_t {
-    Graphics = 0,
-  };
-
   enum class MtlIndexType : uint32_t {
     Uint16 = 0,
     Uint32 = 1,
@@ -225,11 +221,6 @@ namespace dxvk {
     MtlSwizzle g = MtlSwizzle::Green;
     MtlSwizzle b = MtlSwizzle::Blue;
     MtlSwizzle a = MtlSwizzle::Alpha;
-
-    bool operator == (const MtlSwizzleChannels& o) const {
-      return r == o.r && g == o.g && b == o.b && a == o.a;
-    }
-    bool operator != (const MtlSwizzleChannels& o) const { return !(*this == o); }
   };
 
   struct MtlOrigin {
@@ -396,8 +387,6 @@ namespace dxvk {
     union {
       struct { float r, g, b, a; };
       float    float32[4];
-      uint32_t uint32[4];
-      int32_t  int32[4];
     };
     MtlColor4() : r(0.0f), g(0.0f), b(0.0f), a(0.0f) { }
     MtlColor4(float R, float G, float B, float A) : r(R), g(G), b(B), a(A) { }
@@ -458,7 +447,6 @@ namespace dxvk {
   };
 
   using MtlBarrierScope = uint32_t;
-  constexpr MtlBarrierScope MtlScopeBuffers    = 1u << 0;
   constexpr MtlBarrierScope MtlScopeTextures   = 1u << 1;
   constexpr MtlBarrierScope MtlScopeRenderTgt  = 1u << 2;
 
@@ -468,13 +456,10 @@ namespace dxvk {
   constexpr MtlTextureUsage MtlTextureUsageShaderRead   = 1u << 0;
   constexpr MtlTextureUsage MtlTextureUsageShaderWrite  = 1u << 1;
   constexpr MtlTextureUsage MtlTextureUsageRenderTarget = 1u << 2;
-  constexpr MtlTextureUsage MtlTextureUsagePixelView    = 1u << 3;
 
   namespace screen { class Delivery; class PresentTrace; }
 
   struct MtlPresenterSync {
-    MtlObjectHandle acquire = MtlNullHandle;
-    MtlObjectHandle release = MtlNullHandle;
     MtlObjectHandle drawable = MtlNullHandle;
     uint64_t        frameId = 0;
     double          minDuration = 0.0;
@@ -529,9 +514,7 @@ namespace dxvk {
     e2D        = 1u,
     e3D        = 2u,
     eCube      = 3u,
-    e1DArray   = 4u,
     e2DArray   = 5u,
-    eCubeArray = 6u,
   };
 
   struct MtlExtent3D {
@@ -593,7 +576,6 @@ namespace dxvk {
 
   struct MtlStagingBufferStats {
     uint64_t allocated = 0u;
-    uint64_t used      = 0u;
   };
 
   enum class MtlGpuVendor : uint32_t {
@@ -606,8 +588,6 @@ namespace dxvk {
     char         name[256]        = { };
     uint64_t     maxBufferLength  = 0u;
     uint32_t     maxTextureSize2D = 16384u;
-    uint32_t     maxAnisotropy    = 16u;
-    bool         supportsBCFormats = true;
     MtlGpuVendor vendor           = MtlGpuVendor::Amd;
     uint32_t     deviceId         = 0x73df;
     uint32_t     maxSampleCount   = 8u;

@@ -23,8 +23,7 @@
 # Before it touches anything it proves that the checkout is exactly HEAD plus
 # those patches (comparing git trees in a scratch index); a checkout with any
 # other local change is left as it is and the script fails. A checkout
-# patched without a record (an older version of this script) is recognized
-# when it holds the current patches or a leading part of them.
+# without a record is recognized when it holds the current patches.
 set -euo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 URL="${DXBC_SPIRV_URL:-https://github.com/doitsujin/dxbc-spirv.git}"
@@ -161,8 +160,7 @@ if [ "$FRESH" = 0 ]; then
   fi
 
   # Find which patches the checkout holds: it must be exactly HEAD plus
-  # them, nothing else, before anything is touched. First the recorded
-  # set, else (older script, no record) the current set or a leading part.
+  # the recorded set, nothing else, before anything is touched.
   APPLIED=()
   if [ "$WT" != "$(git -C "$DST" rev-parse 'HEAD^{tree}')" ]; then
     if [ -f "$STAMP/order" ]; then
@@ -170,16 +168,8 @@ if [ "$FRESH" = 0 ]; then
       [ "$(patched_tree "$SCRATCH/check" HEAD "${APPLIED[@]}" || true)" = "$WT" ] || APPLIED=()
     fi
     if [ "${#APPLIED[@]}" -eq 0 ]; then
-      for ((n = ${#PATCHES[@]}; n > 0; n--)); do
-        if [ "$(patched_tree "$SCRATCH/check" HEAD "${PATCHES[@]:0:n}" || true)" = "$WT" ]; then
-          APPLIED=("${PATCHES[@]:0:n}")
-          break
-        fi
-      done
-    fi
-    if [ "${#APPLIED[@]}" -eq 0 ]; then
-      echo "FATAL: $DST has local changes that aren't the patches this script applied" >&2
-      echo "       (or patches/dxbc-spirv); nothing done. Inspect: git -C $DST diff;" >&2
+      echo "FATAL: $DST has local changes that aren't the patches this script applied;" >&2
+      echo "       nothing done. Inspect: git -C $DST diff;" >&2
       echo "       start over: git -C $DST checkout -- ." >&2
       exit 1
     fi

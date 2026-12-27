@@ -1,7 +1,5 @@
 #include "d3d9_util.h"
 
-#include "../util/util_win32_compat.h"
-
 #include <atomic>
 
 namespace dxvk {

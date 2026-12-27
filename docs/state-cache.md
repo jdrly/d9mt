@@ -1,7 +1,6 @@
 # Pipeline state cache (design, issue #10)
 
-Status: implemented on `feat/state-cache` (phase 2). §12 has the
-measurements. The design below is updated to match the code.
+Status: implemented; §12 has the measurements. The design below matches the code.
 
 The goal: record the render pipelines (PSOs) a game used and rebuild them in the
 background in later sessions, before a draw needs them. That should hold after a
@@ -17,9 +16,9 @@ the flow, and the expected gains.
 (CS) thread blocks on a compile task. A wait starts in three places:
 
 1. **Shader functions** in `MtlContextImpl::resolvePso`
-   (`driver/backend/mtl_context_transfer.cpp`, ~line 119): the bound VS or PS
+   (`driver/backend/mtl_context_transfer.cpp`): the bound VS or PS
    function (SM3 → IR → AIR → `MTLLibrary`) is still compiling.
-2. **PSOs** in `MtlContextImpl::resolvePsoPatches` (same file, ~line 276).
+2. **PSOs** in `MtlContextImpl::resolvePsoPatches` (same file).
    - `RenderPsoCache::get` submits a missed PSO as an urgent task and returns
      at once.
    - The bind is patched in when the command chunk is encoded, and the render
@@ -30,9 +29,9 @@ the flow, and the expected gains.
 
 Every PSO build calls `MTL4Compiler newRenderPipelineStateWithDescriptor:` with
 the session's archives as `lookupArchives`. The build runs under `g_pso_lock`
-shared (`bridge/unix/winemetal_unix.c` ~6797). Every 256 successful builds,
+shared (`bridge/unix/winemetal_unix.c`). Every 256 successful builds,
 archive hits included, the build that hits the count flushes the serializer
-while holding `g_pso_lock` exclusively (`pso_note_compiled`, ~6312).
+while holding `g_pso_lock` exclusively (`pso_note_compiled`).
 
 ### 1.2 What the session logs show
 
@@ -99,7 +98,7 @@ Findings:
 | Scenario | Today | With the state cache |
 |---|---|---|
 | **(a) Warm** (AIR warm, archives hold the session's PSOs) | ~0.45 ms × ~350 hit builds ≈ 150 ms of render-thread wait (≈ 110 ms in the world). Plus in-world cold builds for content that dropped out of the archives (1529: 3, ≈ 0.6 s; dev2: 10, ≈ 1 s). Plus the 0.5–0.67 s flush stall in the world. | The hit builds run in the background during login; the draw finds a finished PSO, so ≈ 0 ms. Previously seen content is rebuilt in the background. The 256th build now happens during the prewarm at startup, so the flush stall leaves the world (it can still delay a character-select draw that builds at that moment). The gain is small but real: ≈ 0.1–0.2 s of small waits plus moving one 0.5 s stall. |
-| **(b) Bridge update, AIR codegen output unchanged** (only `LC_UUID` changed) | AIR cache cold: 1925 shaders recompile on the workers during the first seconds (cold AIR cost to be measured, phase 2). PSO archives should still hit: the archive directory isn't keyed by `LC_UUID`, and identical metallib bytes give identical function hashes. This is inferred, and phase 2 verifies it. | Same shader cost (the existing prefetch already compiles every shader at creation). PSO side as in (a). |
+| **(b) Bridge update, AIR codegen output unchanged** | As in (a): the AIR cache and the PSO archives are keyed on the AIR codegen id ([ADR-0006](adr/0006-air-cache-keyed-on-codegen.md)), so both stay valid. | As in (a). |
 | **(b') Bridge update that changes the AIR bytes** (codegen fix, new flags), or **macOS update** (the `os-<build>-…` archive directory is wiped; since 0.1.8 a new AIR codegen or AIR target wipes it too) | Every PSO is cold: ~350 builds × 20–220 ms (dev4 mean ≈ 51 ms for ≥ 20 ms builds), ≈ 250 of them in the world. That is several seconds of render-thread wait spread over the first minutes: dev4 had 1.8 s with only 34 cold builds. Estimate: 5–15 s. | The prewarm starts at ≈ 2 s (shaders created and their functions compiled), ordered by first use in earlier sessions, ≈ 50–60 ms per PSO. With 2 prewarm threads ≈ 350 PSOs take ≈ 10 s, so the character-select set is ready around s 10 and the world set before s 21. Expected in-world compile waits: near zero (first-time-ever content excepted). |
 | **(c) Archive eviction** (content last seen more than 8 sessions ago) | Those PSOs are cold builds (20–220 ms each) in the world. | Every recorded PSO is rebuilt each session, cheaply as an archive hit while one exists, and captured into this session's archive again. Recorded PSOs therefore never age out of the archives, and the 8-session limit stops mattering for them. |
 
@@ -154,12 +153,6 @@ Specialization: D3D9 spec state (alpha test, fog, sampler types, bool
 constants) is **not** part of the PSO. It is read at run time from the SpecData
 CBV (`emitSpecConstant`, `d3d9_shader_compiler.cpp`; `spec_count = 0` at
 the AIR compile). No spec constants need recording.
-
-Side observation, out of scope here: `build()` always overrides the topology
-class to `Unspecified`, but `topologyClass` is still part of the key. A
-triangle and a line draw with otherwise equal state therefore build two
-identical PSOs; the second is an archive hit, ≈ 0.45 ms. Normalizing it is a
-separate, tiny change.
 
 ### Recorded entry = stable shader identity + the derived key bytes
 
@@ -235,14 +228,14 @@ Entry (fixed size, 384 bytes):
     - vertex formats from `attributeFormat()`'s 19 outputs;
     - buffer indices 3–19 (streams 0–15, the null stream);
     - every attribute's buffer has exactly one layout, with a nonzero stride
-      and a step function of 1 or 2;
+      (any step function byte is valid);
     - color formats from the D3D9 format table (or 0 = no target);
     - blending only on blendable formats: not on R8/R16/R32Uint, for which
       Metal terminates the process. It is fine on the 32-bit float formats:
       the draw path uses them, and Metal accepts them at 1/4/8 samples, as
       the verification's format matrix shows;
     - blend factors ≤ 18, operations ≤ 4, write mask ≤ 0xf;
-    - 1/2/4/8 samples, topology class ≤ 3, alpha-to-coverage 0/1;
+    - 1/2/4/8 samples, topology class 0, alpha-to-coverage 0/1;
     - no depth/stencil format, since that is only used by internal
       pipelines.
   - Entries that fail are dropped (`invalid=` and the first reason in the
@@ -288,8 +281,9 @@ Entry (fixed size, 384 bytes):
     entries, and removes the marker. The first one writes it again with its
     next job, so its builds stay guarded.
 - **Games that never release the device** (SWTOR): the final write in
-  `shutdown()` doesn't happen either, so the periodic write (§5) is what
-  saves a session's records.
+  `shutdown()` doesn't happen either. The journal (`<file>.journal`,
+  [state-cache-journal.md](state-cache-journal.md)) keeps the records since the last
+  periodic write (§5).
 - **Atomic writes**:
   - The file is written to `<file>.tmp-<pid>-<n>`, then `FlushFileBuffers`, then
     `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, which
@@ -490,7 +484,7 @@ index, ring; plain C++, unit-tested natively).
   stay in the file until the cap pushes them out.
 
 ### Shader announcement (`D3D9ShaderModuleSet::GetShaderModule`, new modules only)
-- `MtlStateCache::announce(stage, id, keepAlive, shader)`: one hash insert
+- `MtlStateCache::announce(stage, id, shader)`: one hash insert
   and lookup under the cache's mutex. Entries whose missing count reaches 0
   go into the ready queue.
 - `D3D9ShaderProgram` implements `MtlStateCacheShader`. Its identity
@@ -620,8 +614,8 @@ index, ring; plain C++, unit-tested natively).
        within a quarter second), the verification measured 2.7 % drops. So
        right after a large intake (≥ 256 records) the writer polls every
        20 ms instead of every 250 ms.
-  3. Internal clear/blit pipelines (`getSync`) carry no shader identity and
-     are counted as `unrecorded`.
+  3. Internal clear/blit pipelines (`getSync`) and other shaders without an
+     identity, and flat-shaded pipelines, are counted as `unrecorded`.
 
 ### Write (`d9mt-statecache` thread)
 - Every 250 ms (20 ms after a large intake): drains the ring. A record is kept only once its pipeline
@@ -634,9 +628,8 @@ index, ring; plain C++, unit-tested natively).
   each), then the writer (one final write, a few ms), and drops all shader
   and pipeline references.
 - A killed process, or a game that exits without releasing its device,
-  loses the records since the last write. That is usually the last 20 s,
-  but up to 5 minutes (`WriteMaxInterval`) while new records keep coming
-  without a 20 s pause.
+  keeps its records: each intake appends them to the journal
+  ([state-cache-journal.md](state-cache-journal.md)), and the next load replays it.
 - `MtlDeviceImpl::~MtlDeviceImpl` also calls `shutdown()` (idempotent), in
   case the D3D9 device's constructor threw after creating the cache: prewarm
   threads must stop before the compiler goes away.
@@ -661,9 +654,9 @@ index, ring; plain C++, unit-tested natively).
 - **AIR cache**: unchanged.
   - Prewarm function compiles go through the same `D9MTAirCompile` path
     and hit or fill the AIR cache like any other compile.
-  - After a bridge update the existing shader prefetch already recompiles
-    all shaders at creation; the prewarm adds only the linked PS functions,
-    which are cheap (they share IR, §1.2).
+  - After a bridge update that changes the AIR codegen the existing shader
+    prefetch already recompiles all shaders at creation; the prewarm adds
+    only the linked PS functions, which are cheap (they share IR, §1.2).
   - With the app profile's `psPrefetch` off (the `swtor` app profile), no
     pixel shader's function is made at creation. A recorded pipeline's
     linked PS function is run by the first thread that claims its task: the
@@ -713,7 +706,7 @@ index, ring; plain C++, unit-tested natively).
 Log lines (info level, so they show with Debug Logging; a few per session):
 
 ```
-STATECACHE load path=<unix path> status=ok entries=40 session=2 prewarmable=40 readyAtLoad=0 corrupt=0 truncated=0 invalid=1 (first: layout stride) capped=0 max=1024 threads=2 ms=3.8
+STATECACHE load path=<unix path> status=ok entries=40 session=2 prewarmable=40 readyAtLoad=0 corrupt=0 truncated=0 invalid=1 (first: layout stride) capped=0 max=1024 journal=ok/0/0 corrupt=0 torn=0 threads=2 ms=3.8
 STATECACHE seed path=<unix path> status=ok entries=400 added=360 present=40 over=0 skipped=0 invalid=0 corrupt=0 truncated=0 ms=1.9
 STATECACHE the last session ended while prewarm builds were running (crash, kill, or exit without releasing the device; 1 in a row): dropped 2 in-flight entries, kept the rest
 STATECACHE prewarm t=0.83s built=399 dup=1 failed=0 skipped=0 buildMs=991 pausedMs=201
@@ -750,7 +743,8 @@ STATECACHE shaders write shaders=230 new=18 capped=0 notKept=0 bytes=912344 ms=5
 - `late`: prewarmed, but still building when the draw needed it.
 - `misses`: recordable on-demand builds, including keys already on disk that prewarm did not serve.
 - `recorded`: new entries this session.
-- `unrecorded`: internal clear/blit pipelines.
+- `unrecorded`: internal clear/blit pipelines, flat-shaded pipelines and
+  shaders without an identity.
 - `hitBuildMs`: the sum of the prewarm build times of the hits, an upper
   bound on the render-thread wait they saved.
 - `dup`: a draw built it first.
@@ -790,40 +784,12 @@ after the last report.
 
 ## 8. Which files change; winemetal.so stays byte-identical
 
-d3d9.dll only:
-
-| File | Change |
-|---|---|
-| `driver/mtl/mtl_state_cache_core.{h,cpp}` (new) | file format, parse/serialize, database (merge, use, cap), prewarm index, SPSC ring |
-| `driver/mtl/mtl_shader_store.h` (added later) | the shader store's file format |
-| `driver/mtl/mtl_state_cache.{h,cpp}` (new) | `MtlStateCache`: path resolution, threads, record, prewarm, Win32/POSIX file IO, stats |
-| `driver/mtl/mtl_types.h` | `MtlShaderStateId` |
-| `driver/mtl/mtl_context.h` | `MtlShaderFunction::stateId` (set once at creation, not copied when functions share a library) |
-| `driver/mtl/mtl_compile.h` | `urgentQueued()`; `RenderWaitScope` / `renderWaiting()` |
-| `driver/mtl/mtl_device.h`, `mtl_device_stub.cpp` | `stateCacheBackend()`, `psoKeySignature()`, `stateCache()` / `setStateCache()` |
-| `driver/backend/mtl_pso_cache.{h,cpp}` | `RenderPsoKey::signature()`, `kPsoKeyMappingVersion`, `Registry`, record hook in the miss path, prewarm entries (quiet failures, not counted as render-path builds) |
-| `driver/backend/mtl_device_impl.{h,cpp}` | implements `MtlStateCacheBackend`; owns the registry |
-| `driver/backend/mtl_context_record.cpp`, `mtl_context_transfer.cpp` | pass the registry, and the bound functions to `get()` |
-| `driver/d3d9/d3d9_shader.{h,cpp}` | program identity, `prewarmFunction()`, announce new modules |
-| `driver/d3d9/d3d9_fixed_function.{h,cpp}` | FF identity and announcement |
-| `driver/d3d9/d3d9_device.{h,cpp}`, `d3d9_options.{h,cpp}` | create/shut down the cache; `d9mt.stateCache` |
-| `scripts/build-driver.sh` | the two new sources |
-| `test/native/state_cache_test.cpp`, `scripts/test-state-cache.sh` (new) | unit tests, TSan, record micro-benchmark |
-| `test/code_statecache.c`, `scripts/run-statecache-bench.sh` (new) | synthetic many-pipeline workload under Wine |
-
-For #8's later rebase: the only shader-path files touched are
-`d3d9_shader.{h,cpp}`, and only in `D3D9ShaderProgram` (constructor, identity,
-`prewarmFunction`, `CreateFunction`) and `GetShaderModule`. The SM3
-converter (`d3d9_shader_compiler.cpp`) is untouched.
-
-**winemetal.so is not changed.** Nothing under `bridge/` or `airlib/` was
-touched, so its `LC_UUID` stays 2BBB585C-5076-3157-9A6A-BAE494B00ACC and
-users' AIR caches stay valid. winemetal.dll doesn't change either: only
-existing thunks are used, and the file IO is plain Win32 in d3d9.dll.
+The cache lives in `d3d9.dll` alone. It uses only existing `winemetal` thunks and does its
+file IO through Win32, so it needs no bridge change and leaves the AIR cache valid.
 
 ## 9. Bridge follow-ups worth bundling into the next winemetal.so change
 
-These are not part of this work; each one changes `LC_UUID`.
+These are not part of this work; each one changes `winemetal.so`, though not the AIR codegen.
 
 1. **Flush off the build path.** This is the largest warm-path win: 0.5–0.67 s
    per session, 30–72 % of all render-thread compile wait.
@@ -910,73 +876,9 @@ Other Metal layers:
 
 ## 11. Tests
 
-- `scripts/test-state-cache.sh` (`test/native/state_cache_test.cpp`, no Wine
-  or GPU), plain `-O2` and under ThreadSanitizer, both passing:
-  - file format round trip;
-  - single-byte damage anywhere (2000 random cases: never a damaged entry
-    out), truncation mid-entry and at a boundary, a damaged header, random
-    garbage;
-  - older/newer format versions, a key signature change;
-  - the key validator:
-    - a key shaped like `resolvePso()`'s passes (also with an empty slot,
-      garbage past the counts, MSAA, 4 targets);
-    - 31 forged variants, each with one invalid field, are rejected;
-    - 100 000 random keys are never accepted;
-  - load-time validation: forged entries dropped, not prewarmed, not merged
-    back, file rewritten without them;
-  - the crash-loop guard:
-    - the marker is on disk during a prewarm build and names exactly the
-      running job;
-    - it is gone after the drain and after a clean shutdown mid-prewarm;
-    - a marker naming two entries drops exactly those: the other 58 are
-      prewarmed, and the two come back when drawn;
-    - an unreadable marker drops nothing;
-    - three trips in a row skip one prewarm, keep the file, and the next
-      session is normal;
-    - the trip count carries over in the marker;
-  - a persistent crash the in-flight list doesn't catch: trips 1, 2,
-    3 (no prewarm), 3 kept through that session, 4, 5, then 6 drops the
-    file, and the session after that is normal;
-  - a drained queue resets the count;
-  - a crash in the marker-write window (complete marker plus a torn temp
-    file): the marker's suspect is dropped, nothing else;
-  - a reader polling the marker while two prewarm threads rewrite it never
-    sees a torn or empty one;
-    - a second process that removes the marker gets it written again;
-  - the late-hit boost;
-  - a failed prewarm build is rebuilt by the draw, not adopted, and the
-    entries the draws built stay in the file (`eraseUnlessUsedIn`);
-  - the validator accepts blending on the 32-bit float formats and rejects
-    it on R8/R16/R32Uint;
-  - the cap on the database, and on a file 300 entries above the default
-    1024 (loaded capped, rewritten capped, the most recently used kept); a
-    configured larger cap keeps them all;
-  - the read-only seed: into an empty and an existing cache, against the cap,
-    every kind of bad file, the crash-loop guard, and never a byte written to it;
-  - the prewarm workers, with the eager prewarm off and on: the burst that
-    engages the second one, and what a render wait and a queued urgent
-    compile pause at 8 and at 10 cores;
-  - the location and limits from the environment: explicit dir or file,
-    `=0`, an empty value, the cache dir next to the AIR cache, the
-    `~/Library/Caches` fallback, neither (off), and the
-    `D9MT_STATE_CACHE_MAX`/`_THREADS` clamps;
-  - `use()`/`merge()` counters; the prewarm index (readiness, order, stale
-    entries, FF and linked identities);
-  - the SPSC ring (200 000 items, in order, references released);
-  - the whole cache with a fake backend:
-    - record → write → load → announce → prewarm → all 300 draws hit;
-    - prewarm off;
-    - partial shader sets;
-    - failing pipelines dropped from the file;
-    - a corrupt, garbage, newer or key-changed file;
-    - two processes on one file;
-    - announce/record/prewarm on separate threads with the urgent-queue
-      pause toggling, including shutdown during the prewarm.
-- The existing native tests (`buffer_tracking`, `fenced_pool`, `hitch`,
-  `memory_profile`, `upload_ring`, `attachment_opt`, `stats`, `pace`) and
-  the compile-pool TSan test (`mtl_compile_test`) still pass.
-- `scripts/run-hang-test.sh --runs 3`: PASS with the new `d3d9.dll`. The
-  script now also keeps the state cache in its scratch dir.
+`scripts/test-state-cache.sh` builds and runs `test/native/state_cache_test.cpp` (no Wine or
+GPU), plain and under ThreadSanitizer. The test's header lists most of what it covers.
+`scripts/run-statecache-bench.sh` runs the synthetic workload under Wine.
 
 ## 12. Measurements (phase 2)
 
@@ -1079,15 +981,6 @@ Other Metal layers:
 - All ten load with `invalid=1` and the matching reason; none crashes. The
   other 39 are prewarmed and hit (39/40), and the forged pipeline is built
   by the draw and recorded correctly.
-- **Guard with a real crash.**
-  1. With `D9MT_STATE_CACHE_TEST_NO_VALIDATE=1`, the zero-stride entry
-     reaches Metal: `failed assertion 'Vertex Descriptor Validation —
-     Attribute at index 0 references a buffer at index 3 that has no
-     stride'`, inside the prewarm. The process dies, `exc_guard` absorbs it
-     (no crash report, no dialog), and `<file>.prewarm` is left behind.
-  2. The next normal run trips the guard: the file is dropped, nothing is
-     prewarmed, the run completes, and 40 clean entries are recorded.
-  3. The run after that is normal again (39/40 hits).
 
 ### Exit during the prewarm, the guard, and late failures (fix round 3)
 - Setup: Wine on the /tmp engine copy, every run through `exc_guard`.
@@ -1163,69 +1056,7 @@ Other Metal layers:
   | the default cap, 1024 | ≈ 46 MB | ≈ 370 MB |
   | the old cap, 4096 | ≈ 185 MB | ≈ 1.5 GB |
 
-- The default cap is therefore 1024 until the bridge follow-up below
+- The default cap is therefore 1024 until the archive follow-up in §9
   lands. Eviction is least recently used, so the pipelines of recent
   sessions stay. In Wine, `D9MT_STATE_CACHE_MAX=64` on a 400-entry file
   dropped 336 and wrote 64 (24 640 bytes).
-
-- Proposed bridge follow-up, with #11 and the QoS thunk: with a state
-  cache, the newest one or two sessions already hold everything recorded,
-  so the bridge could keep 2–3 sessions instead of 8. That bounds the total
-  near 2–3 × N × 45 KB.
-
-## 13. In-game A/B (Jan)
-
-The `som.sh` line for shipping:
-
-```sh
-export D9MT_STATE_CACHE="$(getconf DARWIN_USER_CACHE_DIR)d9mt/state"
-```
-
-`getconf` prints the directory with a trailing `/`, hence no slash before
-`d9mt`. Without it the cache goes to `~/Library/Caches/d9mt/state` (§4).
-With it, it sits next to the AIR cache and PSO archives.
-
-For the A/B, quit SWTOR, then:
-
-1. **Install.** Put this branch's `build/driver-x64/d3d9.dll` into the
-   prefix's `system32` the way you install dev builds, and keep the
-   original. `winemetal` stays as it is: the engine's bridge is
-   byte-identical.
-2. **Env.** Add these lines to `~/Library/Application Support/SWTOR on
-   Mac/env`, below the d9mt block. The Settings window rewrites that file,
-   so add them again after changing settings.
-
-   ```sh
-   D9MT_STATE_CACHE=/tmp/swtor-sc/state
-   D9MT_AIR_CACHE=/tmp/swtor-sc/<run>/air-cache.sqlite3
-   D9MT_PSO_ARCHIVE_DIR=/tmp/swtor-sc/<run>/pso
-   ```
-
-   Use a new `<run>` name for each cold session. Debug Logging stays on, for
-   `STATECACHE`, `COMPILE`, `PSOBUILD` and `HITCH`.
-3. **Session R (record).** `<run>=R`, the standard route. This is also a
-   fully cold session without a state cache.
-   - At the end, `wine.log` has `STATECACHE write entries=…`.
-   - `/tmp/swtor-sc/state/swtor.exe.d9mtstate` exists, ≈ 384 bytes per
-     pipeline.
-4. **Session C1 (cold, no state cache).** `<run>=C1` plus
-   `D9MT_STATE_CACHE=0`, the same route.
-5. **Session S1 (cold, with the state cache).** `<run>=S1`, with
-   `D9MT_STATE_CACHE=/tmp/swtor-sc/state` as in step 2, the same route.
-   - `STATECACHE prewarm t=…` should show the prewarm finishing during
-     login/character select.
-   - The `use` lines show hits/late/misses.
-6. **Compare.** `session-report.sh --compare <C1 wine.log> <S1 wine.log>`.
-   Expect most of C1's in-world `renderWait(compiles)` to disappear in S1.
-7. **Warm A/B.** Remove the `D9MT_AIR_CACHE` / `D9MT_PSO_ARCHIVE_DIR` lines
-   to use your real caches, and run the route:
-   - once with `D9MT_STATE_CACHE=0`;
-   - once with `D9MT_STATE_CACHE=/tmp/swtor-sc/state`.
-
-   Compare with `--compare`. Expected: no regression. In-world PSO waits
-   drop to ≈ 0, and the 0.5 s flush moves to login.
-8. **Optional.** Repeat 4–5 once more with fresh `<run>` names (C2, S2) for
-   a second pair.
-
-Afterwards, delete `/tmp/swtor-sc` and the env lines, and restore the
-original `d3d9.dll`.

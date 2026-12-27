@@ -32,7 +32,6 @@ The license texts are in [`LICENSES/`](LICENSES/) unless noted.
 | Embedded metallibs | `driver/d3d9/d3d9_ff_metallib.h` (from DXVK's FF GLSL via glslang + SPIRV-Cross + Apple `metal`), `driver/backend/mtl_blit_metallib.h` (from `driver/backend/shaders/mtl_blit.metal`) | `d3d9.dll` | compiler output of the sources above | — |
 | **SPIRV-Cross**, <https://github.com/KhronosGroup/SPIRV-Cross> | not committed; build-time CLI for regenerating the FF metallib, and sources for the host dev tool `scripts/build-air-compiler.sh` (`third_party/SPIRV-Cross`) | not in shipped binaries | Apache-2.0 | upstream |
 | **glslang** | build-time CLI (FF metallib regeneration) | not in shipped binaries | BSD-3-Clause and others | upstream |
-| **Apple metal-cpp** | not committed; `examples/triangle/` only (`third_party/metal-cpp`) | not in shipped binaries | Apache-2.0 | upstream |
 | `scripts/make-builtin.py` | from neo773's d9mt v1 (<https://github.com/neo773/d9mt>) | build step only | zlib (as d9mt's own code) | [`LICENSE`](LICENSE) |
 
 Mesa's KosmicKrisp driver (MIT) was studied as a design reference

@@ -63,10 +63,7 @@ else
 fi
 
 rm -rf "$D/.git/d9mt-patches"
-expect_ok "re-run, fully patched without a record (older script)"
-
-git -C "$D" checkout -q -- . && rm -rf "$D/.git/d9mt-patches" && git -C "$D" apply "$P/$FIRST"
-expect_ok "partially patched without a record (first patch only)"
+expect_ok "re-run, fully patched without a record"
 
 git -C "$D" checkout -q -- . && rm -rf "$D/.git/d9mt-patches"
 git -C "$D" apply "$P/$FIRST" && mkdir -p "$D/.git/d9mt-patches" && cp "$P/$FIRST" "$D/.git/d9mt-patches/" \

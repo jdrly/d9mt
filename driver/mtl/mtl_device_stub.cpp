@@ -132,22 +132,9 @@ namespace dxvk {
     return nullptr;
   }
 
-  MtlStageMask MtlDevice::getShaderStages() const {
-    return MtlStageVertex | MtlStageFragment;
-  }
-
   void MtlDevice::waitForResource(const MtlResource& resource) {
     (void) resource;
     Logger::warn("MtlDevice::waitForResource: stub");
-  }
-
-  Rc<MtlStagingBuffer> MtlDevice::createStagingBuffer(MtlDeviceSize size) {
-    Rc<MtlStagingBuffer> block = new MtlStagingBuffer(Rc<MtlDevice>(this), size);
-    return block->size() ? block : nullptr;
-  }
-
-  MtlStagingBufferStats MtlDevice::getStagingMemoryStatistics() {
-    return MtlStagingBufferStats();
   }
 
   MtlGpuQueryStatus MtlQuery::getData(MtlQueryData& out) {
@@ -179,10 +166,6 @@ namespace dxvk {
 
   const MtlDeviceInfo& MtlAdapter::deviceInfo() const {
     return m_info;
-  }
-
-  bool MtlAdapter::supportsFormat(MtlFormat format, MtlUsage usage) const {
-    return format != MtlFormat::Invalid;
   }
 
   Rc<MtlDevice> MtlAdapter::createDevice() {

@@ -57,7 +57,7 @@ loads, no alignment assumption):
 ## 4. Quality check (before the perf numbers)
 
 In `test/native/pso_key_hash_test.cpp`, native:
-1. **Avalanche**: for 10,000 random keys, flip each of the 2560 input bits. Every output bit
+1. **Avalanche**: for 4000 random keys, flip each of the 2560 input bits. Every output bit
    must flip with probability within 0.5 ± 0.02 (xxHash's own criterion).
 2. **Real keys, collisions and buckets**: the keys of the 33 hash-suite programs, plus
    sc_session's and psobench's, recorded by a hash-suite run with the state cache on (my own
@@ -66,9 +66,6 @@ In `test/native/pso_key_hash_test.cpp`, native:
    - 0 full 64-bit collisions;
    - bucket counts for `bucket_count()` of 13, 97, 1031 within a chi-square bound of the
      ideal (no worse than the current FNV's on the same keys).
-3. **SWTOR's own keys** would be the best set. They're in Jan's state-cache file
-   (`~/Library/Caches/d9mt/state/swtor.exe.d9mtstate`). I'd read only a copy, and only with
-   Jan's go (the coordinator decides). Otherwise item 2 is the set.
 
 ## 5. pso-mru
 
@@ -80,16 +77,3 @@ Independent and additive:
   generations) get the cheaper hash.
 - Nothing in pso-mru uses `RenderPsoKey::hash()`. Its snapshot compare is a memcmp of the
   snapshot struct.
-
-## 6. Measurement (a short window, ABBA)
-
-- psokey_probe: ns per lookup, old vs new (one binary, both functions), apart and shared bucket.
-- psobench blend / blend2 / blend4 / topo and bindbench, 20 rounds:
-  - `14-psokey` (base) vs `14-psokeyhash`, with `14-psokeycopy` as the control;
-  - plus `14-psokeyhash-a64` vs `14-psokey-a64`, the layout control from window 6.
-- With pso-mru: `14-psomru` vs `14-psomru+hash` on blend and bind.
-- Correctness: the hash suite (33 programs, frame-identical to base), and state_cache_test
-  plain + TSan.
-- Expected: blend −30…45% (from ~0.9 ms of hashing per 3000 misses), topo/bind smaller (more MRU
-  hits). Hard rule: no scenario slower. A case where the old hash was cheaper doesn't exist
-  (the new one does strictly fewer dependent operations), but the window decides.

@@ -20,13 +20,9 @@ OUT="$V2/build/airlib"
 WORK="${WORK:-$OUT/invariance-test}"
 LOOP="$OUT/airlib_loopback"
 [ -x "$LOOP" ] && [ -f "$OUT/d9mtair.so" ] || { echo "FATAL: no $LOOP or d9mtair.so (run scripts/build-bridge.sh)" >&2; exit 1; }
-if [ -z "${LLVM_DIS:-}" ]; then
-  for c in "$V2/toolchains/llvm-build/bin/llvm-dis" /opt/homebrew/opt/llvm@15/bin/llvm-dis; do
-    [ -x "$c" ] && { LLVM_DIS=$c; break; }
-  done
-fi
-[ -n "${LLVM_DIS:-}" ] && [ -x "$LLVM_DIS" ] \
-  || { echo "FATAL: no llvm-dis (set LLVM_DIS, or: ninja -C toolchains/llvm-build llvm-dis)" >&2; exit 1; }
+# shellcheck source=scripts/cache-env.sh
+source "$V2/scripts/cache-env.sh"
+d9mt_find_llvm_dis "$V2"
 rm -rf "$WORK"; mkdir -p "$WORK/apple"
 FORM=(python3 -I "$V2/scripts/air-invariance.py" --llvm-dis "$LLVM_DIS")
 

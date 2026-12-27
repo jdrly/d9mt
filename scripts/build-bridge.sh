@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the forked winemetal bridge (v2/bridge): DXMT's winemetal + our
+# Build the forked winemetal bridge (bridge/): DXMT's winemetal + our
 # additive entries (vertex-descriptor PSO, d9mtair AIR-compile thunks).
 #
 #   unix side : winemetal.so   (x86_64 Mach-O; links the d9mtair compile core
@@ -168,9 +168,9 @@ echo "  -> $OUT/$NAME.so ($(wc -c < "$OUT/$NAME.so") bytes)"
 bash "$V2/scripts/build-bridge-pe.sh"
 
 # Smoke test (runs as UNIX_ARCH, needs a Metal GPU): vertex-descriptor PSO, MTL4
-# path and AIR parity against reference metallibs from the host AIR compiler
-# (scripts/build-air-compiler.sh, which needs Homebrew llvm@15 + a
-# SPIRV-Cross checkout). Skipped when those references can't be built;
+# path and AIR parity with d9mtair.so, rendering the reference metallibs of the host
+# AIR compiler (scripts/build-air-compiler.sh, which needs LLVM 15 and a SPIRV-Cross
+# checkout). Skipped when those references can't be built;
 # SMOKE=0 skips it explicitly, SMOKE=1 makes a missing reference fatal.
 SMOKE="${SMOKE:-auto}"
 if [ "$SMOKE" != 0 ] && [ ! -f "$V2/build/air-compiler/vs.metallib" ]; then

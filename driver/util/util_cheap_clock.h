@@ -9,8 +9,7 @@
 // measured once, while the module's statics initialize and only with D9MT_PROFILE set (the
 // profilers' switch), against steady_clock over kCalibrationNs. It never changes afterwards: every
 // thread reads the same immutable Calibration without a race or an initialization guard. When
-// there is no such counter (any other architecture), profiling is off, or the measurement is
-// implausible, ticks are steady_clock nanoseconds and nsPerTick is 1.
+// profiling is off or the measurement is implausible, ticks are steady_clock nanoseconds and nsPerTick is 1.
 //
 // With D9MT_PROFILE unset nothing here runs but one getenv at load: callers reach now() and
 // process() only behind their enabled flag, and now() inlines to a load, a branch and the
@@ -26,12 +25,8 @@
 // ARM64EC defines __x86_64__ too, and has no rdtsc.
 #if (defined(__x86_64__) && !defined(__arm64ec__)) || defined(__i386__)
 #include <x86intrin.h>
-#define D9MT_CHEAP_CLOCK_TSC 1
 #elif defined(__arm64ec__) || defined(__aarch64__)
-#define D9MT_CHEAP_CLOCK_TSC 1
 #define D9MT_CHEAP_CLOCK_CNTVCT 1
-#else
-#define D9MT_CHEAP_CLOCK_TSC 0
 #endif
 
 namespace dxvk::cheap_clock {
@@ -57,7 +52,7 @@ namespace dxvk::cheap_clock {
       std::chrono::steady_clock::now().time_since_epoch()).count());
   }
 
-  // The raw counter: the TSC on x86, CNTVCT_EL0 on ARM, steady_clock ns elsewhere. No ISB before
+  // The raw counter: the TSC on x86, CNTVCT_EL0 on ARM. No ISB before
   // the ARM read: it may move by a few instructions, far below what a Scope times, and elapsed()
   // counts a backwards step as 0.
   inline uint64_t tsc() {
@@ -65,10 +60,8 @@ namespace dxvk::cheap_clock {
     uint64_t t;
     __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(t));
     return t;
-#elif D9MT_CHEAP_CLOCK_TSC
-    return __rdtsc();
 #else
-    return steadyNs();
+    return __rdtsc();
 #endif
   }
 
@@ -76,7 +69,6 @@ namespace dxvk::cheap_clock {
     bool   tsc       = false;  // ticks are tsc()'s counter; false: ticks are steady_clock ns
     double nsPerTick = 1.0;
 
-    double toNs(uint64_t ticks) const { return double(ticks) * nsPerTick; }
     double toMs(uint64_t ticks) const { return double(ticks) * nsPerTick * 1e-6; }
   };
 
@@ -170,10 +162,8 @@ namespace dxvk::cheap_clock {
   }
 
   inline Calibration initialCalibration() {
-#if D9MT_CHEAP_CLOCK_TSC
     if (dxvk::profileEnabled())
       return measure(tsc, steadyNs);
-#endif
     return Calibration();
   }
 
@@ -191,11 +181,7 @@ namespace dxvk::cheap_clock {
 
   // Now, in process()'s ticks.
   inline uint64_t now() {
-#if D9MT_CHEAP_CLOCK_TSC
     return __builtin_expect(g_calibration.tsc, 1) ? tsc() : steadyNsOutOfLine();
-#else
-    return steadyNs();
-#endif
   }
 
   // t1 - t0, or 0 if the counter went backwards (never a wrapped huge value).

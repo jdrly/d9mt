@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""SM3 (vs_3_0 / ps_3_0) assembler and random shader generator for the
-cross-architecture AIR tests (scripts/run-air-xarch.sh).
+"""SM3 (vs_3_0 / ps_3_0) assembler and random shader generator for
+scripts/sm3_ref_test.py and scripts/sm3_hazard_test.py.
 
-  sm3_corpus.py asm <in.asm> <out.bin>     assemble one file
+  sm3_corpus.py asm <in.asm> <out>         assemble one file; an <out> named *.inc gets the
+                                           bytes as text, for the test programs to #include
   sm3_corpus.py check                      assemble air/tests/asm/*.asm and
                                            test/shaders/*.asm and compare with
                                            the D3DX output committed next to them
@@ -49,11 +50,11 @@ SRCMOD = {'': 0, 'neg': 1, 'bias': 2, 'negbias': 3, 'bx2': 4, 'negbx2': 5,
 COMP = {'x': 0, 'y': 1, 'z': 2, 'w': 3, 'r': 0, 'g': 1, 'b': 2, 'a': 3}
 
 
-def regtype(name, stage):
+def regtype(name):
     """register prefix -> (D3DSPR type, index-carrying)"""
     return {
         'r': 0, 'v': 1, 'c': 2, 'a': 3, 't': 3, 'o': 6, 'i': 7, 'oc': 8,
-        'odepth': 9, 's': 10, 'b': 14, 'al': 15, 'vpos': 17, 'vface': 17,
+        'odepth': 9, 's': 10, 'b': 14, 'al': 15,
         'p': 19, 'l': 18,
     }[name]
 
@@ -74,7 +75,7 @@ def parse_reg(tok):
         return 17, 0
     if name == 'vface':
         return 17, 1
-    return regtype(name, None), int(num) if num else 0
+    return regtype(name), int(num) if num else 0
 
 
 def swizzle_bits(sw):
@@ -327,11 +328,11 @@ class Gen:
         comps = [c for c in 'xyzw' if self.r.random() < 0.5] or ['x']
         return '.' + ''.join(comps)
 
-    def srcmod(self, reg, allow_abs=True):
+    def srcmod(self, reg):
         k = self.r.random()
         if k < 0.7:
             return reg
-        if k < 0.85 or not allow_abs:
+        if k < 0.85:
             return '-' + reg
         return ('-' if self.r.random() < 0.5 else '') + reg + '_abs'
 
@@ -415,12 +416,11 @@ class Gen:
             L.append('mov %s, %s' % (t, self.ch(inputs + self.consts)))
         self.inputs = inputs
         self.samplers = samplers
-        depth = 0
         loops = 0
         n = r.randint(4, 40)
         for _ in range(n):
             k = r.random()
-            if k < 0.08 and depth < 2:
+            if k < 0.08:
                 cc = self.ch(list(COMPARE))
                 L.append('if_%s %s, %s' % (cc, self.anysrc(1), self.anysrc(1)))
                 self.body(r.randint(1, 4))
@@ -428,7 +428,7 @@ class Gen:
                     L.append('else')
                     self.body(r.randint(1, 4))
                 L.append('endif')
-            elif k < 0.12 and depth < 2 and loops < 2 and 'defi i0' in ' '.join(L):
+            elif k < 0.12 and loops < 2 and 'defi i0' in ' '.join(L):
                 loops += 1
                 if r.random() < 0.5 or ps:
                     L.append('rep i0')
@@ -548,7 +548,10 @@ def generate(outdir, count, seed):
 def main(argv):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if len(argv) >= 3 and argv[0] == 'asm':
-        open(argv[2], 'wb').write(assemble(open(argv[1]).read()))
+        code = assemble(open(argv[1]).read())
+        if argv[2].endswith('.inc'):
+            code = (','.join(map(str, code)) + '\n').encode()
+        open(argv[2], 'wb').write(code)
         return 0
     if argv and argv[0] == 'check':
         return 0 if check(root) else 1

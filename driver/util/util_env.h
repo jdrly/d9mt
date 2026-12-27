@@ -14,8 +14,6 @@ namespace dxvk::env {
     return sizeof(void*) == 4;
   }
 
-  bool isWineVulkan();
-
   std::string getEnvVar(const char* name);
 
   size_t matchFileExtension(const std::string& name, const char* ext);
@@ -27,7 +25,5 @@ namespace dxvk::env {
   std::string getExePath();
 
   void setThreadName(const std::string& name);
-
-  bool createDirectory(const std::string& path);
 
 }

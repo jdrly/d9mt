@@ -79,7 +79,6 @@ def prof(line):
     m = re.search(r'\bwin=(\d+)\b', line)
     win = int(m.group(1)) if m else 256
     out = {}
-    prefix = ''
     for section in line.split(' | ')[1:]:
         prefix = ''
         for tok in section.split():

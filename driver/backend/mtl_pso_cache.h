@@ -117,8 +117,6 @@ namespace dxvk::backend {
             const char*         vsEntry = "main",
             const char*         fsEntry = "main");
 
-    size_t size() const { return m_cache.size(); }
-
   private:
 
     obj_handle_t m_compiler;

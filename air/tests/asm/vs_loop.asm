@@ -1,4 +1,4 @@
-; rep loop — XFAIL until AIR loop support verified
+; rep loop
 vs_3_0
 dcl_position v0
 dcl_color0 v1

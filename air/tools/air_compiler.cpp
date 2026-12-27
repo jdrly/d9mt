@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,12 @@ void scanIrFeatures(const dxbc_spv::ir::Builder& builder, Manifest& m) {
     m.renderTargets = rts;
 }
 
+void closeOrThrow(std::ofstream& out, const std::string& path) {
+  out.close();
+  if (!out)
+    throw std::runtime_error("cannot write " + path);
+}
+
 void writeManifest(const Manifest& m, const std::string& path) {
   std::ofstream out(path);
   out << "{\"entry\":\"" << m.entry << "\",\"stage\":\"" << m.stage << "\",";
@@ -150,6 +157,7 @@ void writeManifest(const Manifest& m, const std::string& path) {
   out << "\"buffers\":[";  writeBuffers(m.buffers);    out << "],";
   out << "\"textures\":["; writeResources(m.textures); out << "],";
   out << "\"samplers\":["; writeResources(m.samplers); out << "]}\n";
+  closeOrThrow(out, path);
 }
 
 void lowerLegacyBuiltins(dxbc_spv::ir::Builder& builder) {
@@ -195,7 +203,7 @@ bool emitReferenceMsl(
 
   std::ofstream out(mslPath);
   out << msl;
-  out.close();
+  closeOrThrow(out, mslPath);
 
   if (manifestPath.empty())
     return true;
@@ -368,6 +376,7 @@ int main(int argc, char** argv) {
       std::ofstream out(args.outPath, std::ios::binary);
       out.write(reinterpret_cast<const char*>(metallib.data()),
         std::streamsize(metallib.size()));
+      closeOrThrow(out, args.outPath);
       printf("wrote %s (%zu bytes)\n", args.outPath.c_str(), metallib.size());
     }
 

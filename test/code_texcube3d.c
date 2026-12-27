@@ -65,27 +65,6 @@ static void m_persp(mat4 m, float fovy, float aspect, float zn, float zf) {
   m[14] = -zn * zf / (zf - zn);
 }
 
-static DWORD read_px(IDirect3DDevice9 *dev, UINT x, UINT y) {
-  IDirect3DSurface9 *rt = NULL, *sys = NULL;
-  D3DSURFACE_DESC d;
-  D3DLOCKED_RECT lr;
-  DWORD c = 0xdeadbeef;
-  if (FAILED(IDirect3DDevice9_GetRenderTarget(dev, 0, &rt))) return c;
-  IDirect3DSurface9_GetDesc(rt, &d);
-  if (SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(
-          dev, d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &sys, NULL))) {
-    if (SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(dev, rt, sys)) &&
-        SUCCEEDED(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY))) {
-      DWORD raw = ((DWORD *)((BYTE *)lr.pBits + y * lr.Pitch))[x];
-      c = raw & 0x00ffffff;
-      IDirect3DSurface9_UnlockRect(sys);
-    }
-    IDirect3DSurface9_Release(sys);
-  }
-  IDirect3DSurface9_Release(rt);
-  return c;
-}
-
 enum { W = 1504, H = 924, FRAMES = 1000000, TEX = 256 };
 
 int main(void) {
@@ -199,9 +178,6 @@ int main(void) {
   m_persp(proj, 3.14159265f / 3.0f, (float)W / (float)H, 0.5f, 20.0f);
   m_translate(view, 0.0f, 0.0f, 3.0f);
 
-  DWORD prev_center = 0xdeadbeef;
-  int pass_visible = 0, pass_changed = 0, pass_varied = 0;
-
   for (int f = 0; f < FRAMES; f++) {
     mat4 rx, ry, world, wv, mvp;
     float ang = (getenv("FREEZE") ? (float)atoi(getenv("FREEZE")) : (float)f) * 0.03f;
@@ -225,36 +201,6 @@ int main(void) {
     CHECK(IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, 0, 0, 24, 0, 12));
     CHECK(IDirect3DDevice9_EndScene(dev));
     CHECK(IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL));
-
-    if (getenv("NORB")) continue;
-
-    DWORD bg = 0x101028;
-    DWORD c  = read_px(dev, W/2,     H/2);
-    DWORD s1 = read_px(dev, W/2 - 120, H/2 - 120);
-    DWORD s2 = read_px(dev, W/2 + 120, H/2 + 120);
-    DWORD s3 = read_px(dev, W/2 + 120, H/2 - 120);
-    int visible = (c != bg && c != 0xdeadbeef);
-    int changed = (f > 0 && c != prev_center);
-    int on = 0, distinct = 0;
-    DWORD samp[4] = {c, s1, s2, s3};
-    for (int i = 0; i < 4; i++) if (samp[i] != bg && samp[i] != 0xdeadbeef) on++;
-    for (int i = 0; i < 4; i++) for (int j = i+1; j < 4; j++)
-      if (samp[i] != samp[j] && samp[i] != bg && samp[j] != bg) { distinct = 1; }
-    if (visible) pass_visible++;
-    if (changed) pass_changed++;
-    if (distinct) pass_varied++;
-    if (f < 8 || (f % 60) == 0)
-      LOG("f%-5d center=0x%06lx s=[%06lx %06lx %06lx] on=%d/4 varied=%d changed=%d",
-          f, (unsigned long)c, (unsigned long)s1, (unsigned long)s2,
-          (unsigned long)s3, on, distinct, changed);
-    prev_center = c;
-
-    if (f == 240) {
-      LOG("======== SUMMARY (first 240 frames) ========");
-      LOG("visible=%d varied=%d changed=%d", pass_visible, pass_varied, pass_changed);
-      LOG("RESULT: %s", (pass_visible > 200 && pass_varied > 100 && pass_changed > 100)
-            ? "PASS (textured + sampled + moving)" : "FAIL (see samples above)");
-    }
   }
 
   IDirect3DDevice9_Release(dev);

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Checks of scripts/cmp-hash-runs.py on planted hashes.txt files. No Wine, no GPU."""
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
