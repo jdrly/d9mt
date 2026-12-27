@@ -12,6 +12,12 @@ echo '}' >> "$out/chunk.cpp"
 "${CXX:-c++}" "${flags[@]}" test/native/cs_chunk/alignment_test.cpp "$out/chunk.cpp" -o "$out/alignment"
 "$out/alignment"
 
+# before thread: that binary would hide <thread> (-I "$out")
+"${CXX:-c++}" "${flags[@]}" -DULONG=unsigned -DSTDMETHODCALLTYPE= -I driver/util \
+  -fno-sanitize=vptr -fno-access-control \
+  test/native/cs_chunk/detach_test.cpp driver/cs/dxvk_cs.cpp -o "$out/detach"
+"$out/detach"
+
 echo 'extern unsigned notifications;' > "$out/thread.cpp"
 sed 's/m_condOnAdd.notify_one()/(++notifications, m_condOnAdd.notify_one())/' \
     driver/cs/dxvk_cs.cpp >> "$out/thread.cpp"
