@@ -223,8 +223,11 @@ static void testBuiltOnce(TestDevice& dev, MtlResidencyTracker& res) {
 
     // The draw came first, with the entry still in the prewarm's queue.
     cache.get(second, 0x900u, 0x901u);
-    CHECK(registry.insertIfAbsent(makePrewarm(&res, second)) == !shared);
+    Rc<RenderPsoCache::Entry> queued = makePrewarm(&res, second);
+    if (registry.insertIfAbsent(queued))
+      queued->tryRun();
     dev.join();
+    CHECK(builds() - before == (shared ? 2u : 4u));
   }
 }
 

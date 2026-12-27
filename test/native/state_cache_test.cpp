@@ -2001,10 +2001,10 @@ static void testLaunchBurst() {
       sc->announce(ps[i]->stage, ps[i]->id, ps[i].ptr());
 
     // Both workers are in a build when the draws come, and those pause the next ones.
-    budget = int(BuiltAtDemand);
+    budget += int(BuiltAtDemand);   // added, not stored: a waiting worker may be between its two steps
     CHECK(waitFor([&] { return sc->stats().built == BuiltAtDemand && be.created == BuiltAtDemand + 2u; }));
     be.urgent = 1u;
-    budget = int(Count);
+    budget += int(Count);
     CHECK(waitFor([&] { return sc->stats().built == BuiltAtDemand + 2u; }));
 
     uint32_t waited = 0u;
