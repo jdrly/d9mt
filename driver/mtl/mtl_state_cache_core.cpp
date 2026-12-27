@@ -32,13 +32,17 @@ namespace dxvk::statecache {
       return v;
     }
 
-    /// True if a should come out of the ready queue after b.
+    /// True if a should come out of the ready queue after b. The session comes before the first
+    /// use: a pipeline first drawn late in one session can be on the next one's first screen,
+    /// and most of what only older sessions drew isn't drawn again.
     bool lowerPriority(const Entry& a, const Entry& b) {
+      if (!a.sessionsUsed != !b.sessionsUsed)   // from a seed, no draw has used it
+        return !a.sessionsUsed;
+      if (a.lastSession != b.lastSession)
+        return a.lastSession < b.lastSession;
       if (a.firstUseMs != b.firstUseMs)
         return a.firstUseMs > b.firstUseMs;
-      if (a.sessionsUsed != b.sessionsUsed)
-        return a.sessionsUsed < b.sessionsUsed;
-      return a.lastSession < b.lastSession;
+      return a.sessionsUsed < b.sessionsUsed;
     }
 
     /// The cap's order: a used entry before an unused one (from a seed), then the most recent.

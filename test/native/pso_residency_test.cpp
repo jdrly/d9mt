@@ -10,6 +10,7 @@
 //  - the state cache prewarm (createPrewarmEntry): the same;
 //  - a prewarm build a draw adopted that then failed (replaceFailedPrewarm): the replacement is;
 //  - a failed build adds nothing;
+//  - a key both a draw and the prewarm want is built once;
 //  - D9MT_PROFILE: a miss stamps its build's chronology, and a hit changes nothing of it.
 // Run by scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan).
 #include "mtl_pso_cache.h"
@@ -198,6 +199,38 @@ static void testChronology(RenderPsoCache& cache, TestDevice& dev) {
   CHECK(dev.threads.empty() && dev.stateCache()->stats().misses == misses);
 }
 
+// One key wanted by a draw and by the prewarm is built once, whichever comes first. Without the
+// registry between them it is built twice.
+static void testBuiltOnce(TestDevice& dev, MtlResidencyTracker& res) {
+  const auto builds = [] { std::lock_guard l(g_model); return g_built.size(); };
+  const RenderPsoKey first = keyFor(0x800u), second = keyFor(0x900u);
+
+  for (bool shared : { true, false }) {
+    RenderPsoCache::Registry registry;
+    RenderPsoCache cache(kCompiler, &dev, shared ? &registry : nullptr, &res);
+    const size_t before = builds();
+
+    // The prewarm registered it and is about to build it.
+    Rc<RenderPsoCache::Entry> warm = makePrewarm(&res, first);
+    CHECK(registry.insertIfAbsent(warm));
+    RenderPsoCache::Entry* drawn = cache.get(first, 0x800u, 0x801u);
+    CHECK((drawn == warm.ptr()) == shared);
+    warm->tryRun();
+    drawn->wait();
+    dev.join();
+    CHECK(warm->isDone() && drawn->handle());
+    CHECK(builds() - before == (shared ? 1u : 2u));
+
+    // The draw came first, with the entry still in the prewarm's queue.
+    cache.get(second, 0x900u, 0x901u);
+    Rc<RenderPsoCache::Entry> queued = makePrewarm(&res, second);
+    if (registry.insertIfAbsent(queued))
+      queued->tryRun();
+    dev.join();
+    CHECK(builds() - before == (shared ? 2u : 4u));
+  }
+}
+
 int main(int, char** argv) {
   if (!compile_stats::g_enabled) {   // read at start
     setenv("D9MT_PROFILE", "1", 1);
@@ -261,6 +294,7 @@ int main(int, char** argv) {
       checkResidentOnceDone("failed-prewarm replacement", fresh, res);
     dev.join();
     testChronology(*cache, dev);
+    testBuiltOnce(dev, res);
     dev.setStateCache(nullptr);
     stateCache->shutdown();
 
