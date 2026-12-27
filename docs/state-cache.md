@@ -99,7 +99,7 @@ Findings:
 |---|---|---|
 | **(a) Warm** (AIR warm, archives hold the session's PSOs) | ~0.45 ms × ~350 hit builds ≈ 150 ms of render-thread wait (≈ 110 ms in the world). Plus in-world cold builds for content that dropped out of the archives (1529: 3, ≈ 0.6 s; dev2: 10, ≈ 1 s). Plus the 0.5–0.67 s flush stall in the world. | The hit builds run in the background during login; the draw finds a finished PSO, so ≈ 0 ms. Previously seen content is rebuilt in the background. The 256th build now happens during the prewarm at startup, so the flush stall leaves the world (it can still delay a character-select draw that builds at that moment). The gain is small but real: ≈ 0.1–0.2 s of small waits plus moving one 0.5 s stall. |
 | **(b) Bridge update, AIR codegen output unchanged** | As in (a): the AIR cache and the PSO archives are keyed on the AIR codegen id ([ADR-0006](adr/0006-air-cache-keyed-on-codegen.md)), so both stay valid. | As in (a). |
-| **(b') Bridge update that changes the AIR bytes** (codegen fix, new flags), or **macOS update** (the `os-<build>-…` archive directory is wiped; since 0.1.8 a new AIR codegen or AIR target wipes it too) | Every PSO is cold: ~350 builds × 20–220 ms (dev4 mean ≈ 51 ms for ≥ 20 ms builds), ≈ 250 of them in the world. That is several seconds of render-thread wait spread over the first minutes: dev4 had 1.8 s with only 34 cold builds. Estimate: 5–15 s. | The prewarm starts at ≈ 2 s (shaders created and their functions compiled), ordered by first use in earlier sessions, ≈ 50–60 ms per PSO. With 2 prewarm threads ≈ 350 PSOs take ≈ 10 s, so the character-select set is ready around s 10 and the world set before s 21. Expected in-world compile waits: near zero (first-time-ever content excepted). |
+| **(b') Bridge update that changes the AIR bytes** (codegen fix, new flags), or **macOS update** (the `os-<build>-…` archive directory is wiped; since 0.1.8 a new AIR codegen or AIR target wipes it too) | Every PSO is cold: ~350 builds × 20–220 ms (dev4 mean ≈ 51 ms for ≥ 20 ms builds), ≈ 250 of them in the world. That is several seconds of render-thread wait spread over the first minutes: dev4 had 1.8 s with only 34 cold builds. Estimate: 5–15 s. | The prewarm starts at ≈ 2 s (shaders created and their functions compiled), ordered by last session and first use, ≈ 50–60 ms per PSO. With 2 prewarm threads ≈ 350 PSOs take ≈ 10 s, so the character-select set is ready around s 10 and the world set before s 21. Expected in-world compile waits: near zero (first-time-ever content excepted). |
 | **(c) Archive eviction** (content last seen more than 8 sessions ago) | Those PSOs are cold builds (20–220 ms each) in the world. | Every recorded PSO is rebuilt each session, cheaply as an archive hit while one exists, and captured into this session's archive again. Recorded PSOs therefore never age out of the archives, and the 8-session limit stops mattering for them. |
 
 The main value is (b'), (c) and the macOS-update case, as #10 expects. In (a)
@@ -539,9 +539,17 @@ index, ring; plain C++, unit-tested natively).
   created.
 
 ### Prewarm (`d9mt-prewarm` threads, `ThreadPriority::Lowest`)
-- Ready entries come out ordered by first use in earlier sessions
-  (`firstUseMs`), then `sessionsUsed`, then `lastSession`. Character-select
-  pipelines therefore come before the world's.
+- Ready entries come out by the last session that used them, newest first, and within a
+  session by first use (`firstUseMs`), then `sessionsUsed`. Character-select pipelines
+  therefore come before the world's. Seed entries no draw has used come last.
+  - First use alone is the wrong order. `firstUseMs` is the earliest in any session, so a
+    pipeline first drawn deep into one session waits behind everything older sessions drew
+    sooner, even when the next session's character select needs it. In one SWTOR session (1,199
+    entries, 2 threads) that made 20 `exact-existing` misses at 13.5 s: the session before had
+    used all 20, and the first uses known for them were 25 to 192 s.
+  - Replaying that session's entries offline with the same threads and a fixed build time gives
+    those 20 misses ordered by first use, and none in this order. `state_cache_test`'s launch
+    burst has the same shape. It isn't measured in the game yet.
 - Per entry:
   1. **Functions.**
      - `prewarmFunction(prev)` returns the same function object a draw

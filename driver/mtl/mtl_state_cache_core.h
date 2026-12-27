@@ -284,8 +284,9 @@ namespace dxvk::statecache {
 
   /// Which recorded pipelines have all their shaders. Shaders are announced
   /// as the game creates them; an entry becomes ready once every shader it
-  /// needs was announced. Ready entries come out ordered by first use in
-  /// earlier sessions (then sessionsUsed, then lastSession). Not thread-safe.
+  /// needs was announced. Ready entries come out ordered by the last session
+  /// that used them, newest first, then by first use (then sessionsUsed); a
+  /// seed's entries no draw has used come last. Not thread-safe.
   class PrewarmIndex {
 
   public:

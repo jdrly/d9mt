@@ -6,6 +6,7 @@
 //  - the entry cap (file and database), merge and use() counters;
 //  - the prewarm index: readiness on shader announcement, priority order,
 //    stale entries, links only against D3D9 vertex shaders;
+//  - a launch burst: what the draws wait for with the prewarm half done, each pipeline built once;
 //  - the record ring (single producer/consumer, never allocates);
 //  - the read-only seed (merge, cap, bad files, crash guard) and the
 //    prewarm workers' wake and pause rules;
@@ -360,6 +361,26 @@ static void testIndex() {
   // Rebuilding keeps what was announced: everything is ready at once.
   idx.build(entries, PrewarmSessions + 51u);
   CHECK(idx.readyCount() == 4u);
+
+  // The last session's pipelines first, then older sessions', then a seed's no draw has used;
+  // by first use within each.
+  struct Use { uint32_t session, used, ms; };
+  const Use expected[] = { { 9u, 1u, 100u }, { 9u, 2u, 90000u }, { 8u, 30u, 50u }, { 3u, 30u, 10u },
+                           { 9u, 0u, 5u } };
+  std::vector<Entry> mixed;
+  for (uint32_t i : { 3u, 4u, 1u, 2u, 0u }) {
+    mixed.push_back(makeEntry(i, uint8_t(Origin::FixedFunction), 0u, 0u));
+    mixed.back().lastSession  = expected[i].session;
+    mixed.back().sessionsUsed = expected[i].used;
+    mixed.back().firstUseMs   = expected[i].ms;
+  }
+  PrewarmIndex byUse;
+  for (const Entry& m : mixed)
+    byUse.announce(vsRef(m));
+  byUse.build(mixed, 10u);
+  CHECK(byUse.readyCount() == 5u);
+  for (const Use& u : expected)
+    CHECK(byUse.pop(e) && e.lastSession == u.session && e.sessionsUsed == u.used && e.firstUseMs == u.ms);
 }
 
 static void testRing() {
@@ -427,9 +448,17 @@ struct FakePso : public MtlCompileTask {
   std::atomic<bool>* started = nullptr;
   std::string        watchFile;
   std::atomic<bool>  sawFile = { false };
+  std::atomic<int>*      budget = nullptr;   // the build blocks until it gets one of these
+  std::atomic<uint32_t>* runs = nullptr;     // counts builds, a draw's too
   void run() override {
+    if (runs)
+      runs->fetch_add(1u);
     if (started)
       started->store(true);
+    while (budget && budget->fetch_sub(1) <= 0) {
+      budget->fetch_add(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     while (gate && !gate->load())
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (!watchFile.empty())
@@ -450,6 +479,8 @@ struct FakeBackend : public MtlStateCacheBackend {
   std::atomic<bool>* gate = nullptr;     // passed to prewarm builds
   std::atomic<bool>* started = nullptr;
   std::string watchFile;
+  std::atomic<int>* budget = nullptr;
+  std::atomic<uint32_t> runs = { 0u };
   Rc<FakePso> lastPrewarm;
 
   static std::vector<uint8_t> keyOf(const uint8_t* state, const MtlShaderFunction* vs, const MtlShaderFunction* fs) {
@@ -463,6 +494,7 @@ struct FakeBackend : public MtlStateCacheBackend {
   // minus Metal: a failed prewarm build is replaced by a fresh one.
   Rc<FakePso> renderMiss(const uint8_t* state, const MtlShaderFunction* vs, const MtlShaderFunction* fs, MtlPsoUse& use) {
     Rc<FakePso> fresh = new FakePso();
+    fresh->runs = &runs;
     std::lock_guard lock(mutex);
     auto r = registry.emplace(keyOf(state, vs, fs), fresh);
     Rc<FakePso>& e = r.first->second;
@@ -481,6 +513,8 @@ struct FakeBackend : public MtlStateCacheBackend {
     e->gate = gate;
     e->started = started;
     e->watchFile = watchFile;
+    e->budget = budget;
+    e->runs = &runs;
     std::lock_guard lock(mutex);
     if (!registry.emplace(keyOf(state, vs, fs), e).second)
       return nullptr;
@@ -1912,6 +1946,96 @@ static void testBoost() {
   // A boost for a PSO no prewarm thread is building does nothing.
   sc->boostPrewarm(nullptr);
   CHECK(sc->stats().boosts == 1u);
+}
+
+// A launch burst: 1024 recorded pipelines whose shaders come in any order, and a scene that needs
+// 20 of them when two workers have built half. The last session used all 20, but first drew them
+// late, so ordered by first use alone they wait behind pipelines no recent session drew.
+static void testLaunchBurst() {
+  constexpr uint32_t Count = 1024u, Recent = 400u, Needed = 20u, BuiltAtDemand = 512u;
+  constexpr uint32_t LastSession = 100u;
+  enum Order { Production, FirstUse, Arrival };
+
+  // `order` is what the workers follow: the two old ones come from entries whose counters leave
+  // the production order nothing else to go by.
+  auto waits = [&] (Order order) {
+    std::mt19937 rng(41u);
+    std::vector<uint32_t> arrival(Count), rank(Count);
+    for (uint32_t i = 0u; i < Count; i++)
+      arrival[i] = i;
+    std::shuffle(arrival.begin(), arrival.end(), rng);
+    for (uint32_t i = 0u; i < Count; i++)
+      rank[arrival[i]] = i;
+
+    // Entry i: 0 to 19 the scene's, up to 399 the rest of the last session's, then older ones.
+    std::vector<Rc<FakeShader>> vs, ps;
+    std::vector<Entry> entries;
+    for (uint32_t i = 0u; i < 64u; i++)
+      vs.push_back(makeShader(MtlShaderStage::Vertex, 1000u + i));
+    for (uint32_t i = 0u; i < Count; i++) {
+      ps.push_back(makeShader(MtlShaderStage::Fragment, 5000u + i));
+      Entry e = makeEntry(i);
+      std::memcpy(e.vsSha, vs[i % 64u]->id.sha, sizeof(e.vsSha));
+      std::memcpy(e.psSha, ps[i]->id.sha, sizeof(e.psSha));
+      e.firstUseMs   = i < Needed ? 50000u + i * 7000u : 8000u + (i * 7919u) % 25000u;
+      e.lastSession  = i < Recent ? LastSession : LastSession - 8u - i % 20u;
+      e.sessionsUsed = i < Needed ? 1u : 10u;
+      if (order != Production)
+        e.lastSession = LastSession;
+      if (order == Arrival)
+        e.firstUseMs = rank[i];
+      entries.push_back(e);
+    }
+
+    const MtlStateCacheConfig cfg = configFor(tempDir(), 2u);
+    writeFile(cfg.file, serialize(entries, Sig, LastSession));
+
+    std::atomic<int> budget = { 0 };
+    FakeBackend be;
+    be.budget = &budget;
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    waitLoaded(sc.ptr());
+    for (auto& s : vs)
+      sc->announce(s->stage, s->id, s.ptr());
+    for (uint32_t i : arrival)
+      sc->announce(ps[i]->stage, ps[i]->id, ps[i].ptr());
+
+    // Both workers are in a build when the draws come, and those pause the next ones.
+    budget = int(BuiltAtDemand);
+    CHECK(waitFor([&] { return sc->stats().built == BuiltAtDemand && be.created == BuiltAtDemand + 2u; }));
+    be.urgent = 1u;
+    budget = int(Count);
+    CHECK(waitFor([&] { return sc->stats().built == BuiltAtDemand + 2u; }));
+
+    uint32_t waited = 0u;
+    for (uint32_t i = 0u; i < Needed; i++) {
+      FakeShader* v = vs[i % 64u].ptr();
+      Rc<MtlShaderFunction> vf = v->drawFunction(nullptr), pf = ps[i]->drawFunction(v);
+      MtlPsoUse use;
+      Rc<FakePso> pso = be.renderMiss(entries[i].key, vf.ptr(), pf.ptr(), use);
+      pso->wait();
+      sc->record(entries[i].key, vf.ptr(), pf.ptr(), pso.ptr(), use);
+      waited += use != MtlPsoUse::Hit;
+    }
+    CHECK(be.created == BuiltAtDemand + 2u && exists(cfg.file + ".prewarm"));
+    be.urgent = 0u;
+
+    CHECK(sc->waitPrewarmIdle(20000u));
+    CHECK(waitFor([&] { return !exists(cfg.file + ".prewarm"); }));
+    sc->shutdown();
+
+    // Each pipeline was built once, by a worker or by the draw that got there first.
+    const auto s = sc->stats();
+    CHECK(be.runs == Count && s.dup == waited && s.built == Count - waited && !s.failed && !s.skipped);
+    CHECK(entriesOf(cfg.file).size() == Count);
+    return waited;
+  };
+
+  const uint32_t production = waits(Production), firstUse = waits(FirstUse), arrival = waits(Arrival);
+  std::printf("launch burst: the draws waited for %u of %u builds (by first use alone %u, by arrival %u)\n",
+    production, Needed, firstUse, arrival);
+  CHECK(production * 2u <= firstUse && production * 2u <= arrival);
+  CHECK(firstUse && arrival);
 }
 
 // A failed prewarm build is not adopted: the draw builds its own.
@@ -3482,6 +3606,7 @@ int main(int argc, char** argv) {
   testCrashGuard();
   testCrashChain();
   testBoost();
+  testLaunchBurst();
   testFailedPrewarmNotAdopted();
   testSeedDatabase();
   testSeedMerge();
@@ -3507,6 +3632,7 @@ int main(int argc, char** argv) {
   if (!compile_stats::g_enabled) {   // read at start: the last test runs in a profiled copy
     if (!g_failures) {
       setenv("D9MT_PROFILE", "1", 1);
+      std::fflush(stdout);
       execl(argv[0], argv[0], "timing", nullptr);
       g_failures++;
     }
