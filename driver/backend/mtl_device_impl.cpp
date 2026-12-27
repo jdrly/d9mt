@@ -648,6 +648,7 @@ namespace dxvk::backend {
   // Metal language than this macOS supports).
   // `reason`: Metal's text when it rejects the library.
   static obj_handle_t newLibraryFromBytes(obj_handle_t device, const void* metallib, size_t size, std::string& reason) {
+    reason.clear();
     obj_handle_t data = DispatchData_alloc_init(uint64_t(uintptr_t(metallib)), uint64_t(size));
     if (!data) {
       Logger::err("MtlDeviceImpl::createShaderFunction: DispatchData_alloc_init failed");
