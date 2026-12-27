@@ -45,7 +45,7 @@
 # Exit status: 0 the table was written (whatever it says); 1 a tool failed, or a name of the file
 # matched no function in either build; 2 usage.
 set -euo pipefail
-[ $# -ge 3 ] && [ $# -le 4 ] || { sed -n '2,36p' "$0" >&2; exit 2; }
+[ $# -ge 3 ] && [ $# -le 4 ] || { sed -n '2,46p' "$0" >&2; exit 2; }
 for f in "$1" "$2" "$3"; do [ -f "$f" ] || { echo "cmp-hot-code: no file $f" >&2; exit 2; }; done
 exec python3 -I - "$@" <<'PY'
 import bisect, os, re, subprocess, sys

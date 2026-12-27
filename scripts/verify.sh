@@ -116,8 +116,8 @@ done
 
 CHANGED_FILES=()
 collect_changed_files() {
-  if ! git rev-parse --verify "$BASE" >/dev/null 2>&1; then
-    echo "FATAL: base ref '$BASE' not found (pass --base <ref>)" >&2
+  if ! git merge-base "$BASE" HEAD >/dev/null 2>&1; then
+    echo "FATAL: no merge base of '$BASE' and HEAD (a shallow clone?); pass --base <ref>" >&2
     exit 2
   fi
   mapfile -t CHANGED_FILES < <(
@@ -291,7 +291,7 @@ run_scripts_check() {
   local sc_files=() f
   for f in "${CHANGED_FILES[@]}"; do
     case "$f" in
-      scripts/*.sh) [ -f "$f" ] && sc_files+=("$f") ;;
+      scripts/*.sh|ci/*.sh|.github/*.sh) [ -f "$f" ] && sc_files+=("$f") ;;
     esac
   done
   if [ "${#sc_files[@]}" -eq 0 ]; then
@@ -309,7 +309,7 @@ run_scripts_check() {
     skip_step "shellcheck (not installed)"
   fi
 
-  local all_sh=(scripts/*.sh)
+  local all_sh=(scripts/*.sh ci/gpu/*.sh .github/*.sh)
   # shellcheck disable=SC2016 # expands in the inner shell; bash -n checks only its first argument
   run_cmd "bash -n" bash -c 'rc=0; for f; do bash -n "$f" || rc=1; done; exit "$rc"' _ "${all_sh[@]}"
 
@@ -329,7 +329,21 @@ with tempfile.TemporaryDirectory() as d:
   run_cmd "test-perf-compare" python3 -I "$V2/scripts/test-perf-compare.py"
   run_cmd "test-cmp-hash-runs" python3 -I "$V2/scripts/test-cmp-hash-runs.py"
   run_cmd "test-bench-counters" python3 -I "$V2/scripts/test-bench-counters.py"
+  run_cmd "sm3_corpus-check" python3 -I "$V2/scripts/sm3_corpus.py" check
   run_cmd "test-check-switches" python3 -I "$V2/scripts/test-check-switches.py"
+  run_cmd "test-check-arm64ec" python3 -I "$V2/scripts/test-check-arm64ec.py"
+  run_cmd "test-check-arm64-bridge" python3 -I "$V2/scripts/test-check-arm64-bridge.py"
+  run_cmd "test-cache-paths" python3 -I "$V2/scripts/test-cache-paths.py"
+  if command -v clang >/dev/null 2>&1; then
+    run_cmd "test-layout-cmp" python3 -I "$V2/scripts/test-layout-cmp.py"
+  else
+    skip_step "test-layout-cmp.py (clang not installed)"
+  fi
+  if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 && command -v i686-w64-mingw32-g++ >/dev/null 2>&1; then
+    run_cmd "test-cmp-hot-code" bash "$V2/scripts/test-cmp-hot-code.sh"
+  else
+    skip_step "test-cmp-hot-code.sh (needs both mingw compilers)"
+  fi
   run_switches_once
 }
 

@@ -161,7 +161,7 @@ What a carry does:
       `mtl_context_transfer.cpp` ~1052) belongs to the carried pass itself, so N is right;
     - each MetalFX present keeps its scaler and output slot in the consuming serial's batch,
       so a resize can drop the pool's references even with an open carry.
-  - The test is §5's hash suite with G1 forced (`=always`, `D9MT_EARLY_COMMIT_MIN_MIB=0`) on
+  - The test is §5's hash suite with G1 forced (`=always`, which still carries only passes of at least 8 MiB) on
     tests that clear and transfer mid-pass, plus `MTL_DEBUG_LAYER`.
 - `submit()` clears `m_completePending` first (its own `closePass` must not complete again),
   and clears `carryOpen` after `onSubmit`. Any real submit completes an open carry: a
@@ -235,7 +235,7 @@ What a carry does:
 ## 5. Tests (correctness)
 
 **Merge gates** (0a2ecf2d, review-014):
-- **(a)** The hash suite with G1 forced (`=always`, `D9MT_EARLY_COMMIT_MIN_MIB=0`), alone and with
+- **(a)** The hash suite with G1 forced (`=always`), alone and with
   `MTL_DEBUG_LAYER=1`, and with G1 default: frame-identical to base. Under the debug layer it
   is compared with the base's own debug run (the FF ubershader's validation failures in
   `code`/`code_ff` predate this).

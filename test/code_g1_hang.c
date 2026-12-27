@@ -98,6 +98,7 @@ int main(void) {
         break;
       }
       case 3: {
+        int uploads = 0;
         for (int i = 0; i < 4; i++) {
           D3DLOCKED_RECT lr;
           if (FAILED(IDirect3DTexture9_LockRect(big[i], 0, &lr, NULL, 0))) break;
@@ -105,9 +106,10 @@ int main(void) {
           IDirect3DTexture9_UnlockRect(big[i], 0);
           IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)big[i]);
           quads(400, 300 + i);
+          uploads++;
         }
         IDirect3DDevice9_SetTexture(dev, 0, NULL);
-        check(n, nowMs() - t0 < 5000.0, "4 x 26 MiB managed uploads in one pass (staging throttle)");
+        check(n, uploads == 4 && nowMs() - t0 < 5000.0, "4 x 26 MiB managed uploads in one pass (staging throttle)");
         break;
       }
       case 4: {

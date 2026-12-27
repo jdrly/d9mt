@@ -93,7 +93,7 @@ static void frame(int n) {
         { 160, 240, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: the open pass dropped it)" },
         { 280, 440, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: the open pass dropped it)" },
         { 480, 240, RED,   "right: the cleared depth" },
-        { 540,  40, RED,   "right: CYAN, then RED over it" },
+        { 380,  40, RED,   "right: CYAN, then RED over it" },
       };
       failed += check_pixels("DSL", backBuffer, sys, px, sizeof(px) / sizeof(px[0]));
     }

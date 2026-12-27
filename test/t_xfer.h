@@ -1,8 +1,7 @@
-/* Shared setup for code_stretch and code_colorfill (#14): a window, a device,
- * the texquad shaders, and readbacks that compare pixels with expected
- * values. Each failed comparison prints a FAIL line (run-hash-tests.sh marks
- * the test FAIL); the checks run in the first frame, every frame renders the
- * same. Colours are chosen so that 5/6-bit formats hold them exactly. */
+/* Shared setup for the transfer tests: a window, a device, the texquad shaders, and readbacks that
+ * compare pixels with expected values. Each failed comparison prints a FAIL line (run-hash-tests.sh
+ * marks the test FAIL). Every frame renders the same except where a test says otherwise. Colours are
+ * chosen so that 5/6-bit formats hold them exactly. */
 #define COBJMACROS
 #include <windows.h>
 #include <d3d9.h>
@@ -146,8 +145,6 @@ static inline void x_expect(const char *what, const XReadback *r, UINT x, UINT y
            (unsigned long)got, (unsigned long)(want & mask), (unsigned long)mask);
   }
 }
-
-#define X_INVALIDCALL ((HRESULT)0x8876086cL)
 
 /* An HRESULT that must be `want` (D3D9's answer on Windows). */
 static inline void x_expect_hr(const char *what, HRESULT got, HRESULT want) {

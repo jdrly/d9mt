@@ -804,7 +804,10 @@ _MTLCaptureManager_startCapture(void *obj) {
   NSString *path_str = [[NSString alloc] initWithCString:info->output_url.ptr encoding:NSUTF8StringEncoding];
   NSURL *url = [[NSURL alloc] initFileURLWithPath:path_str];
   desc.outputURL = url;
-  [(MTLCaptureManager *)params->capture_manager startCaptureWithDescriptor:desc error:nil];
+  NSError *error = nil;
+  params->ret = [(MTLCaptureManager *)params->capture_manager startCaptureWithDescriptor:desc error:&error];
+  if (!params->ret)
+    fprintf(stderr, "D9MT: GPU capture did not start: %s\n", error.localizedDescription.UTF8String ?: "no reason given");
   [url release];
   [path_str release];
   [desc release];

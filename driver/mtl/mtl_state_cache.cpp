@@ -1854,6 +1854,7 @@ namespace dxvk {
         unlockJournal(journalFd);
       if (++m_writeFailures <= 3u)
         Logger::warn(str::format("STATECACHE write failed: ", m_config.displayPath));
+      m_lastChange = now;   // the next try waits another debounce
       return;
     }
 

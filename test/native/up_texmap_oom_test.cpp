@@ -8,6 +8,7 @@
 //    draw, the UP draws before it read their own bytes, and it works once there is memory;
 //  - a texture that gets no map buffer, or whose data can't be mapped, fails the Lock or the readback with a
 //    null pointer and keeps its data, its readback and its state; the next one works;
+//  - a file mapping that can't be made for a chunk throws, and the next allocation gets a chunk of its own;
 //  - a constant buffer that gets no memory, for its first backing or a wrap, returns null and records nothing;
 //    what it handed out before keeps its bytes, and it works once there is memory;
 //  - without host memory the bridge is never asked for memory Metal would own, and nothing leaks.
@@ -50,6 +51,7 @@ enum class Fail { None, Host, Metal, NoMapping };
 constexpr Fail kFails[] = { Fail::Host, Fail::Metal, Fail::NoMapping };
 static Fail     g_inject = Fail::None;
 static bool     g_failViews = false;       // MapViewOfFile
+static bool     g_failFiles = false;       // CreateFileMappingA
 static unsigned g_refused = 0u;            // what the injected failure hit
 
 static std::map<obj_handle_t, bool> g_gpu;
@@ -70,6 +72,8 @@ static void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
 struct SYSTEM_INFO { uint32_t dwAllocationGranularity; };
 static void GetSystemInfo(SYSTEM_INFO* info) { info->dwAllocationGranularity = 65536u; }
 static HANDLE CreateFileMappingA(HANDLE, void*, unsigned, unsigned, size_t size, const char*) {
+  if (g_failFiles)
+    return nullptr;
   return new std::vector<uint8_t>(size);
 }
 static void CloseHandle(HANDLE h) { delete static_cast<std::vector<uint8_t>*>(h); }
@@ -927,7 +931,33 @@ static void failedCreate(Fail fail, D3DPOOL pool) {
   CHECK(create() && init.host == 1u);
 }
 
+// A file mapping that can't be made leaves no chunk behind: the next allocation gets one that maps.
+static void failedChunk() {
+  MemoryFilePool pool;
+  g_failFiles = true;
+  bool thrown = false;
+  try {
+    pool.alloc(4096u);
+  } catch (const DxvkError&) {
+    thrown = true;
+  }
+  g_failFiles = false;
+  CHECK(thrown && pool.getStats().memoryAllocated == 0u);
+
+  const int32_t allocation = pool.alloc(4096u);
+  CHECK(pool.getStats().memoryAllocated != 0u);   // else it lies in a chunk without a file
+  if (pool.getStats().memoryAllocated) {
+    void* data = pool.map(allocation);
+    CHECK(data != nullptr);
+    if (data)
+      std::memset(data, 0xa5, 4096u);
+    pool.unmap(allocation);
+  }
+  pool.free(allocation);
+}
+
 int main() {
+  failedChunk();
   for (Fail fail : kFails) {
     for (Kind kind : kKinds)
       for (Phase phase : { First, Rollover, Oversized })

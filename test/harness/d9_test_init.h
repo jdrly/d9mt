@@ -32,7 +32,7 @@ static inline HWND d9_test_window(const char *cls, const char *title, int x, int
   wc.lpszClassName = cls;
   RegisterClassA(&wc);
   HWND hwnd = CreateWindowA(cls, title, WS_OVERLAPPEDWINDOW | WS_VISIBLE, x, y, w, h, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) { printf("FAIL CreateWindow\n"); ExitProcess(2); }
+  if (!hwnd) { printf("FAIL CreateWindow\n"); fflush(stdout); ExitProcess(2); }
   return hwnd;
 }
 
@@ -55,7 +55,7 @@ static inline D3DPRESENT_PARAMETERS d9_test_params(UINT w, UINT h, UINT interval
 static inline IDirect3DDevice9 *d9_test_device(HWND hwnd, D3DPRESENT_PARAMETERS pp) {
   IDirect3DDevice9 *dev = NULL;
   d9_test_d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d9_test_d3d) { printf("FAIL Direct3DCreate9\n"); ExitProcess(2); }
+  if (!d9_test_d3d) { printf("FAIL Direct3DCreate9\n"); fflush(stdout); ExitProcess(2); }
   pp.hDeviceWindow = hwnd;
   D9_CHECK(IDirect3D9_CreateDevice(d9_test_d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
                                    D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev));

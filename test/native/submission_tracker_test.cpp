@@ -23,7 +23,7 @@
 // (no window). RetireBatch::run is the driver's minus the buffer recycling, which needs the device.
 //   x86_64-w64-mingw32-g++ -std=c++17 -O1 -DWINEMETAL_API='extern "C"' -I driver/backend \
 //     test/native/submission_tracker_test.cpp driver/backend/mtl_submission.cpp \
-//     build/driver-x64/obj/util_{log_log,thread,util_env,util_string}.cpp.o ... -o stt.exe
+//     driver/util/{log/log,thread,util_env,util_string}.cpp -o stt.exe -static && wine stt.exe
 #include "mtl_submission.h"
 #include "mtl_profiler.h"
 #include "../util/util_env.h"

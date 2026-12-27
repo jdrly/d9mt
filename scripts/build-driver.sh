@@ -50,6 +50,8 @@ esac
 # time, for a build that must stay within a memory budget.
 JOBS="${D9MT_JOBS:-12}"
 [[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
+# shellcheck source=scripts/build-deps.sh
+source "$V2/scripts/build-deps.sh"
 D9MT_CCACHE=()
 if [ -f "$V2/scripts/cache-env.sh" ]; then
   # shellcheck source=scripts/cache-env.sh
@@ -115,7 +117,7 @@ fi
 # clone), so a build never swaps a committed metallib for toolchain-dependent
 # output by accident. METALLIB_REGEN=1 forces regeneration, e.g. after
 # changing the conversion recipe below.
-# The build recipe is part of the hash: changing the target regenerates the metallibs.
+# The deployment target is part of the hash: changing it regenerates the metallibs.
 src_sha256() { { cat "$@"; echo "newest + compat macos-min $MACOS_MIN"; } | shasum -a 256 | cut -d' ' -f1; }
 FFSHADERS="$DRV/d3d9/shaders"
 FFHDR="$DRV/d3d9/d3d9_ff_metallib.h"
@@ -325,8 +327,7 @@ CORE+=("$DRV"/cs/dxvk_cs.cpp)
 # Vulkan-free (pure bit/page math); copied from upstream to the driver tree.
 CORE+=("$DRV"/dxvk/dxvk_allocator.cpp)
 CORE+=("$DRV"/mtl/mtl_format.cpp \
-       "$DRV"/mtl/mtl_presenter_stub.cpp "$DRV"/mtl/mtl_device_stub.cpp \
-       "$DRV"/mtl/mtl_memory_profile.cpp)
+       "$DRV"/mtl/mtl_device_stub.cpp "$DRV"/mtl/mtl_memory_profile.cpp)
 # Pipeline state cache (docs/state-cache.md): file format/index core + threads.
 CORE+=("$DRV"/mtl/mtl_state_cache_core.cpp "$DRV"/mtl/mtl_state_cache.cpp)
 # backend/: the Metal 4 backend. mtl/ holds the interfaces it implements.
@@ -377,34 +378,7 @@ wait_batch() {
   for p in "$@"; do wait "$p" || rc=1; done
   return "$rc"
 }
-# The compile flags are a dependency too (-D switches such as STATE_CACHE_TESTING, -O, the
-# compiler): a hash of them in $OBJ/.flags; when it changes, every object is stale. Written
-# once all objects compiled, so a failed build with new flags stays all-stale.
-FLAGS_HASH=$(printf '%s\n' "$MINGW" "${FLAGS[@]}" | shasum -a 256 | cut -c1-16)
-FLAGS_STALE=0
-[ "$(cat "$OBJ/.flags" 2>/dev/null)" = "$FLAGS_HASH" ] || FLAGS_STALE=1
-[ "$FLAGS_STALE" = 1 ] && [ -f "$OBJ/.flags" ] && echo "=== [driver] compile flags changed: rebuilding every object ==="
-# stale <obj> <src>: rebuild when the flags changed, the object is missing or older than its
-# source or than any file its dependency file (-MMD, <obj>.d) lists, one of those files is
-# gone (a header moved or deleted), or the object has no dependency file.
-stale() {
-  local obj="$1" src="$2" d f
-  [ "$FLAGS_STALE" = 0 ] && [ -f "$obj" ] && [ -f "$obj.d" ] && [ ! "$src" -nt "$obj" ] || return 0
-  # "obj: dep dep \" with continuation lines and -MP's "dep:" lines; "\ " is a space in a path
-  d=$(<"$obj.d")
-  d=${d//\\$'\n'/ }
-  d=${d#*:}
-  d=${d//\\ /$'\001'}
-  local -a deps
-  IFS=$' \t\n' read -r -d '' -a deps <<< "$d" || true
-  for f in "${deps[@]}"; do
-    case "$f" in *:) continue ;; esac
-    f=${f//$'\001'/ }
-    [ -e "$f" ] || return 0
-    [ "$f" -nt "$obj" ] && return 0
-  done
-  return 1
-}
+deps_begin "$OBJ" "$MINGW" "${FLAGS[@]}"
 # A name in INSTRUMENT_TUS that is no TU of this build would leave a profile without it.
 if [ "$PROFILE_INSTRUMENT" = 1 ]; then
   for tu in $INSTRUMENT_TUS; do
@@ -493,7 +467,7 @@ while IFS= read -r f; do
 done < <(find -L "$DXBC/sm3" "$DXBC/ir" "$DXBC/util" -name '*.cpp' | sort)
 [ "${#SM3_PIDS[@]}" -gt 0 ] && { wait_batch "${SM3_PIDS[@]}" || SM3_RC=1; }
 [ "$SM3_RC" -eq 0 ] || { echo "FATAL: libdxbcsm3 compile failed" >&2; exit 1; }
-printf '%s\n' "$FLAGS_HASH" > "$OBJ/.flags"
+deps_done
 rm -f "$DXBCSM3_LIB"
 "$MINGW_PREFIX-ar" rcsD "$DXBCSM3_LIB" "${SM3_OBJS[@]}"
 echo "  libdxbcsm3.a: $DXBCSM3_LIB ($(wc -c < "$DXBCSM3_LIB") bytes, ${#SM3_OBJS[@]} objs)"

@@ -22,7 +22,7 @@ pairs=(
 if [ "${1:-}" = "--restore" ]; then
   for p in "${pairs[@]}"; do
     dst="${p#*|}"
-    [ -f "$dst.cx-orig" ] && cp "$dst.cx-orig" "$dst" && echo "restored $dst"
+    if [ -f "$dst.cx-orig" ]; then cp "$dst.cx-orig" "$dst"; echo "restored $dst"; fi
   done
   exit 0
 fi

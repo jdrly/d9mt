@@ -617,6 +617,8 @@ def main(argv):
         for c in cases:
             print(c.name)
         return 0
+    if not cases:
+        raise SystemExit('[ref] no case selected')
 
     runner = WineRunner(dll, 'x86' if '--x86' in argv else 'x64')
     sdir = runner.reset_dir('s')

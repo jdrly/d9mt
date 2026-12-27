@@ -646,7 +646,8 @@ namespace dxvk::backend {
 
   // A Metal library from metallib bytes, or 0 if Metal rejects them (for example a newer
   // Metal language than this macOS supports).
-  static obj_handle_t newLibraryFromBytes(obj_handle_t device, const void* metallib, size_t size) {
+  // `reason`: Metal's text when it rejects the library.
+  static obj_handle_t newLibraryFromBytes(obj_handle_t device, const void* metallib, size_t size, std::string& reason) {
     obj_handle_t data = DispatchData_alloc_init(uint64_t(uintptr_t(metallib)), uint64_t(size));
     if (!data) {
       Logger::err("MtlDeviceImpl::createShaderFunction: DispatchData_alloc_init failed");
@@ -655,8 +656,15 @@ namespace dxvk::backend {
     obj_handle_t err = 0u;
     obj_handle_t library = MTLDevice_newLibrary(device, data, &err);
     NSObject_release(data);
-    if (err)
+    if (err) {
+      char buf[512] = { };
+      if (obj_handle_t desc = NSObject_description(err)) {
+        NSString_getCString(desc, buf, sizeof(buf) - 1u, WMTUTF8StringEncoding);
+        NSObject_release(desc);
+      }
+      reason = buf;
       NSObject_release(err);
+    }
     return library;
   }
 
@@ -666,16 +674,17 @@ namespace dxvk::backend {
       return nullptr;
 
     fatal::breadcrumb("shader library creation");
-    obj_handle_t library = newLibraryFromBytes(m_device.handle(), metallib, size);
+    std::string reason;
+    obj_handle_t library = newLibraryFromBytes(m_device.handle(), metallib, size, reason);
     if (!library && fallback && fallbackSize) {
       static std::atomic<bool> logged = { false };
       if (!logged.exchange(true))
         Logger::info("MtlDeviceImpl::createShaderFunction: embedded metallib not supported by this macOS, using its Compat build");
-      library = newLibraryFromBytes(m_device.handle(), fallback, fallbackSize);
+      library = newLibraryFromBytes(m_device.handle(), fallback, fallbackSize, reason);
     }
 
     if (!library) {
-      Logger::err("MtlDeviceImpl::createShaderFunction: newLibraryWithData failed");
+      Logger::err(str::format("MtlDeviceImpl::createShaderFunction: newLibraryWithData failed: ", reason));
       return nullptr;
     }
 

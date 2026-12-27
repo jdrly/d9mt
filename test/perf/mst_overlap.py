@@ -66,10 +66,13 @@ def rows(trace, run, schema):
             elif stack:
                 stack[-1].append(n)
     except ET.ParseError:
-        pass
+        if cols:   # cut off inside the table; a missing table has no columns
+            raise SystemExit("mst_overlap.py: the export of %s is truncated" % schema)
     finally:
         p.stdout.close()
         p.wait()
+    if p.returncode:
+        print("mst_overlap.py: WARNING: xctrace export of %s ended with exit status %d" % (schema, p.returncode), file=sys.stderr)
 
 
 def txt(r, k):

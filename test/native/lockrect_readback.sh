@@ -80,6 +80,9 @@ int main() {
             start + z * srcSlice + y * srcPitch, e.width * format.bytes));
     }
   }
+  // 4 GiB and more: no 32-bit wrap
+  for (MtlExtent3D e : {MtlExtent3D{32768,32768,1}, {1024,1024,1024}})
+    assert(D3D9CommonTexture({ConvertFormatUnfixed(D3D9Format::A8R8G8B8), e}).GetMipSize(0) == 1ull << 32);
   uint16_t uv = (63u << 10) | (15u << 5) | 16u;
   int16_t rgba[4];
   D3D9BumpFormat::Get(D3D9ConversionFormat_L6V5U5).Expand(rgba, &uv, {1,1,1}, 4, 4);

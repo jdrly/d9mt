@@ -21,14 +21,14 @@ sleep 1
 # Metal driver via APITRACE_FORCE_MODULE_PATH (distinct name avoids the circular
 # self-load and the system32 builtin-resolution problems).
 cp "$APITRACE_D3D9" "$TESTDIR/d3d9.dll"
-cp "$V2/build/d3d9.dll" "$TESTDIR/d3d9_metal.dll"
-cp "$V2/build/$EXE" "$TESTDIR/"
+cp "$V2/build/driver/d3d9.dll" "$TESTDIR/d3d9_metal.dll"
+cp "$V2/build/test/$EXE" "$TESTDIR/"
 rm -f "$TESTDIR"/*.trace
 rm -f "$SYS32/d3d9.dll"
 
 cd "$TESTDIR"
 export TRACE_FILE='C:\d9mt-test\app.trace'
 export APITRACE_FORCE_MODULE_PATH='C:\d9mt-test\d3d9_metal.dll'
-export WINEDLLOVERRIDES='d3d9=n;winemetal=n'
+export WINEDLLOVERRIDES='d3d9=n;winemetal=b'
 "$WINE" --bottle "$BOTTLE" start /unix "$TESTDIR/$EXE" >/dev/null 2>&1 &
 echo "[apitrace] launched $EXE (pid $!) — forwarding to d3d9_metal.dll"

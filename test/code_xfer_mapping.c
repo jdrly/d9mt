@@ -34,6 +34,7 @@ static void frame(int n) {
     return;
   for (int i = 0; i < 4; i++) {
     if (!has[i]) {
+      x_failed++;
       printf("FAIL %s render target not supported\n", kName[i]);
       continue;
     }

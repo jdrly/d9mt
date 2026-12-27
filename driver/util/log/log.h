@@ -7,11 +7,12 @@
 #include <string>
 
 #include "../thread.h"
+#include "../util_profile.h"
 
 namespace dxvk {
 
   inline bool d9mtTrace() {
-    static const bool s_on = std::getenv("D9MT_TRACE") != nullptr;
+    static const bool s_on = profileEnvEnabled(std::getenv("D9MT_TRACE"));
     return s_on;
   }
 

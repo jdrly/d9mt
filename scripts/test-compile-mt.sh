@@ -11,7 +11,9 @@ set -euo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 BR="$V2/bridge"
 DX="$V2/third_party/dxbc-spirv"
-LLVM="$V2/toolchains/llvm-x86_64"
+# shellcheck source=scripts/cache-env.sh
+source "$V2/scripts/cache-env.sh"
+LLVM="$(d9mt_find_llvm "$V2")"
 AIRLIB_OBJ="$V2/build/airlib/obj"
 OUT="$V2/build/compile-mt"
 mkdir -p "$OUT"

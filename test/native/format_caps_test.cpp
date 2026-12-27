@@ -72,6 +72,7 @@ namespace dxvk {
     D3D9Options options;
     const D3D9Options& GetOptions() const { return options; }
     bool IsD3D8Compatible() const { return false; }
+    bool extended = false;
   };
 
   struct D3D9Adapter {
@@ -81,6 +82,7 @@ namespace dxvk {
 
     explicit D3D9Adapter(Parent& parent) : m_parent(&parent), m_table(this, parent.options) { }
     D3D9_MTL_FORMAT_MAPPING GetFormatMapping(D3D9Format f) const { return m_table.GetFormatMapping(f); }
+    bool IsExtended() const { return m_parent->extended; }
     static bool IsSupportedAdapterFormat(D3D9Format f) { return f == D3D9Format::X8R8G8B8; }
 
     HRESULT CheckDeviceFormat(D3DDEVTYPE, D3D9Format, DWORD, D3DRESOURCETYPE, D3D9Format);

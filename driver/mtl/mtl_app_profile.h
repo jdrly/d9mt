@@ -164,6 +164,9 @@ namespace dxvk {
       { "discardDepthAtPresent",     p.discardDepthAtPresent },
       { "dropUnusedDepthAttachment", p.dropUnusedDepthAttachment },
       { "constUploadAlign16",        p.constUploadAlign16 },
+      { "frameFlushPacing",          p.frameFlushPacing },
+      { "sceneScale",                p.sceneScale },
+      { "foldDepthResolve",          p.foldDepthResolve },
     };
     std::string line = "d9mt: app profile fields:";
     const char* separator = " ";

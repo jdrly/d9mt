@@ -38,6 +38,7 @@ namespace dxvk {
     bool        pathInit      = false;
     uint64_t    lastPollMs    = 0u;
     bool        fileSeen      = false;
+    bool        openFailed    = false;   // logged once until the file opens
     uint64_t    fileMtime     = 0u;
     uint64_t    fileSize      = 0u;
     uint64_t    dumpMtime     = 0u;

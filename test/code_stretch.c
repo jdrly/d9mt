@@ -141,9 +141,9 @@ static void frame(int n) {
   }
   {
     RECT emptySrc = {8, 8, 8, 16}, emptyDst = {4, 4, 20, 4};
-    x_expect_hr("empty source rect", IDirect3DDevice9_StretchRect(x_dev, srcS, &emptySrc, s48, NULL, D3DTEXF_POINT), X_INVALIDCALL);
-    x_expect_hr("empty destination rect", IDirect3DDevice9_StretchRect(x_dev, srcS, NULL, s48, &emptyDst, D3DTEXF_POINT), X_INVALIDCALL);
-    x_expect_hr("depth-stencil D24S8 to D16", IDirect3DDevice9_StretchRect(x_dev, dsA, NULL, ds16, NULL, D3DTEXF_NONE), X_INVALIDCALL);
+    x_expect_hr("empty source rect", IDirect3DDevice9_StretchRect(x_dev, srcS, &emptySrc, s48, NULL, D3DTEXF_POINT), D3DERR_INVALIDCALL);
+    x_expect_hr("empty destination rect", IDirect3DDevice9_StretchRect(x_dev, srcS, NULL, s48, &emptyDst, D3DTEXF_POINT), D3DERR_INVALIDCALL);
+    x_expect_hr("depth-stencil D24S8 to D16", IDirect3DDevice9_StretchRect(x_dev, dsA, NULL, ds16, NULL, D3DTEXF_NONE), D3DERR_INVALIDCALL);
     x_expect_hr("depth-stencil D24S8 to D24S8", IDirect3DDevice9_StretchRect(x_dev, dsA, NULL, dsB, NULL, D3DTEXF_NONE), D3D_OK);
   }
   printf("R5G6B5 %s, 4x MSAA %s\n", has565 ? "tested" : "not supported", hasMsaa ? "tested" : "not supported");

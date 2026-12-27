@@ -208,8 +208,8 @@ namespace dxvk {
     D3DKMT_CREATEDCFROMMEMORY createInfo;
     createInfo.pMemory     = lockedRect.pBits;
     createInfo.Format      = static_cast<D3DFORMAT>(desc.Format);
-    createInfo.Width       = desc.Width;
-    createInfo.Height      = desc.Height;
+    createInfo.Width       = std::max(1u, desc.Width  >> m_mipLevel);
+    createInfo.Height      = std::max(1u, desc.Height >> m_mipLevel);
     createInfo.Pitch       = lockedRect.Pitch;
     createInfo.hDeviceDc   = CreateCompatibleDC(NULL);
     createInfo.pColorTable = nullptr;
@@ -217,10 +217,14 @@ namespace dxvk {
     createInfo.hBitmap     = nullptr;
     createInfo.hDc         = nullptr;
 
-    if (D3DKMTCreateDCFromMemory(&createInfo))
-      Logger::err("D3D9: Failed to create GDI DC");
-
+    const auto status = D3DKMTCreateDCFromMemory(&createInfo);
     DeleteDC(createInfo.hDeviceDc);
+
+    if (unlikely(status)) {
+      Logger::err("D3D9: Failed to create GDI DC");
+      UnlockRect();
+      return D3DERR_INVALIDCALL;
+    }
 
     m_hdc     = createInfo.hDc;
     m_hbitmap = createInfo.hBitmap;

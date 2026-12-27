@@ -138,8 +138,8 @@ and rebuilds them in the background in later sessions, also after an update that
 the other two ([docs/state-cache.md](docs/state-cache.md),
 [ADR-0003](docs/adr/0003-pipeline-state-cache-in-d3d9.md)).
 
-The bridge in `bridge/` is DXMT's `winemetal` plus vertex-descriptor pipelines, per-slot
-samplers, vertex textures, the AIR compile calls and the Metal 4 command calls.
+The bridge in `bridge/` is DXMT's `winemetal` plus vertex-descriptor pipelines, the
+AIR compile calls and the Metal 4 command calls.
 [`bridge/UPSTREAM`](bridge/UPSTREAM) lists the changes.
 
 More depth:
@@ -159,9 +159,10 @@ More depth:
 
 - An Apple silicon Mac on macOS 26 or later.
 - Rosetta 2, because Wine's unix side, and `winemetal.so` with it, runs as x86_64.
-- A Wine engine with an x86_64 unix side and the winemac hook DXMT's bridge uses,
-  `macdrv_get_metal_layer`. d9mt's testing uses the CrossOver 24.0.7 engine. Nobody has tested
-  upstream Wine. 32-bit games need 32-on-64 support, as CrossOver has.
+- A Wine engine with an x86_64 unix side whose `winemac.so` exports
+  `macdrv_functions`, or `get_win_data`, `release_win_data`, `macdrv_view_create_metal_view` and
+  `macdrv_view_get_metal_layer`. d9mt's testing uses the engine `cx-26.3.0-8` from
+  `jdrly/wine-engine`. Nobody has tested upstream Wine. 32-bit games need 32-on-64 support, as CrossOver has.
 
 ## Build
 

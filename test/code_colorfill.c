@@ -75,13 +75,13 @@ static void frame(int n) {
   /* Invalid fills: D3DERR_INVALIDCALL, and the surface keeps its contents. */
   RECT misaligned = {5, 5, 10, 10}, oob = {56, 56, 72, 72}, empty = {10, 10, 10, 20};
   RECT inverted = {20, 20, 10, 10}, negative = {-4, 0, 8, 8};
-  x_expect_hr("fill texture without RENDERTARGET", IDirect3DDevice9_ColorFill(x_dev, notRtS, NULL, C_B), X_INVALIDCALL);
-  x_expect_hr("fill DXT1 texture without RENDERTARGET", IDirect3DDevice9_ColorFill(x_dev, dxtTexS, NULL, C_B), X_INVALIDCALL);
-  x_expect_hr("fill DXT1 rect inside blocks", IDirect3DDevice9_ColorFill(x_dev, plainDxt[0], &misaligned, C_A), X_INVALIDCALL);
-  x_expect_hr("fill rect outside", IDirect3DDevice9_ColorFill(x_dev, rtS, &oob, C_D), X_INVALIDCALL);
-  x_expect_hr("fill empty rect", IDirect3DDevice9_ColorFill(x_dev, rtS, &empty, C_D), X_INVALIDCALL);
-  x_expect_hr("fill inverted rect", IDirect3DDevice9_ColorFill(x_dev, rtS, &inverted, C_D), X_INVALIDCALL);
-  x_expect_hr("fill negative rect", IDirect3DDevice9_ColorFill(x_dev, rtS, &negative, C_D), X_INVALIDCALL);
+  x_expect_hr("fill texture without RENDERTARGET", IDirect3DDevice9_ColorFill(x_dev, notRtS, NULL, C_B), D3DERR_INVALIDCALL);
+  x_expect_hr("fill DXT1 texture without RENDERTARGET", IDirect3DDevice9_ColorFill(x_dev, dxtTexS, NULL, C_B), D3DERR_INVALIDCALL);
+  x_expect_hr("fill DXT1 rect inside blocks", IDirect3DDevice9_ColorFill(x_dev, plainDxt[0], &misaligned, C_A), D3DERR_INVALIDCALL);
+  x_expect_hr("fill rect outside", IDirect3DDevice9_ColorFill(x_dev, rtS, &oob, C_D), D3DERR_INVALIDCALL);
+  x_expect_hr("fill empty rect", IDirect3DDevice9_ColorFill(x_dev, rtS, &empty, C_D), D3DERR_INVALIDCALL);
+  x_expect_hr("fill inverted rect", IDirect3DDevice9_ColorFill(x_dev, rtS, &inverted, C_D), D3DERR_INVALIDCALL);
+  x_expect_hr("fill negative rect", IDirect3DDevice9_ColorFill(x_dev, rtS, &negative, C_D), D3DERR_INVALIDCALL);
 
   XReadback rb;
   rb = x_read(rtS);

@@ -5,13 +5,9 @@ Policy:   docs/adr/0011-metal-4-only.md: Metal 4 only. DXMT code that d9mt doesn
           use may be deleted, dispatch slot numbers never change, and only the
           Metal 4 code takes fixes from upstream.
 Local changes:
-  - airconv_thunks.{c,h} kept and still built into winemetal.dll, but their
-    DXMT SM50*/DXSO* entry points are unreachable: d9mt doesn't ship DXMT airconv,
-    and unix/dxso_stubs.c stubs them on the unix side (initialization and
-    compilation return failure, SM50GetErrorMessage returns 0, the rest are
-    no-ops).
-    Shaders compile through d9mtair_thunks.{c,h}, in the same dispatch style,
-    backed by the airlib/ compile core (AirBuilder + LLVM).
+  - DXMT's airconv and its SM50*/DXSO* entry points are removed. Shaders
+    compile through d9mtair_thunks.{c,h}, in the same dispatch style, backed by the
+    airlib/ compile core (AirBuilder + LLVM).
   - unix/air_cache.c, unix/air_cache_lineage.{c,h} (d9mt's own): the AIR compile
     thunks and the persistent AIR metallib cache in front of them, keyed on the
     AIR codegen id (docs/adr/0006-air-cache-keyed-on-codegen.md). unix/cache.c
@@ -20,25 +16,20 @@ Local changes:
   - unix/cache_paths.h (d9mt's own): the default paths of the AIR cache and the PSO
     archives, separate for an arm64 bridge.
   - unix/heat_prof.h (d9mt's own): frame boundaries for Wine's hitch profiler.
+  - unix/metal_cache.h, unix/pso_health.h, unix/present_ring.h,
+    unix/overlay_timing.h, unix/exit_trace.h (d9mt's own): access to Metal's
+    shader cache, the PSO archives' health records, the presented-time ring, the
+    overlay's GPU times and the teardown trace.
   - winecrt0_compat.c, wineunixlib.h: on ARM64EC the thunks reach the unix side
     through ntdll's exported __wine_unix_call_dispatcher, as an arm64 Wine's own
     winecrt0 does. That build is named d9mtmetal, not winemetal.
   - unix/winemetal_unix.c, _CreateMetalViewFromHWND: no view for a window winemac
     has no data for (upstream dereferences the NULL).
   - winemetal.h / winemetal_thunks.{c,h} / unix/winemetal_unix.c: additive
-    ABI entries, appended to keep existing values stable:
-      #1 vertex-descriptor-capable render PSO creation (unix call 153).
-      #2 per-slot sampler + vertex-texture render commands — the wmtcmd render
-         encoder gains WMTRenderCommandSetFragmentSamplerState,
-         WMTRenderCommandSetVertexTexture, WMTRenderCommandSetVertexSamplerState
-         (appended after SetArgumentBufferOffset in enum WMTRenderCommandType),
-         replayed as [setFragmentSamplerState:/setVertexTexture:/
-         setVertexSamplerState: atIndex:] in the render encodeCommands switch.
-         Reuses the existing wmtcmd_render_settexture shape plus a mirrored
-         wmtcmd_render_setsamplerstate (obj_handle_t sampler + uint8 index).
-         No new unix-call slot: these ride the existing encodeCommands chain.
-         D3D9 binds 16 flat sampler slots + vertex textures; DXMT's D3D11 model
-         binds via argument buffers, so upstream's wmtcmd lacked these.
+    ABI entries, appended to keep existing values stable. __wine_unix_call_funcs
+    has the current table; a slot whose call was deleted since holds _removed_call:
+      #1 vertex-descriptor-capable render PSO creation (unix call 153, deleted
+         since: the MTL4 call 196 takes the same vertex info).
       #3 d9mtair AIR-compile thunks (unix calls 154..156): D9MTAirVersion/
          Compile/Free, backed by the airlib compile core.
       #4 FULL METAL 4 SURFACE (unix calls 157..200). DXMT's winemetal4 exposes
@@ -61,7 +52,7 @@ Local changes:
            164 MTL4CommandBuffer_beginCommandBuffer (-beginCommandBufferWithAllocator:)
            165 MTL4CommandBuffer_endCommandBuffer
            166 MTL4CommandBuffer_useResidencySet
-           167 MTL4CommandQueue_commit            (-commit:count:)
+           167 MTL4CommandQueue_commit            (-commit:count:options:)
            168 MTL4CommandQueue_waitForDrawable
            169 MTL4CommandQueue_signalDrawable
            170 MTL4CommandQueue_signalEvent       (events moved to queue in MTL4)
@@ -108,8 +99,19 @@ Local changes:
              via MTL4LibraryFunctionDescriptor.vertexFunctionDescriptor /
              fragmentFunctionDescriptor, and the compiler entry is
              -newRenderPipelineStateWithDescriptor:compilerTaskOptions:error:.
-           - Queue commit is -commit:count: (no options variant needed).
-         Smoke: bridge/tests/bridge_smoke.cpp gains an MTL4 section — queue/allocator/
+         Smoke: bridge/tests/bridge_smoke.cpp — queue/allocator/
          command buffer + argument table + residency set + MTL4Compiler PSO +
          a real render pass encoding one draw, commit, and shared-event
          completion wait.
+      #5 unix calls 201..221:
+           201, 211, 213  present a drawable: at once, after a minimum duration,
+                          tracked in a present stream
+           212, 215       a view's visibility and present state
+           214, 216, 217  drain, create and release a present stream
+           203            encoder barrier
+           204..207       residency sets: remove an allocation, the layer's set,
+                          add to and remove from a queue
+           208            replay a chunk of render commands
+           209, 210       MetalFX spatial scaler: create, encode
+           218, 219       process detach, teardown trace
+           220, 221       the overlay: its pipeline, the drawable's scale

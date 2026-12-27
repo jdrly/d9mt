@@ -19,36 +19,6 @@ namespace dxvk {
 
   const static ProfileList g_profiles = {
 
-    { R"(\\nioh\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\Atelier_(Ayesha|Escha_and_Logy|Shallie)(_EN)?\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\A18\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\A(11R|12V|13V)_x64_Release(_en)?\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\Atelier_(Lulua|Lydie_and_Suelle|Ryza(_2|_3)?|Sophie_2)\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\Atelier_(Lydie_and_Suelle|Firis|Sophie)_DX\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\FAIRY_TAIL\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\CNN\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\SOPFFO\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\SRBT\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
     { R"(\\Crysis(64)?\.exe$)", {{
       { "d3d9.maxFrameRate",                  "-1" },
     }} },
@@ -109,7 +79,6 @@ namespace dxvk {
       { "d3d9.forceDrawTimeBufferUpload",   "True" },
     }} },
     { R"(\\vampire\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
       { "d3d9.memoryTrackTest",             "True" },
       { "d3d9.maxAvailableMemory",          "1024" },
     }} },
@@ -125,10 +94,8 @@ namespace dxvk {
     { R"(\\(GTAIV|EFLC)\.exe$)", {{
       { "d3d9.hideNvidiaGpu",               "True" },
       { "d3d9.supportDFFormats",           "False" },
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
     }} },
     { R"(\\(BF2|BF2142|PRBF2)\.exe$)", {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
       { "d3d9.countLosableResources",      "False" },
     }} },
     { R"(\\SpellForce2.*\.exe$)", {{
@@ -142,7 +109,6 @@ namespace dxvk {
       { "d3d9.cachedWriteOnlyBuffers",      "True" },
     }} },
     { R"(\\mm\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
       { "d3d9.memoryTrackTest",             "True" },
     }} },
     { R"(\\mafia2\.exe$)", {{
@@ -155,17 +121,8 @@ namespace dxvk {
     { R"(\\DragonNest_x64\.exe$)", {{
       { "d3d9.memoryTrackTest",             "True" },
     }} },
-    { R"(\\DST\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
     { R"(\\k2\.exe$)", {{
       { "d3d9.memoryTrackTest",             "True" },
-    }} },
-    { R"(\\tlpsl\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
-    { R"(\\NINJA GAIDEN SIGMA(2)?\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
     }} },
     { R"(\\Demonstone\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
@@ -260,11 +217,7 @@ namespace dxvk {
       { "d3d9.maxFrameRate",                 "-60" },
     }} },
     { R"(\\(PANZERS|PANZERS_Phase_2)\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
       { "d3d9.cachedWriteOnlyBuffers",      "True" },
-    }} },
-    { R"(\\DCGAME\.EXE$)", {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
     }} },
     { R"(\\eldorado\.exe$)", {{
       { "d3d9.floatEmulation",            "Strict" },
@@ -288,17 +241,11 @@ namespace dxvk {
     { R"(\\Aviary Attorney\\nw\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
     }} },
-    { R"(\\drakensang\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
     { R"(\\AoK HD\.exe$)", {{
       { "d3d9.maxFrameLatency",                "1" },
     }} },
     { R"(\\Battlestationsmidway\.exe$)", {{
       { "d3d9.cachedWriteOnlyBuffers",      "True" },
-    }} },
-    { R"(\\AssassinsCreedIIGame\.exe$)" , {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
     }} },
     { R"(\\soniccd\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
@@ -315,17 +262,11 @@ namespace dxvk {
     { R"(\\ShippingPC-SkyGame\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
     }} },
-    { R"(\\ninthdawnii\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
     { R"(\\(DFX|dfx2)\.exe$)", {{
       { "d3d9.cachedWriteOnlyBuffers",      "True" },
     }} },
     { R"(\\prototypef\.exe$)", {{
       { "d3d9.hideAmdGpu",                  "True" },
-    }} },
-    { R"(\\SWTFU\.exe$)", {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
     }} },
     { R"(\\Fallout( -)? New Vegas.*\\(FalloutNV)?(Launcher)?\.exe$)", {{
       { "d3d9.floatEmulation",            "Strict" },
@@ -391,7 +332,6 @@ namespace dxvk {
       { "d3d9.floatEmulation",            "Strict" },
     }} },
     { R"(\\RedOrchestra\.exe$)", {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
       { "d3d9.countLosableResources",      "False" },
     }} },
     { R"(\\PH\.exe$)", {{
@@ -409,9 +349,6 @@ namespace dxvk {
     }} },
     { R"(\\(DLSteamEdition|dlords)\.exe$)", {{
       { "d3d9.textureMemory",                  "0" },
-    }} },
-    { R"(\\TestDrive2\.exe$)", {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
     }} },
     { R"(\\Perilous Warp\\system(64)?\\game\.exe$)", {{
       { "d3d9.hideNvidiaGpu",               "True" },
@@ -482,9 +419,6 @@ namespace dxvk {
     { R"(\\igi2\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
     }} },
-    { R"(\\Scrap\.exe$)", {{
-      { "d3d9.deferSurfaceCreation",        "True" },
-    }} },
     { R"(\\VRally3(Demo)?\.exe$)", {{
       { "d3d9.maxFrameRate",                 "-60" },
     }} },
@@ -538,14 +472,7 @@ namespace dxvk {
     { R"(\\splintercell\.exe$)", {{
       { "d3d9.hideAmdGpu",                  "True" },
       { "d3d9.maxFrameRate",                 "-60" },
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
       { "d3d8.scaleDref",                     "24" },
-    }} },
-    { R"(\\bin\\trainz\.exe$)", {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
-    }} },
-    { R"(\\AIM\.exe$)", {{
-      { "d3d9.deviceLossOnFocusLoss",       "True" },
     }} },
     { R"(\\SFC3\.exe$)", {{
       { "d3d9.countLosableResources",      "False" },

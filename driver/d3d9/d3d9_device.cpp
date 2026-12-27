@@ -1869,7 +1869,7 @@ namespace dxvk {
 
     InitReturnPtr(ppRenderTarget);
 
-    if (unlikely(ppRenderTarget == nullptr || RenderTargetIndex > caps::MaxSimultaneousRenderTargets))
+    if (unlikely(ppRenderTarget == nullptr || RenderTargetIndex >= caps::MaxSimultaneousRenderTargets))
       return D3DERR_INVALIDCALL;
 
     if (m_state.renderTargets[RenderTargetIndex] == nullptr)

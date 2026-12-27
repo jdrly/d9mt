@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# test-residency.sh — pipeline states in the residency set (#63), two native tests, each plain,
-# with ASan/UBSan and with TSan:
+# test-residency.sh — pipeline states in the residency set (#63) and the commit path, five native
+# tests, each plain and with ASan/UBSan, the first two also with TSan:
 #  - test/native/residency_pso_test.cpp: the tracker (driver/backend/mtl_residency.cpp as is):
 #    commit before use, the removal committed before release, no leak, concurrent adds, and who owns
 #    a buffer's host memory when its allocation fails (hostAlloc and create/renameBuffer, cut out);
@@ -19,8 +19,8 @@
 #    by test/native/device_teardown_extract.py) releases the sampler and depth-stencil caches
 #    normally and leaks them after a dropped submit. Plain and ASan/UBSan.
 # Needs DXVK's native headers as scripts/test-state-cache.sh (DXVK_NATIVE=<dir>).
-#   scripts/test-residency.sh [<driver tree>]   (default: this checkout's driver/; another tree's
-#                                                driver/ with this checkout's tests, for witnesses)
+#   scripts/test-residency.sh [<checkout root>]   (default: this checkout; another one's driver/ is
+#                                                  tested with this checkout's tests, for witnesses)
 # RESIDENCY_PLAIN_ONLY=1: the plain builds only; RESIDENCY_OUT=<dir>: where binaries and logs go.
 # D9MT_JOBS: how many variants build and run at once (default: the host's CPU count).
 # Every variant runs; exit status 1 if any of them fails or doesn't build.

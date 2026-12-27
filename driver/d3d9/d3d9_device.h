@@ -1255,7 +1255,8 @@ namespace dxvk {
     void        DebugEndDump();
     uint32_t    DebugObjId(const void* p);
     std::string DebugSurfaceDesc(D3D9CommonTexture* tex);
-    void        DebugWriteShader(const std::string& name, const void* code, size_t size);
+    // True when the file is on disk.
+    bool        DebugWriteShader(const std::string& name, const void* code, size_t size);
     void        DebugDumpRejectedShader(const std::string& name, const void* code, size_t size);
     template <typename Shader>
     std::string DebugShaderName(Shader* shader);

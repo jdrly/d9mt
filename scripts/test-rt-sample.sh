@@ -63,7 +63,7 @@ one() {
 }
 
 if [ "${1:-}" = storm ]; then
-  [ $# = 6 ] || { sed -n '8,11p' "$0" >&2; exit 64; }
+  [ $# = 6 ] || { sed -n '9,12p' "$0" >&2; exit 64; }
   runs=$2; shift 2
   died=0 hung=0 other=0 nested=0
   for i in $(seq 1 "$runs"); do

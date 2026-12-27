@@ -256,13 +256,15 @@ namespace dxvk {
     while (chunkSize < minSize)
       chunkSize <<= 1u;
 
+    // The mapping can throw, so it comes before anything is published.
+    MemoryFile file(chunkSize);
     auto chunkIndex = m_pageAllocator.addChunk(chunkSize);
 
     if (chunkIndex >= m_chunks.size())
       m_chunks.resize(chunkIndex + 1u);
 
     auto& chunk = m_chunks.at(chunkIndex);
-    chunk.file = MemoryFile(chunkSize);
+    chunk.file = std::move(file);
     chunk.size = chunkSize;
 
     m_memoryAllocated += chunk.size;

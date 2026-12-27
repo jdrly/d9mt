@@ -37,8 +37,7 @@ def main():
     handoff = ''.join((
         cut(presenter, '    dxvk::thread              m_acqThread;', '    std::atomic<uint64_t>     m_lastVis'),
         cut(presenter, '    void recreate(', '    void setSyncInterval('),
-        cut(presenter, '    MtlAcquiredDrawable acquireNextImage(', '    void present('),
-        cut(presenter, '    void signalFrameLatency(', '    MtlExtent2D getImageExtent('),
+        cut(presenter, '    MtlAcquiredDrawable acquireNextImage(', '    MtlExtent2D getImageExtent('),
         cut(presenter, '    bool isDrawableStalled(', '  private:'),
         cut(presenter, '    void startAcquirer(', '    void applyProps('),
     ))

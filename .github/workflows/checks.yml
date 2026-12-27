@@ -95,6 +95,9 @@ jobs:
       - name: Environment switches
         run: python3 -I scripts/check-switches.py && python3 -I scripts/test-check-switches.py
 
+      - name: Test shaders match D3DX's bytecode
+        run: python3 -I scripts/sm3_corpus.py check
+
   # The tests that need no Apple tool, no Wine and no GPU. scripts/run-test-scripts.sh holds the
   # table that puts every test script in one lane, and fails when a script is in none.
   linux-tests:
@@ -582,12 +585,9 @@ jobs:
             exit 1
           fi
 
-      # Its cases depend on the caller's environment. On my Mac 2 failed in one job environment
-      # and none in another. On a hosted runner 5 fail. Two are the "two callers" cases (native
-      # and wine): the caller's OLDPWD or SHLVL reaches the run. Three are the RUN_WRAPPER cases
-      # with `nice -n 3`: the runner's shell runs at nice -10, so the runs show nice -10 without
-      # the wrapper and -7 with it, and the test expects 0 and 3. The wrapper works there; the
-      # expectation doesn't. Not blocking until the test stops depending on its caller, so a pull
+      # The two "two callers" cases (native and wine) depend on the caller's environment: its OLDPWD
+      # or SHLVL reaches the run. They fail on a hosted runner and in one job environment on my Mac,
+      # and pass in another. Not blocking until the test stops depending on its caller, so a pull
       # request runs it only when it changes the harness, the test or perf-compare.py.
       - name: test-perf-abba.sh (not blocking)
         if: needs.lint.outputs.perf_abba == 'true'

@@ -1088,7 +1088,6 @@ namespace dxvk {
         if (unlikely(cOverlay != nullptr))
           cOverlay->reset();
         ctx->flushCommandList(label, false, rstats::Cause::SubmitDrawable);
-        cPresenter->signalFrameLatency(cFrameId);
         cSignal->signal(cFrameId);
       };
 
@@ -1153,10 +1152,8 @@ namespace dxvk {
       cDrawable.sync.minDuration = cMinDuration;
       cDrawable.sync.trace = trace;
       ctx->synchronizeWsi(cDrawable.sync);
-      cPresenter->present(cDrawable);
       Logger::debug("D3D9: frame presented");
 
-      cPresenter->signalFrameLatency(cFrameId);
       cSignal->signal(cFrameId);
     });
 
@@ -1174,7 +1171,6 @@ namespace dxvk {
     MtlPresenterDesc desc = { };
     desc.imageExtent = m_swapchainExtent;
     desc.imageFormat = GetSurfaceFormat();
-    desc.imageCount  = m_presentParams.BackBufferCount + 1u;
     desc.vsync       = true;
     desc.presentTrace = m_presentTrace;
     desc.hwnd        = reinterpret_cast<intptr_t>(Window);
@@ -1550,7 +1546,6 @@ namespace dxvk {
         MtlPresenterDesc desc = { };
         desc.imageExtent = m_swapchainExtent;
         desc.imageFormat = GetSurfaceFormat();
-        desc.imageCount  = m_presentParams.BackBufferCount + 1u;
         desc.vsync       = true;
         m_wctx->presenter->recreate(desc);
       }

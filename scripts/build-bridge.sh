@@ -37,6 +37,8 @@ mkdir -p "$OBJ"
 # No Wine engine is needed at build time: the unix side resolves ntdll/winemac
 # symbols at load time (-undefined dynamic_lookup below).
 
+# shellcheck source=scripts/build-deps.sh
+source "$V2/scripts/build-deps.sh"
 if [ -n "${D9MT_LLVM:-}" ] && [[ "$D9MT_LLVM" != /* ]]; then
   D9MT_LLVM="$PWD/$D9MT_LLVM"
 fi
@@ -54,7 +56,7 @@ cd "$V2"
 [ -f "$LLVM/lib/libLLVMBitWriter.a" ] || { echo "FATAL: run scripts/build-llvm-unixside.sh (arm64: build-llvm-arm64.sh) first" >&2; exit 1; }
 
 # The airlib compile-core objects (AirBuilder + metallib writer + ir core).
-# Always run build-d9mtair.sh (incremental by mtime) so edits under air/ never
+# Always run build-d9mtair.sh (incremental: build-deps.sh) so edits under air/ never
 # link a stale air_builder.o into winemetal.so.
 bash "$V2/scripts/build-d9mtair.sh"
 
@@ -95,6 +97,7 @@ ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang++ "${CXXFLAGS_UNIX[@]}" \
   -c "$UNIX_CPP_SRC" -o "$OBJ/airlib_unix_renamed.o"
 
 echo "[bridge] unix $NAME.so"
+deps_begin "$OBJ" "$MACOSX_DEPLOYMENT_TARGET" clang "${CFLAGS_UNIX[@]}"
 for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/air_cache.c" \
            "$BR/unix/air_cache_lineage.c"; do
   obj="$OBJ/$(basename "$src").o"
@@ -103,14 +106,15 @@ for src in "$BR/unix/winemetal_unix.c" "$BR/unix/cache.c" "$BR/unix/air_cache.c"
     if [ -e "$V2/.git" ] && revision=$(git rev-parse --verify HEAD 2>/dev/null); then
       flags+=("-DD9MT_OVERLAY_BUILD=0x${revision:0:8}u")
     fi
-  elif [ -f "$obj" ] && [ ! "$src" -nt "$obj" ]; then
+  elif ! stale "$obj" "$src"; then
     continue
   fi
   echo "[cc] ${src#$BR/}"
   csrc="$src"
   [ "${#D9MT_CCACHE[@]}" -gt 0 ] && csrc="$(d9mt_relpath "$V2" "$src")"
-  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${flags[@]}" -c "$csrc" -o "$obj"
+  ${D9MT_CCACHE[@]+"${D9MT_CCACHE[@]}"} clang "${flags[@]}" -MMD -MP -MF "$obj.d" -c "$csrc" -o "$obj"
 done
+deps_done
 
 # exports: upstream's two tables + the d9mtair direct symbols (host testing)
 cat > "$OUT/exports.list" <<'EOF'
@@ -174,9 +178,9 @@ bash "$V2/scripts/build-bridge-pe.sh"
 # SMOKE=0 skips it explicitly, SMOKE=1 makes a missing reference fatal.
 SMOKE="${SMOKE:-auto}"
 if [ "$SMOKE" != 0 ] && [ ! -f "$V2/build/air-compiler/vs.metallib" ]; then
-  bash "$V2/scripts/build-air-compiler.sh" >/dev/null 2>&1 || {
-    [ "$SMOKE" = 1 ] && { echo "FATAL: build-air-compiler.sh failed (smoke test references)" >&2; exit 1; }
-    echo "[bridge] smoke test skipped: no reference metallibs (scripts/build-air-compiler.sh failed)"
+  bash "$V2/scripts/build-air-compiler.sh" >"$OUT/air-compiler.log" 2>&1 || {
+    [ "$SMOKE" = 1 ] && { echo "FATAL: build-air-compiler.sh failed (smoke test references): $OUT/air-compiler.log" >&2; exit 1; }
+    echo "[bridge] smoke test skipped: no reference metallibs (scripts/build-air-compiler.sh failed: $OUT/air-compiler.log)"
     SMOKE=0
   }
 fi

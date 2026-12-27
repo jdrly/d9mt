@@ -5,8 +5,9 @@ any later version. The full license text is in COPYING.LIB.
 
 Files changed from DXMT carry a notice saying so; bridge/UPSTREAM lists the
 changes, and the git history has every change with its date. The files that
-d9mt added to this directory (d9mtair_thunks.*, winecrt0_compat.c, tests/)
-are also distributed under these terms as part of the bridge.
+d9mt added to this directory (d9mtair_thunks.*, winecrt0_compat.c, tests/, and
+in unix/ every file but winemetal_unix.c and cache.c) are also distributed
+under these terms as part of the bridge.
 
 winemetal.so statically links LLVM (Apache-2.0 WITH LLVM-exception) and
 dxbc-spirv (MIT). Apache-2.0 is compatible with LGPL-3.0, which the "or any

@@ -17,10 +17,7 @@
 //    work, and beforeSubmit reports that it committed nothing (false), so no queue commit may
 //    follow. A watchdog fails the test if one blocks. (Not under TSan: it would report the dead
 //    owner's lock, which is the point.)
-// DXVK's native headers (log.h includes the COM ones), as scripts/test-pso-key-hash.sh:
-//   N=<DXVK or dxmt>/include/native; clang++ -std=c++17 -I driver/backend -I $N/windows \
-//     -I $N/directx -include test/native/stubs/virtual_free.h test/native/residency_pso_test.cpp \
-//     driver/backend/mtl_residency.cpp -o residency_pso_test && ./residency_pso_test
+// Run by scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan).
 #include "mtl_profiler_scope.h"
 #include "mtl_residency.h"
 #include "mtl/mtl_resource.h"
