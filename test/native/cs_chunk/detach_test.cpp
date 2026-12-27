@@ -56,15 +56,15 @@ static Device* create() {
 
 int main() {
   alarm(20);
+  std::promise<void> ended[3];  // until _Exit: a parked thread may still be inside set_value()
 
   create()->Release();
   CHECK(destroyed == 1);
 
   { // the CS thread ended inside a command
     auto* device = create();
-    std::promise<void> parked;
-    device->cs.dispatchChunk(device->chunk([&](MtlContext*) { park(parked); }));
-    parked.get_future().wait();
+    device->cs.dispatchChunk(device->chunk([&](MtlContext*) { park(ended[0]); }));
+    ended[0].get_future().wait();
     this_thread::g_moduleDetachment = true;
     device->cs.synchronize(DxvkCsThread::SynchronizeAll);
     device->cs.injectChunk(DxvkCsQueue::HighPriority, device->chunk([](MtlContext*) { }), true);
@@ -74,12 +74,11 @@ int main() {
 
   { // the CS thread ended holding its queue's lock
     auto* device = create();
-    std::promise<void> parked;
     device->cs.dispatchChunk(device->chunk([&](MtlContext*) {
       device->cs.m_mutex.lock();
-      park(parked);
+      park(ended[1]);
     }));
-    parked.get_future().wait();
+    ended[1].get_future().wait();
     this_thread::g_moduleDetachment = true;
     CHECK(device->Release() == 0);
     this_thread::g_moduleDetachment = false;
@@ -87,9 +86,8 @@ int main() {
 
   { // a compile worker ended inside a build
     auto* device = create();
-    std::promise<void> parked;
-    device->workers.submit(new Job([&] { park(parked); }), true);
-    parked.get_future().wait();
+    device->workers.submit(new Job([&] { park(ended[2]); }), true);
+    ended[2].get_future().wait();
     this_thread::g_moduleDetachment = true;
     CHECK(device->Release() == 0);
   }
