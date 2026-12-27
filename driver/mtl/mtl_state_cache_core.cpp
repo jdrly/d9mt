@@ -3,6 +3,7 @@
 #include "../backend/mtl_pso_key.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <unordered_set>
 
 namespace dxvk::statecache {
@@ -128,6 +129,55 @@ namespace dxvk::statecache {
       }
     }
     return best;
+  }
+
+
+  std::string missClassName(uint32_t fields) {
+    if (fields == Exact)
+      return "exact-existing";
+    if (fields == NewPair)
+      return "new-pair";
+
+    std::string result;
+    for (auto [bit, label] : {
+        std::pair{ Attributes, "attributes" }, { Counts, "counts" },
+        { Strides, "strides" }, { Steps, "steps" }, { Formats, "formats" },
+        { Blend, "blend" }, { Other, "other" } }) {
+      if (fields & bit) {
+        if (!result.empty())
+          result += '+';
+        result += label;
+      }
+    }
+    return result;
+  }
+
+
+  std::string missTimingLine(const MissTiming& t, uint64_t originNs) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "STATECACHE timing id=%016llx use=%s class=",
+      (unsigned long long)t.id, t.late ? "late" : "miss");
+    std::string line = buf + missClassName(t.fields);
+
+    const auto field = [&] (const char* name, bool known, int64_t ns) {
+      if (known)
+        std::snprintf(buf, sizeof(buf), " %s=%.3f", name, double(ns) * 1e-6);
+      else
+        std::snprintf(buf, sizeof(buf), " %s=n/a", name);
+      line += buf;
+    };
+    const auto at = [&] (const char* name, uint64_t ns) {
+      field(name, ns != 0u, int64_t(ns - originNs));
+    };
+    at("shaderReady", t.shaderReadyNs);
+    at("registered",  t.registeredNs);
+    at("queued",      t.queuedNs);
+    at("demand",      t.demandNs);
+    at("done",        t.doneNs);
+    field("leadMs",  t.shaderReadyNs && t.demandNs, int64_t(t.demandNs - t.shaderReadyNs));
+    field("buildMs", t.doneNs != 0u, int64_t(t.buildNs));
+    field("waitMs",  t.doneNs != 0u, int64_t(t.waitNs));
+    return line + " state=" + t.state;
   }
 
 

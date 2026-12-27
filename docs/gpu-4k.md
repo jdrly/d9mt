@@ -259,7 +259,7 @@ We have no base chip, so the M5 Max numbers are scaled by bandwidth (§1.1). Can
 
 ### 6.1 What d9mt can't report
 
-- **GPU time per frame** (bridge, `winemetal.so`): `MTL4CommitOptions addFeedbackHandler:` → `GPUStartTime` / `GPUEndTime` into STATS (`d3d9_stats.h:38-39` notes the gap). The probe shows the API works. This changes `winemetal.so` and goes into the #11 bundle; until then, GPU time comes from the trace.
+- **GPU time per frame** (bridge, `winemetal.so`): `MTL4CommitOptions addFeedbackHandler:` → `GPUStartTime` / `GPUEndTime` into STATS (`gpuMs`, `d3d9_stats.h`).
 
 ### 6.2 Session with today's build (no new code needed)
 

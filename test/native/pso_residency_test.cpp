@@ -9,7 +9,8 @@
 //  - internal pipelines (getSync): the same;
 //  - the state cache prewarm (createPrewarmEntry): the same;
 //  - a prewarm build a draw adopted that then failed (replaceFailedPrewarm): the replacement is;
-//  - a failed build adds nothing.
+//  - a failed build adds nothing;
+//  - D9MT_PROFILE: a miss stamps its build's chronology, and a hit changes nothing of it.
 // Run by scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan).
 #include "mtl_pso_cache.h"
 #include "mtl_residency.h"
@@ -165,7 +166,44 @@ static void checkResidentOnceDone(const char* what, RenderPsoCache::Entry* e, Mt
   CHECK(committed(h));
 }
 
-int main() {
+// The state cache's timing line of a draw's miss, and 1000 hits after it.
+static void testChronology(RenderPsoCache& cache, TestDevice& dev) {
+  MtlShaderFunction vs, fs;
+  struct Shader : public MtlCompileTask { void run() override { } };
+  for (MtlShaderFunction* fn : { &vs, &fs }) {
+    fn->stateId.origin = uint8_t(statecache::Origin::D3D9);
+    fn->task = new Shader();
+    fn->task->wait();
+  }
+  const RenderPsoKey key = keyFor(0x600u), other = keyFor(0x700u);
+  RenderPsoCache::Entry* e = cache.get(key, 0x600u, 0x601u, "main", "main", &vs, &fs);
+  compile_stats::waitOnRenderThread(e);
+  dev.join();
+  cache.get(other, 0x700u, 0x701u, "main", "main", &vs, &fs);
+  dev.join();
+
+  const MtlCompileTimes t = e->times;
+  CHECK(vs.task->times.doneNs && vs.task->times.doneNs <= fs.task->times.doneNs);
+  CHECK(fs.task->times.doneNs <= t.registeredNs && t.registeredNs <= t.doneNs);
+  CHECK(e->isSettled());
+  const uint64_t waited = e->waitedNs(), misses = dev.stateCache()->stats().misses;
+  CHECK(misses == 2u);
+  for (int i = 0; i < 1000; i++) {   // alternating: m_last and the map
+    CHECK(cache.get(key, 0x600u, 0x601u, "main", "main", &vs, &fs) == e);
+    compile_stats::waitOnRenderThread(e);
+    CHECK(cache.get(key, 0x600u, 0x601u, "main", "main", &vs, &fs) == e);
+    cache.get(other, 0x700u, 0x701u, "main", "main", &vs, &fs);
+  }
+  CHECK(!std::memcmp(&t, &e->times, sizeof(t)) && e->waitedNs() == waited);
+  CHECK(dev.threads.empty() && dev.stateCache()->stats().misses == misses);
+}
+
+int main(int, char** argv) {
+  if (!compile_stats::g_enabled) {   // read at start
+    setenv("D9MT_PROFILE", "1", 1);
+    execv(argv[0], argv);
+    return 1;
+  }
   const std::string dir = [] { char buf[] = "/tmp/d9mt-pso-res.XXXXXX"; const char* d = mkdtemp(buf); return std::string(d ? d : "/tmp"); }();
   {
     TestDevice dev;
@@ -222,6 +260,7 @@ int main() {
     if (fresh)
       checkResidentOnceDone("failed-prewarm replacement", fresh, res);
     dev.join();
+    testChronology(*cache, dev);
     dev.setStateCache(nullptr);
     stateCache->shutdown();
 

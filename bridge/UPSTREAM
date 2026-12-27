@@ -19,7 +19,7 @@ Local changes:
   - unix/metal_cache.h, unix/pso_health.h, unix/present_ring.h,
     unix/overlay_timing.h, unix/exit_trace.h (d9mt's own): access to Metal's
     shader cache, the PSO archives' health records, the presented-time ring, the
-    overlay's GPU times and the teardown trace.
+    frames' GPU times (overlay and STATS) and the teardown trace.
   - winecrt0_compat.c, wineunixlib.h: on ARM64EC the thunks reach the unix side
     through ntdll's exported __wine_unix_call_dispatcher, as an arm64 Wine's own
     winecrt0 does. That build is named d9mtmetal, not winemetal.

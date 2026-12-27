@@ -160,6 +160,73 @@ static void testOverlayFeedback() {
   CHECK(!overlay_reserve(&next, 26) && !overlay_span(&ring, 27));
 }
 
+static void testFrameTimes() {
+  auto ring = std::make_unique<OverlayTiming>();
+  auto reserve = [&](uint64_t id) {
+    auto& frame = ring->frames[id % 8];
+    auto commit = overlay_reserve(&frame, id);
+    frame.number = 100 + id;
+    return commit;
+  };
+  auto complete = [&](uint64_t id, OverlayCommit* c, double start, double end) {
+    overlay_complete(&ring->frames[id % 8], c, start, end);
+  };
+  struct Got { unsigned n; WMTFrameTime t[8]; };
+  auto take = [&](uint64_t id) { Got g = {}; g.n = overlay_take(ring.get(), id, g.t); return g; };
+  auto is = [](const WMTFrameTime& t, uint64_t number, uint32_t status, double ms) {
+    return t.number == number && t.status == status && std::abs(t.ms - ms) < 1e-6;
+  };
+
+  // Overlapping commits count once, and a frame isn't finished while it can get more commits.
+  auto a = reserve(1), b = reserve(1);
+  complete(1, a, 1.000, 1.004);
+  complete(1, b, 1.002, 1.006);
+  CHECK(!take(1).n);
+  Got g = take(2);
+  CHECK(g.n == 1 && is(g.t[0], 101, WMTFrameTimeOk, 6));
+  CHECK(!take(2).n && !take(3).n);   // each once
+
+  // Out of order: the later frame is reported under its own number, the pending one later.
+  auto two = reserve(2), three = reserve(3);
+  complete(3, three, 3.0, 3.003);
+  g = take(4);
+  CHECK(g.n == 1 && is(g.t[0], 103, WMTFrameTimeOk, 3));
+  complete(2, two, 2.0, 2.002);
+  g = take(4);
+  CHECK(g.n == 1 && is(g.t[0], 102, WMTFrameTimeOk, 2));
+
+  // A failed commit, timestamps Metal didn't fill in, and one commit too many.
+  auto good = reserve(4), bad = reserve(4);
+  complete(4, good, 4.0, 4.001);
+  overlay_fail(&ring->frames[4]);
+  complete(4, bad, 0, 0);
+  complete(5, reserve(5), 0, 0);
+  for (int i = 0; i < 65; ++i)
+    if (auto c = reserve(6))
+      complete(6, c, 6.0, 6.001);
+  CHECK(!reserve(6));
+  g = take(7);
+  CHECK(g.n == 3 && is(g.t[0], 104, WMTFrameTimeError, 0) && is(g.t[1], 105, WMTFrameTimeMissing, 0)
+        && is(g.t[2], 106, WMTFrameTimeOverflow, 0));
+
+  // Still pending when its slot is due again: missing, and so is the frame that got the slot. The
+  // late feedback of the first changes neither, and the slot works again after it.
+  auto late = reserve(7);
+  for (uint64_t id = 8; id < 15; ++id)
+    CHECK(!take(id).n);
+  g = take(15);
+  CHECK(g.n == 1 && is(g.t[0], 107, WMTFrameTimeMissing, 0));
+  CHECK(!reserve(15) && !reserve(15));
+  CHECK(!take(16).n);
+  overlay_fail(&ring->frames[7]);
+  complete(7, late, 7.0, 7.001);
+  g = take(16);
+  CHECK(g.n == 1 && is(g.t[0], 115, WMTFrameTimeMissing, 0));
+  complete(23, reserve(23), 23.0, 23.004);
+  g = take(24);
+  CHECK(g.n == 1 && is(g.t[0], 123, WMTFrameTimeOk, 4));
+}
+
 static void testDelivery() {
   using screen::Record;
   using screen::Skip;
@@ -202,6 +269,7 @@ int main() {
   testDelivery();
   testOverlay();
   testOverlayFeedback();
+  testFrameTimes();
   {
     using screen::TraceMode;
     CHECK(screen::parseTrace(nullptr) == TraceMode::Off);

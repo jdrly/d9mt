@@ -370,8 +370,11 @@ draws, attachment loads and stores, pass splits ([docs/gpu-4k.md](docs/gpu-4k.md
 origin, constant uploads and clear paths, plus the second's compile and lock waits. **`ELIG`** follows
 it with the draw and vertex stream call counts. `driver/d3d9/d3d9_stats.h` is the field reference for
 these two and for the lines up to `HINT` below.
-- **No GPU time**: MTL4 command buffers don't report it. Use the **Metal HUD**
-  (`MTL_HUD_ENABLED=1`) for GPU time and for *Direct* vs *Composited* presentation, the check for
+- **GPU time**: `gpuMs` is the median, 95th percentile and maximum of the frames whose
+  `MTL4CommitFeedback` arrived in that second, a few frames behind the line's other fields.
+  `gpuFrames` names the frames. `gpuMiss`, `gpuOver`, `gpuErr` and `gpuGap` count those left out and
+  are printed only when they aren't zero: read `gpuMs` with them. It needs no overlay.
+- The **Metal HUD** (`MTL_HUD_ENABLED=1`) shows *Direct* vs *Composited* presentation, the check for
   every present-path change.
 
 The lines below follow `STATS` with the same `t=`. They hold exact totals of the second, not per
@@ -460,7 +463,8 @@ changed, only a constant buffer range changed) or that it was kept; `tableVs`/`t
 
 **Others**: `RESTORE`/`RESTORE-SUMMARY` (attachment re-clears by image, aspect and reason;
 `driver/mtl/mtl_restore_stats.h`), `XFER` (StretchRect and ColorFill by path), `STATECACHE`
-(`hits`, `late`, `misses`, `boosts`; [docs/state-cache.md](docs/state-cache.md) §7),
+(`hits`, `late`, `misses`, `boosts`, and when each missed pipeline was ready, wanted and built;
+[docs/state-cache.md](docs/state-cache.md) §7),
 `DIAG MEM` (`D9MT_MEMSTATS`), and a per-function profiler (`PROFILE_INSTRUMENT=1` at build time
 plus `D9MT_PROFILE_INSTRUMENT=1`).
 

@@ -286,7 +286,8 @@ struct unixcall_mtl4_queue_commit {
 };
 
 STATIC_ASSERT(sizeof(struct WMTOverlayPipeline) == 32);
-STATIC_ASSERT(sizeof(struct WMTOverlayTiming) == 24);
+STATIC_ASSERT(sizeof(struct WMTFrameTime) == 24);
+STATIC_ASSERT(sizeof(struct WMTOverlayTiming) == 232);
 STATIC_ASSERT(sizeof(struct unixcall_overlay_pipeline) == 24);
 STATIC_ASSERT(sizeof(struct unixcall_overlay_scale) == 16);
 STATIC_ASSERT(sizeof(struct unixcall_mtl4_queue_commit) == 32);

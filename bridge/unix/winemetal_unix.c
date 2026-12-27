@@ -2511,12 +2511,16 @@ overlay_feedback(MTL4CommitOptions *options, struct WMTOverlayTiming *sample) {
   struct OverlayTiming *timing = owner.mutableBytes;
   if (!timing)
     return;
+  sample->done_count = overlay_take(timing, sample->frame, sample->done);
   sample->ms = overlay_span(timing, sample->frame);
   struct OverlayFrame *frame = &timing->frames[sample->frame % 8];
   struct OverlayCommit *commit = overlay_reserve(frame, sample->frame);
+  frame->number = sample->number;
   if (commit) {
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
       (void)owner;
+      if (fb.error)
+        overlay_fail(frame);
       overlay_complete(frame, commit, fb.error ? 0 : fb.GPUStartTime, fb.GPUEndTime);
     }];
   }

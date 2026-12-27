@@ -14,6 +14,7 @@
 //     upPs=1500.0 upPsKiB=94.0 upPsPadKiB=12.0 upSpec=400.0 upSpecKiB=100.0 upWrap=0.40
 //     | lockCs=0/0.00ms lockGpu=0/0.00ms lockStatic=0
 //     demoted=0 readWait=0/0.00ms
+//     | gpuMs=7.12/8.40/9.01 gpuSamples=59 gpuFrames=3721/3780 gpuMiss=1
 //
 // and an ELIG line with the front end's eligibility counts, ending in the split bytes and clear
 // paths (splitMiBSubmit to dsDrop below).
@@ -118,6 +119,22 @@
 //               UpdateTexture sources, a buffer copied at draw), and the time
 //               The first line's lock fields also hold what came before the first Present.
 //
+//   gpuMs       GPU time per frame, from MTL4CommitFeedback: median / 95th percentile / max of the
+//               frames whose time arrived in this window (n/a without one), which are a few frames
+//               behind those of ms=. Commits that overlap count once, and the gaps between them don't
+//               count. A frame is what the render thread commits up to and including a present.
+//               Every frame counts once, in gpuSamples or in one of the last four, which are left out
+//               when zero to keep the line under Wine's length limit
+//   gpuSamples  the frames gpuMs is of
+//   gpuFrames   the first and last of them, by frame number (from 1, one more at each present the
+//               render thread ran, shown or skipped)
+//   gpuMiss     frames without a time: feedback more than eight frames late, or no valid timestamps
+//   gpuOver     ... with more than 64 commits
+//   gpuErr      ... with a commit that failed (D9MT-GPU-ERROR)
+//   gpuGap      frames left out of gpuMs because they aren't one presented frame's work: the first
+//               one, a skipped present, the first present after a minimized window, another window or
+//               a reset
+//
 // After STATS and ELIG, the CAUSE line, with the same t=: the window's exact totals, not per frame
 // (frames= is the render thread's frame count, the divisor of STATS' per-frame fields). Fields
 // that are zero are left out; a line that would get too long goes on in another CAUSE line of the
@@ -218,9 +235,6 @@
 // When the second had restores, a RESTORE line follows with what they were
 // for (mtl/mtl_restore_stats.h); RESTORE-SUMMARY when the device is destroyed.
 //
-// GPU time isn't reported: MTL4 command buffers have no GPUStartTime /
-// GPUEndTime (it would take MTL4CommitFeedback handlers in the bridge).
-//
 // Off (D9MT_PROFILE unset): never called. Header-only and
 // dependency-free so the window logic and the format can be unit-tested
 // natively (test/native/stats_test.cpp).
@@ -289,6 +303,7 @@ namespace dxvk::stats {
     FrontendCounts frontend;
     uint64_t    allocBytes = 0u;
     const char* att        = "on";
+    rstats::GpuWindow gpu;
   };
 
   // Why the front end asked for a flush (a command buffer submit): the STATS flush<Origin>=
@@ -635,6 +650,29 @@ namespace dxvk::stats {
     return out.taken();
   }
 
+  // STATS' gpu... fields.
+  inline std::string gpuFields(rstats::GpuWindow gpu) {
+    char ms[96] = "n/a", frames[48] = "n/a", buf[256];
+    const size_t n = gpu.ms.size();
+    if (n) {
+      std::sort(gpu.ms.begin(), gpu.ms.end());
+      const auto at = [&] (double q) { return double(gpu.ms[std::min(n - 1u, size_t(double(n) * q))]); };
+      std::snprintf(ms, sizeof(ms), "%.2f/%.2f/%.2f", at(0.5), at(0.95), at(1.0));
+      std::snprintf(frames, sizeof(frames), "%llu/%llu", (unsigned long long)gpu.first, (unsigned long long)gpu.last);
+    }
+    std::snprintf(buf, sizeof(buf), " | gpuMs=%s gpuSamples=%llu gpuFrames=%s", ms, (unsigned long long)n, frames);
+    std::string fields = buf;
+    const auto lost = [&] (const char* name, uint64_t count) {
+      if (count)
+        fields += std::string(" ") + name + "=" + std::to_string(count);
+    };
+    lost("gpuMiss", gpu.lost[uint32_t(rstats::GpuTime::Missing)]);
+    lost("gpuOver", gpu.lost[uint32_t(rstats::GpuTime::Overflow)]);
+    lost("gpuErr",  gpu.lost[uint32_t(rstats::GpuTime::Error)]);
+    lost("gpuGap",  gpu.gaps);
+    return fields;
+  }
+
   class Window {
 
   public:
@@ -794,6 +832,7 @@ namespace dxvk::stats {
         (unsigned long long)(lw.demoted - m_lw.demoted),
         (unsigned long long)(lw.readback - m_lw.readback), double(lw.readbackNs - m_lw.readbackNs) * 1e-6);
       lines.stats += buf;
+      lines.stats += gpuFields(extra.gpu);
 
       m_frontend = f;
       m_rs = rs;

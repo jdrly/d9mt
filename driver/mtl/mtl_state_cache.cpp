@@ -891,7 +891,8 @@ namespace dxvk {
     const MtlShaderFunction*  pVs,
     const MtlShaderFunction*  pFs,
           MtlCompileTask*     pPso,
-          MtlPsoUse           use) {
+          MtlPsoUse           use,
+          uint64_t            demandNs) {
     if (unlikely(m_stopped.load(std::memory_order_relaxed)))
       return;
 
@@ -926,6 +927,14 @@ namespace dxvk {
 
     r.pso = pPso;
     r.use = uint8_t(use);
+
+    if (unlikely(demandNs)) {
+      r.demandNs = demandNs;
+      for (const MtlShaderFunction* fn : { pVs, pFs }) {
+        if (fn && fn->task != nullptr && fn->task->isDone())
+          r.shaderReadyNs = std::max(r.shaderReadyNs, fn->task->times.doneNs);
+      }
+    }
 
     if (!m_ring.push(r))
       m_ringDrops.fetch_add(1u, std::memory_order_relaxed);
@@ -1049,27 +1058,46 @@ namespace dxvk {
     uint64_t fromLoad = 0u;
     uint64_t fromSession = 0u;
 
-    static std::string name(uint32_t fields) {
-      if (fields == Exact)
-        return "exact-existing";
-      if (fields == NewPair)
-        return "new-pair";
+    // A miss or late use whose build or wait isn't over.
+    struct Pending {
+      Rc<MtlCompileTask> pso;
+      MissTiming         timing;
+    };
+    std::vector<Pending> pending;
 
-      std::string result;
-      for (auto [bit, label] : {
-          std::pair{ Attributes, "attributes" }, { Counts, "counts" },
-          { Strides, "strides" }, { Steps, "steps" }, { Formats, "formats" },
-          { Blend, "blend" }, { Other, "other" } }) {
-        if (fields & bit) {
-          if (!result.empty())
-            result += '+';
-          result += label;
-        }
-      }
-      return result;
+    void addTiming(const Record& r, uint32_t fields) {
+      if (!r.demandNs)
+        return;
+      MissTiming t;
+      t.id            = identityHash(r.entry);
+      t.late          = r.use == uint8_t(MtlPsoUse::Late);
+      t.fields        = fields;
+      t.shaderReadyNs = r.shaderReadyNs;
+      t.registeredNs  = r.pso->times.registeredNs;
+      t.queuedNs      = r.pso->times.queuedNs;
+      t.demandNs      = r.demandNs;
+      pending.push_back({ r.pso, t });
     }
 
-    void classify(const Entry& miss, const Database& db) {
+    // Logs the finished ones; at the end, the others as they are.
+    void logTimings(MtlStateCacheBackend* backend, uint64_t originNs, bool final) {
+      size_t kept = 0u;
+      for (Pending& p : pending) {
+        if (p.pso->isSettled()) {
+          p.timing.doneNs  = p.pso->times.doneNs;
+          p.timing.buildNs = backend->psoBuildNs(p.pso.ptr());
+          p.timing.waitNs  = p.pso->waitedNs();
+          p.timing.state   = backend->psoSucceeded(p.pso.ptr()) ? "ok" : "failed";
+        } else if (!final) {
+          std::swap(pending[kept++], p);
+          continue;
+        }
+        Logger::info(missTimingLine(p.timing, originNs));
+      }
+      pending.resize(kept);
+    }
+
+    uint32_t classify(const Entry& miss, const Database& db) {
       const auto match = classifyMiss(miss, db.entries());
       const char* source = "none";
       if (match.nearest) {
@@ -1084,7 +1112,8 @@ namespace dxvk {
       counts[match.fields]++;
       classified++;
       Logger::info(str::format("STATECACHE miss ms=", miss.firstUseMs,
-        " class=", name(match.fields), " source=", source));
+        " class=", missClassName(match.fields), " source=", source));
+      return match.fields;
     }
 
     void log(const Stats& s, bool final) const {
@@ -1095,7 +1124,7 @@ namespace dxvk {
       }
       for (uint32_t i = 0; i < counts.size(); i++) {
         if (counts[i])
-          Logger::info(str::format("STATECACHE class ", name(i), "=", counts[i]));
+          Logger::info(str::format("STATECACHE class ", missClassName(i), "=", counts[i]));
       }
       Logger::info(str::format("STATECACHE summary misses=", s.misses, " classified=", classified,
         " loaded=", fromLoad, " session=", fromSession, " ringDrops=", s.ringDrops,
@@ -1691,10 +1720,15 @@ namespace dxvk {
     while (m_ring.pop(r)) {
       m_lastIntake++;
       if (profile && r.use == uint8_t(MtlPsoUse::Miss))
-        profile->classify(r.entry, m_db);
+        profile->addTiming(r, profile->classify(r.entry, m_db));
+      else if (profile && r.use == uint8_t(MtlPsoUse::Late))
+        profile->addTiming(r, classifyMiss(r.entry, m_db.entries()).fields);
       if (!ingest(r))
         m_pendingRecords.push_back(std::move(r));
     }
+
+    if (profile)
+      profile->logTimings(m_backend, uint64_t(std::chrono::nanoseconds(m_t0.time_since_epoch()).count()), final);
 
     // A PSO still building at exit isn't known to work: not recorded.
     if (final)

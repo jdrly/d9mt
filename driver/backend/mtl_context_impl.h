@@ -434,6 +434,7 @@ namespace dxvk::backend {
       ~OverlayTiming() { if (storage) NSObject_release(storage); }
     };
     OverlayTiming m_overlayTiming = {};
+    void endTimedFrame(bool whole);
     bool m_countDrawArgs = false;
 
     // Metal has no fan primitive: one shared index buffer holds the fan

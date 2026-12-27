@@ -16,8 +16,8 @@ ELIG counters stay under STATS for comparison with older runs. Counters only, ne
 - STATS: the fields after the first "|", as printed (per frame of the render thread, the flush
   requests per Present as <name>.flushed and <name>.refused, constVs/constPs as .writes and
   .changed, any other a/b/... field numbered). Left out: t, fps, ms, slow33 and
-  slow50 before the first "|", attMs, the ms of each <count>/<ms>ms field (wait=, lockCs=, …), and
-  at=.
+  slow50 before the first "|", attMs, the ms of each <count>/<ms>ms field (wait=, lockCs=, …),
+  gpuMs, gpuSamples, gpuFrames and at=.
 
 Output on stdout, tab-separated, a header first: line, counter, base, head, diff (head - base,
 or "differs" for a text field), and with --repeat the column repeat: "yes" when each side's second
@@ -35,7 +35,7 @@ PROF_TIMES = {'unsubWaitUs', 'csExec', 'allocWaitMs'}
 # (Vs, Ps). Any other such field gets its parts numbered from 1.
 PARTS = {'flush': ('flushed', 'refused'), 'ab': ('layout', 'resources', 'cbv', 'keep'),
          'table': ('flushes', 'slots'), 'const': ('writes', 'changed')}
-STATS_SKIP = {'attMs', 'at'}
+STATS_SKIP = {'attMs', 'at', 'gpuMs', 'gpuSamples', 'gpuFrames'}
 NUM = r'-?\d+(?:\.\d+)?(?:e[-+]?\d+)?'
 
 

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -82,6 +83,27 @@ namespace dxvk::statecache {
   };
 
   MissMatch classifyMiss(const Entry& miss, const std::vector<Entry>& recorded);
+
+  std::string missClassName(uint32_t fields);
+
+  /// The chronology of one pipeline a draw had to wait for or build itself. Times are
+  /// steady-clock ns; 0 = it didn't happen or isn't known.
+  struct MissTiming {
+    uint64_t    id     = 0u;    // identityHash()
+    bool        late   = false; // a prewarm build the draw caught up with
+    uint32_t    fields = NewPair;
+    uint64_t    shaderReadyNs = 0u;   // the later of the two functions
+    uint64_t    registeredNs  = 0u;
+    uint64_t    queuedNs      = 0u;
+    uint64_t    demandNs      = 0u;
+    uint64_t    doneNs        = 0u;
+    uint64_t    buildNs       = 0u;
+    uint64_t    waitNs        = 0u;   // the render thread's
+    const char* state = "building";
+  };
+
+  /// "STATECACHE timing ...", its times in ms after originNs.
+  std::string missTimingLine(const MissTiming& t, uint64_t originNs);
 
   /// 64-bit FNV-1a; the per-entry and header checks.
   uint64_t fnv1a(const void* data, size_t size, uint64_t h = 0xcbf29ce484222325ull);

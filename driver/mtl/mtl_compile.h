@@ -11,6 +11,7 @@
 
 #include "../util/thread.h"
 #include "../util/util_env.h"
+#include "../util/util_likely.h"
 #include "../util/util_profile.h"
 #include "../util/log/log.h"
 #include "../util/util_exit_trace.h"
@@ -19,6 +20,29 @@
 #include "../util/rc/util_rc_ptr.h"
 
 namespace dxvk {
+
+  namespace compile_stats {
+
+    inline const bool g_enabled = dxvk::profileEnabled();
+
+    inline uint64_t nowNs() {
+      return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+
+  }
+
+  /**
+   * \brief When a compile task went through its stages
+   *
+   * D9MT_PROFILE only, compile_stats::nowNs() values; 0 = it didn't, or not profiled.
+   */
+  struct MtlCompileTimes {
+    uint64_t registeredNs = 0u;   // before other threads can find the task (PSOs only)
+    uint64_t queuedNs     = 0u;   // first submit to the workers, under their lock
+    uint64_t doneNs       = 0u;   // valid once isDone()
+  };
+
 
   /**
    * \brief Run-once compile job (shader codegen, PSO build)
@@ -52,6 +76,9 @@ namespace dxvk {
       } catch (...) {
         Logger::err("MtlCompileTask: unknown exception");
       }
+
+      if (unlikely(compile_stats::g_enabled))
+        times.doneNs = compile_stats::nowNs();
 
       { std::lock_guard lock(m_mutex);
         m_state.store(Done, std::memory_order_release);
@@ -93,6 +120,29 @@ namespace dxvk {
       return true;
     }
 
+    MtlCompileTimes times;
+
+    /// D9MT_PROFILE: around a render-thread wait, for waitedNs().
+    void beginRenderWait() {
+      m_waiting.store(true, std::memory_order_relaxed);
+    }
+
+    void endRenderWait(uint64_t ns) {
+      m_waitedNs.fetch_add(ns, std::memory_order_relaxed);
+      m_waiting.store(false, std::memory_order_release);
+    }
+
+    /// Done, and waitedNs() is final. A wait that sees the task unfinished takes m_mutex
+    /// before Done is stored under it, so isDone() here also shows that wait's m_waiting.
+    bool isSettled() const {
+      return isDone() && !m_waiting.load(std::memory_order_acquire);
+    }
+
+    /// Time the render thread was blocked on this task.
+    uint64_t waitedNs() const {
+      return m_waitedNs.load(std::memory_order_relaxed);
+    }
+
   protected:
 
     virtual void run() = 0;
@@ -102,6 +152,8 @@ namespace dxvk {
     enum : uint32_t { Pending, Running, Done };
 
     std::atomic<uint32_t>     m_state = { Pending };
+    std::atomic<bool>         m_waiting = { false };
+    std::atomic<uint64_t>     m_waitedNs = { 0u };
     dxvk::mutex               m_mutex;
     dxvk::condition_variable  m_cond;
 
@@ -149,6 +201,9 @@ namespace dxvk {
       { std::lock_guard lock(m_mutex);
         if (m_stop)
           return;
+
+        if (unlikely(compile_stats::g_enabled) && !task->times.queuedNs)
+          task->times.queuedNs = compile_stats::nowNs();
 
         m_queue[urgent ? 0 : 1].push_back(task);
 
@@ -243,8 +298,6 @@ namespace dxvk {
    */
   namespace compile_stats {
 
-    inline const bool g_enabled = dxvk::profileEnabled();
-
     struct Counter {
       std::atomic<uint64_t> n  = { 0u };
       std::atomic<uint64_t> ns = { 0u };
@@ -278,11 +331,6 @@ namespace dxvk {
     inline Counter g_skips;     // draws dropped: D9MT_ASYNC_SKIP or wait budget spent
     inline Counter g_budgetHits; // waits cut short (or not started) by the wait budget; ns = time waited
 
-    inline uint64_t nowNs() {
-      return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
-    }
-
     // Render-thread compile waits as they happen, always on (not just under
     // D9MT_PROFILE), for background work that must yield to them: the state
     // cache prewarm. Touched only when the render thread actually blocks.
@@ -315,9 +363,12 @@ namespace dxvk {
         return;
       }
 
+      task->beginRenderWait();
       uint64_t t0 = nowNs();
       task->wait();
-      g_wait.add(nowNs() - t0);
+      const uint64_t dt = nowNs() - t0;
+      task->endRenderWait(dt);
+      g_wait.add(dt);
     }
 
     inline void onFrameEnd(size_t queued) {
@@ -414,13 +465,17 @@ namespace dxvk {
 
       if (m_leftNs) {
         compile_stats::RenderWaitScope scope;
+        if (compile_stats::g_enabled)
+          task->beginRenderWait();
         const uint64_t t0 = compile_stats::nowNs();
         done = task->waitFor(m_leftNs);
         dt = compile_stats::nowNs() - t0;
         m_leftNs -= std::min(dt, m_leftNs);
 
-        if (compile_stats::g_enabled)
+        if (compile_stats::g_enabled) {
+          task->endRenderWait(dt);
           compile_stats::g_wait.add(dt);
+        }
       }
 
       if (!done && compile_stats::g_enabled)

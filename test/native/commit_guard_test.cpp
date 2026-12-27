@@ -99,8 +99,10 @@ extern "C" void MTL4CommandQueue_commit(obj_handle_t, const obj_handle_t* buffer
 }
 
 extern "C" void MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handle_t* buffers, uint64_t count,
-                                            WMTOverlayTiming*) {
+                                            WMTOverlayTiming* timing) {
   g.timed++;
+  timing->done_count = 1u;
+  timing->done[0] = { timing->number, 2.5, WMTFrameTimeOk, 0u };
   MTL4CommandQueue_commit(queue, buffers, count);
 }
 
@@ -227,6 +229,8 @@ namespace dxvk::backend {
     obj_handle_t wmtQueue()  const { return 0x9u; }
     bool carryOpen = false;
     void setCarryOpen(bool open) { carryOpen = open; }
+    rstats::GpuTimes times;
+    rstats::GpuTimes& gpuTimes() { return times; }
   };
 
   namespace d9mtdbg { enum { NoSameViewSkip = 1 }; int flags() { return 0; } }
@@ -291,6 +295,8 @@ namespace dxvk::backend {
     std::vector<uint64_t> m_allocatorSerial = std::vector<uint64_t>(4u, 0u);
     uint32_t         m_allocatorSlot = 0u;
     WMTOverlayTiming m_overlayTiming = {};
+    std::vector<bool> timedEnds;
+    void endTimedFrame(bool whole) { timedEnds.push_back(whole); }
     uint64_t         m_currentSerial = 1u;
     uint64_t         m_frameLastSerial = 0u;
     uint32_t         m_carries = 0u;
@@ -894,6 +900,24 @@ int main(int argc, char** argv) {
     EXPECT(what, residencyCommits, 1u); EXPECT(what, queueCommits, 1u); EXPECT(what, onSubmit, 1u);
     EXPECT(what, retireBatch, 1u); EXPECT(what, waits, 1u); EXPECT(what, canaryChecks, 1u);
     EXPECT(what, abandons, 0u); EXPECT(what, logs, 0u);
+    if (!s.dev.times.take().ms.empty()) { g_fail++; std::printf("FAIL %s: GPU times without D9MT_PROFILE\n", what); }
+  }
+
+  { // D9MT_PROFILE: every commit is timed, and what it hands back reaches STATS once. A skipped
+    // present ends the frame, as no presented one; another flush doesn't.
+    what = "GPU times";
+    prof::g_profEnabled = true;
+    Setup s(true);
+    s.ctx.m_overlayTiming.frame = 1u;
+    s.dev.times.endFrame(true);
+    s.ctx.flushCommandList("test", false, rstats::Cause::SubmitPresent);
+    if (!s.ctx.timedEnds.empty()) { g_fail++; std::printf("FAIL %s: a flush ended the frame\n", what); }
+    s.ctx.flushCommandList("test", false, rstats::Cause::SubmitDrawable);
+    if (s.ctx.timedEnds != std::vector<bool>{ false }) { g_fail++; std::printf("FAIL %s: a skipped present didn't end the frame\n", what); }
+    EXPECT(what, timed, 2u); EXPECT(what, queueCommits, 2u);
+    const auto w = s.dev.times.take();
+    if (w.ms != std::vector<float>{ 2.5f, 2.5f } || w.first != 2u || w.last != 2u) { g_fail++; std::printf("FAIL %s: not forwarded\n", what); }
+    prof::g_profEnabled = false;
   }
 
   { // The residency commit can't be made: the submit is abandoned at once.
