@@ -119,6 +119,7 @@ The struct is 320 bytes on x86_64:
 | 16–175 | `attrs[20]` (Metal vertex format, offset, buffer index) | D3D9 vertex declaration through `attributeFormat()` | Derived from D3D9 state; stable while the mapping is unchanged |
 | 176–255 | `layouts[20]` (stride, step function, buffer index in `pad`) | Declaration + live stream stride + instancing (`streamFreq`) | Derived |
 | 256–257 | `attrCount`, `layoutCount` | | Derived |
+| 258–259 | `dynamicStrides` (one bit per stream) | `layouts` and the app profile (below) | Derived |
 | 260–307 | `colors[4]` (Metal pixel format, blend enable, write mask, factors, ops) | RT view format (D3DFORMAT → Metal, sRGB write) + `D3DRS_*BLEND*`, `COLORWRITEENABLE*` | Derived |
 | 308–311 | `colorCount`, `sampleCount`, `topologyClass`, `alphaToCoverage` | Pass + MSAA state | Derived |
 | 312–319 | `depthFormat`, `stencilFormat` | Internal depth clear only | Derived |
@@ -172,6 +173,19 @@ no draw ever hits. To avoid even that waste, the file header carries a
   `attributeFormat()`, the D3DFORMAT → Metal format table, or the blend
   mapping;
 - on a mismatch the file's entries are dropped.
+
+**Dynamic strides.** Under an app profile with `dynamicVertexStride` (`swtor`), a stream that is
+read per vertex with a stride of at least the declaration's vertex size has no stride in the key:
+its layout holds stride 0, per vertex, and its bit in `dynamicStrides` (bytes 258–259) is set. The
+pipeline gets `MTLBufferLayoutStrideDynamic` and the bind brings the stride, so the draws, the MRU,
+the registry, this file and the prewarm all see one pipeline whatever the stride. Stride 0
+(constant), instance data and shorter strides keep the exact key. Every other app profile leaves
+`dynamicStrides` at 0, and its key bytes and signature are what they were.
+
+The two modes have different key signatures, so neither prewarms the other's entries. The first
+session after the change, or after switching a game between the app profiles with
+`D9MT_APP_PROFILE`, drops the file's entries and records afresh; a seed must come from the same
+mode. The Metal binary archives stay: Metal looks a pipeline up in them by its descriptor.
 
 ## 3. File format
 
@@ -228,7 +242,8 @@ Entry (fixed size, 384 bytes):
     - vertex formats from `attributeFormat()`'s 19 outputs;
     - buffer indices 3–19 (streams 0–15, the null stream);
     - every attribute's buffer has exactly one layout, with a nonzero stride
-      (any step function byte is valid);
+      (any step function byte is valid), or a dynamic one: its `dynamicStrides`
+      bit, stride 0, per vertex;
     - color formats from the D3D9 format table (or 0 = no target);
     - blending only on blendable formats: not on R8/R16/R32Uint, for which
       Metal terminates the process. It is fine on the 32-bit float formats:
@@ -769,7 +784,7 @@ or `session` if learned later, including merges from other processes.
 
 Each class is `new-pair` (no candidate), `exact-existing` (no byte changed)
 or a combination joined by `+`. The groups are `attributes`, `counts`
-(attribute and layout counts), `strides`, `steps` (including layout buffer
+(attribute and layout counts), `strides` (including which are dynamic), `steps` (including layout buffer
 indices), `formats` (pixel formats), `blend` (including write masks) and
 `other` (including attachment count and sample count).
 

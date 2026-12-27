@@ -111,7 +111,9 @@ Local changes:
            203            encoder barrier
            204..207       residency sets: remove an allocation, the layer's set,
                           add to and remove from a queue
-           208            replay a chunk of render commands
+           208            replay a chunk of render commands; a table address may
+                          carry the stride of a vertex layout whose stride is
+                          WMTBufferLayoutStrideDynamic
            209, 210       MetalFX spatial scaler: create, encode
            218, 219       process detach, teardown trace
            220, 221       the overlay: its pipeline, the drawable's scale

@@ -71,6 +71,7 @@ namespace dxvk::backend {
     m_keepPassOverVisit = m_device->appProfile().keepPassOverClearVisit && m_attOpt;
     m_dropUnusedDs = m_device->appProfile().dropUnusedDepthAttachment && m_attOpt;
     m_foldDepthResolve = m_device->appProfile().foldDepthResolve && m_attOpt;
+    m_dynamicStride = m_device->appProfile().dynamicVertexStride;
 
     const char* earlyCommit = std::getenv("D9MT_EARLY_COMMIT");
     m_earlyCommit       = m_attOpt && !(earlyCommit && std::strcmp(earlyCommit, "0") == 0);
@@ -616,7 +617,9 @@ namespace dxvk::backend {
     }
     m_submitReason = reason;
     submit(false, origin);
-    if (unlikely(m_overlayTiming.frame) && origin == rstats::Cause::SubmitDrawable)
+    // a skipped present whose frame committed nothing ends no frame
+    if (unlikely(m_overlayTiming.frame) && origin == rstats::Cause::SubmitDrawable
+     && m_overlayTiming.number == m_device->gpuTimes().number())
       endTimedFrame(false);
     beginRecording();
   }
@@ -2285,6 +2288,18 @@ namespace dxvk::backend {
     m_drawLimitsDirty = true;
     m_psoGenDirty |= PsoGenLayout;
     m_dirty |= DirtyPso;
+    if (m_dynamicStride) {
+      // The layout decides which strides are dynamic: a stream that stays bound may need a new
+      // bind (flushVertexBuffers' shadow drops the ones that don't).
+      m_perVertexSize = { };
+      for (const MtlVertexLayout& l : m_vertexLayouts) {
+        if (l.binding < m_perVertexSize.size() && !l.perInstance)
+          m_perVertexSize[l.binding] = l.stride;
+      }
+      m_psoGenDirty |= PsoGenStride;
+      m_dirtyVertexStreams = ~0u;
+      m_dirty |= DirtyVertexBuffers;
+    }
   }
 
   void MtlContextImpl::setPrimitiveTopology(MtlPrimitiveTopology topology) {
@@ -2358,7 +2373,8 @@ namespace dxvk::backend {
 
   void MtlContextImpl::bindVertexBuffer(uint32_t binding, MtlBufferSlice&& slice, uint32_t stride) {
     auto& stream = m_vertexStreams[binding];
-    if (stream.stride != stride) {
+    if (stream.stride != stride
+     && !(dynamicStride(binding) && psoDynamicStride(m_perVertexSize[binding], stride))) {
       m_psoGenDirty |= PsoGenStride;
       m_dirty |= DirtyPso;
     }

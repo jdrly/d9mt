@@ -186,6 +186,7 @@ values are logged at start: `d9mt: app profile fields: staticBuffersDirect on, i
 | `dropUnusedDepthAttachment` | a pass none of whose draws uses depth or stencil leaves its depth-stencil out | off | on | off |
 | `foldDepthResolve` | an MSAA depth-stencil resolve becomes the open pass's store action | off | on | off |
 | `constUploadAlign16` | shader constant and spec data uploads packed at 16 bytes instead of 256 | off | on | off |
+| `dynamicVertexStride` | a per-vertex stream's stride goes to Metal with the buffer's bind instead of into the pipeline, so draws that differ only in it share one PSO ([`state-cache.md`](state-cache.md) §2) | off | on | off |
 | `psPrefetch` | a pixel shader's function is made at its creation, not at its first draw | on | off | on |
 | `psIrPrefetch` | a pixel shader's Phase A (SM3 to IR) runs at its creation | on | on | on |
 | `discardDepthAtPresent` | the implicit depth-stencil discarded at `EndScene` and Present, behind a guard | off | on | off |

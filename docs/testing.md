@@ -138,6 +138,10 @@ copies and pass ends against a fake encoder, with `D9MT_PROFILE` off and on: whi
 open pass, in which order, and the `COPY` line. In random sequences each draw must read what it read in the
 recorded order.
 
+`vertex_stride_test` (there too, under ASan/UBSan) runs the driver's own vertex buffer binds, PSO key and argument
+table shadow against a model of the table, per app profile: which draws share a pipeline and a state cache entry,
+that a new stride at the same address is bound, and that every slot is bound the way the pipeline declares it.
+
 Three tests there check the counters of `CSPACK`, `HINT` and `CARRY`: `cs_profile_test` (ASan/UBSan and TSan)
 fills the driver's own chunks through the front end's emitters with `D9MT_PROFILE` off and on, and compares where
 they are cut and the totals with `PROF`'s; `stats_test` checks `GpuFlushTracker`'s verdicts and that asking for

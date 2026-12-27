@@ -211,7 +211,7 @@ int main(int, char** argv) {
     MtlStateCacheConfig cfg;
     cfg.file = dir + "/test.d9mtstate";
     cfg.displayPath = cfg.file;
-    cfg.keySignature = RenderPsoKey::signature();
+    cfg.keySignature = RenderPsoKey::signature(false);
     cfg.threads = 0u;
     Rc<MtlStateCache> stateCache = new MtlStateCache(&backend, cfg);
 

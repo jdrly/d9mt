@@ -268,6 +268,9 @@ namespace dxvk::backend {
     bool m_prefixWork = false, m_vtxCheck = false, m_frameBoundaryFlush = false, m_dynValid = false;
     uint32_t m_visitFeedback = 0u, m_passFeedbackLoop = 0u, m_visitCauses = 0u, m_dirty = DirtyEverything;
     uint32_t m_dirtyVertexStreams = 0u, m_psoGenDirty = 0u;
+    std::array<uint32_t, 16> m_perVertexSize = { };
+    bool m_dynamicStride = false;
+    static uint32_t dynamicStride(uint32_t) { return 0u; }
     uint8_t m_attWriteMask = 0u;
     static constexpr uint32_t PsoGenLayout = 2u, PsoGenStride = 4u;
     uint64_t m_attEpoch = 0u, m_currentSerial = 1u, m_lastStampSerial = 0u, m_visSegment = 0u;

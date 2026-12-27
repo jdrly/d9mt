@@ -520,6 +520,8 @@ namespace dxvk::rstats {
       std::lock_guard<std::mutex> lock(m_mutex);
       for (uint32_t i = 0u; i < count; i++) {
         const Time& t = times[i];
+        if (t.status >= uint32_t(GpuTime::Count))
+          continue;
         if (GpuTime(t.status) != GpuTime::Ok) {
           m_window.lost[t.status]++;
         } else if (m_gaps[t.number % 8u] == t.number) {

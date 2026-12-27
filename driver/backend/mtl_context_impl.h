@@ -178,6 +178,7 @@ namespace dxvk::backend {
 
     struct ArgTableShadow {
       std::array<uint64_t, 31> bufferGpuAddress = { };
+      std::array<uint32_t, 31> bufferStride = { };   // 0: bound without one
       std::array<uint64_t, kTableTextures> textureId = { };
       std::array<uint64_t, 16> samplerId = { };
     };
@@ -342,6 +343,15 @@ namespace dxvk::backend {
     std::array<StageBindings, 2> m_bindings;
     std::array<VertexStream, 16> m_vertexStreams;
     uint32_t                     m_dirtyVertexStreams = ~0u;
+    // dynamicVertexStride: per stream, the bytes the vertex layout reads per vertex (0: none, or
+    // not per vertex). All 0 with the field off.
+    std::array<uint32_t, 16>     m_perVertexSize = { };
+    bool                         m_dynamicStride = false;
+    // The stride a stream is bound with, or 0 if the PSO's vertex descriptor has it. The PSO key
+    // and the bind both come from this, so a slot is bound the way the pipeline declares it.
+    uint32_t dynamicStride(uint32_t stream) const {
+      return psoDynamicStride(m_perVertexSize[stream], m_vertexStreams[stream].stride);
+    }
     // #61: how far draws may fetch from the bound streams; recomputed when a stream or the
     // layout changes (updateDrawLimits), applied by draw() and drawIndexed().
     drawbounds::Limits           m_drawLimits;
@@ -552,7 +562,8 @@ namespace dxvk::backend {
 
     void prepareDirectEncode(uint32_t passCloseCounter, rstats::Cause cause);
 
-    void appendTableAddress(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuAddress, uint32_t index);
+    void appendTableAddress(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuAddress, uint32_t index,
+                            uint32_t stride = 0u);
     void appendTableTexture(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuResourceId, uint32_t index);
     void appendTableSampler(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuResourceId, uint32_t index);
     bool prepareDraw();
@@ -591,7 +602,7 @@ namespace dxvk::backend {
     };
     PsoGenRing<std::array<MtlBlendMode, 4>, 8> m_blendGens;
     PsoGenRing<VertexLayoutState, 8>           m_layoutGens;
-    PsoGenRing<std::array<uint32_t, 16>, 8>    m_strideGens;
+    PsoGenRing<std::array<uint32_t, 17>, 8>    m_strideGens;   // [16]: which are dynamic, and count as 0
     // Out of line and cold: resolvePso's MRU-hit path stays as it was.
     __attribute__((noinline, cold)) void internPsoGens();
     __attribute__((noinline)) void updateDrawLimits();

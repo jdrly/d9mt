@@ -16,7 +16,7 @@ import struct
 import sys
 
 HEADER, ENTRY, KEY_AT = 64, 384, 8 + 56          # key = state bytes, after check + entry head
-ATTRS, LAYOUTS, ATTR_COUNT, LAYOUT_COUNT = 0, 160, 240, 241
+ATTRS, LAYOUTS, ATTR_COUNT, LAYOUT_COUNT, DYNAMIC_STRIDES = 0, 160, 240, 241, 242
 COLORS, COLOR_COUNT, SAMPLES, TOPOLOGY, A2C, DEPTH = 244, 292, 293, 294, 295, 296
 
 
@@ -39,7 +39,8 @@ def u32(k, at, v):
 
 
 CASES = {
-    'zero_stride':           lambda k: u16(k, LAYOUTS + 0, 0),
+    'zero_stride':           lambda k: (u16(k, LAYOUTS + 0, 0), u16(k, DYNAMIC_STRIDES, 0)),
+    'dynamic_with_stride':   lambda k: (u16(k, LAYOUTS + 0, 32), u16(k, DYNAMIC_STRIDES, 0xffff)),
     'bad_vertex_format':     lambda k: u32(k, ATTRS + 0, 1),            # UChar2: never produced
     'bad_pixel_format':      lambda k: u32(k, COLORS + 0, 999),
     'depth_pixel_format':    lambda k: u32(k, COLORS + 0, 252),         # Depth32Float as a color target

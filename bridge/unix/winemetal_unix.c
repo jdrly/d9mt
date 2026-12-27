@@ -2505,6 +2505,7 @@ commit_feedback_handler(void) {
 
 static void
 overlay_feedback(MTL4CommitOptions *options, struct WMTOverlayTiming *sample) {
+  sample->done_count = 0;
   if (!sample->storage)
     sample->storage = (obj_handle_t)[[NSMutableData alloc] initWithLength:sizeof(struct OverlayTiming)];
   NSMutableData *owner = (NSMutableData *)sample->storage;
@@ -2897,7 +2898,8 @@ _MTL4Compiler_newRenderPipelineState(void *obj) {
       const struct WMTVertexBufferLayoutInfo *layout = &vertex_info->layouts[i];
       if (!layout->stride && layout->step_function == WMTVertexStepFunctionPerVertex)
         continue;
-      vd.layouts[i].stride = layout->stride;
+      vd.layouts[i].stride =
+          layout->stride == WMTBufferLayoutStrideDynamic ? MTLBufferLayoutStrideDynamic : layout->stride;
       vd.layouts[i].stepFunction = (MTLVertexStepFunction)layout->step_function;
       vd.layouts[i].stepRate = layout->step_function == WMTVertexStepFunctionConstant ? 0 : layout->step_rate;
     }
@@ -3131,8 +3133,13 @@ _MTL4RenderCommandEncoder_encodeCommands(void *obj) {
     }
     case WMTMtl4RenderCommandTableSetAddress: {
       struct wmtcmd_mtl4_table_setaddress *body = (struct wmtcmd_mtl4_table_setaddress *)next;
-      [(id<MTL4ArgumentTable>)body->table setAddress:(MTLGPUAddress)body->gpu_address
-                                             atIndex:(NSUInteger)body->index];
+      if (body->attribute_stride)
+        [(id<MTL4ArgumentTable>)body->table setAddress:(MTLGPUAddress)body->gpu_address
+                                       attributeStride:(NSUInteger)body->attribute_stride
+                                               atIndex:(NSUInteger)body->index];
+      else
+        [(id<MTL4ArgumentTable>)body->table setAddress:(MTLGPUAddress)body->gpu_address
+                                               atIndex:(NSUInteger)body->index];
       break;
     }
     case WMTMtl4RenderCommandTableSetTexture: {

@@ -185,6 +185,7 @@ int main() {
     CHECK(r.dropUnusedDepthAttachment == (r.id == S));
     CHECK(r.foldDepthResolve == (r.id == S));
     CHECK(r.constUploadAlign16 == (r.id == S));
+    CHECK(r.dynamicVertexStride == (r.id == S));
   }
 
   // The fields' log line.
@@ -192,17 +193,17 @@ int main() {
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear on, keepPassOverClearVisit off,"
            " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
            " dropUnusedDepthAttachment off, constUploadAlign16 off,"
-           " frameFlushPacing off, sceneScale off, foldDepthResolve off");
+           " frameFlushPacing off, sceneScale off, foldDepthResolve off, dynamicVertexStride off");
   CHECK(appProfileFieldsLine(appProfileFor(G))
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
            " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
            " dropUnusedDepthAttachment off, constUploadAlign16 off,"
-           " frameFlushPacing off, sceneScale off, foldDepthResolve off");
+           " frameFlushPacing off, sceneScale off, foldDepthResolve off, dynamicVertexStride off");
   CHECK(appProfileFieldsLine(appProfileFor(S))
         == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"
            " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on,"
            " dropUnusedDepthAttachment on, constUploadAlign16 on,"
-           " frameFlushPacing on, sceneScale on, foldDepthResolve on");
+           " frameFlushPacing on, sceneScale on, foldDepthResolve on, dynamicVertexStride on");
 
   if (g_fail)
     return 1;

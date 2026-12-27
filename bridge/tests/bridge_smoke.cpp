@@ -120,6 +120,11 @@ int main(int argc, char** argv) {
     }
     printf("MTL4 compiler PSO: ok\n");
 
+    p4.vertex.layouts[3].stride = WMTBufferLayoutStrideDynamic;
+    struct unixcall_mtl4_newrenderpso dynCall = {};
+    dynCall.compiler = compiler; dynCall.info.set(&p4); funcs[196](&dynCall);
+    if (!dynCall.ret_pso) { fprintf(stderr, "FAIL: MTL4Compiler render PSO, dynamic stride\n"); return 1; }
+
     WMTBufferInfo bufInfo = {};
     bufInfo.length = 65536;
     bufInfo.options = (enum WMTResourceOptions)0;
@@ -189,6 +194,18 @@ int main(int argc, char** argv) {
     draw.encoder = enc4.ret; draw.primitive = WMTPrimitiveTypeTriangle;
     draw.vertex_start = 0; draw.vertex_count = 3; draw.instance_count = 1; draw.base_instance = 0;
     funcs[187](&draw);
+
+    // the same draw as a replayed chunk, with the stride in the bind
+    wmtcmd_mtl4_setpso cPso = {};
+    wmtcmd_mtl4_table_setaddress cAddr = {};
+    wmtcmd_mtl4_draw cDraw = {};
+    cPso.type = WMTMtl4RenderCommandSetPSO; cPso.pso = dynCall.ret_pso; cPso.next.set(&cAddr);
+    cAddr.type = WMTMtl4RenderCommandTableSetAddress; cAddr.next.set(&cDraw);
+    cAddr.table = argtable; cAddr.gpu_address = bufAddr; cAddr.index = 3; cAddr.attribute_stride = 48;
+    cDraw.type = WMTMtl4RenderCommandDraw; cDraw.primitive = WMTPrimitiveTypeTriangle;
+    cDraw.vertex_count = 3; cDraw.instance_count = 1;
+    struct unixcall_generic_obj_cmd_noret chunk = {};
+    chunk.encoder = enc4.ret; chunk.cmd_head.set(&cPso); funcs[208](&chunk);
 
     struct unixcall_mtl4_barrier bar = {};
     bar.encoder = enc4.ret;

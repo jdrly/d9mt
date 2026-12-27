@@ -752,6 +752,10 @@ struct WMTVertexAttributeInfo {
   uint32_t buffer_index;
 };
 
+/* WMTVertexBufferLayoutInfo::stride of a layout whose stride comes with the buffer's bind
+ * (MTLBufferLayoutStrideDynamic) */
+#define WMTBufferLayoutStrideDynamic 0xffffffffu
+
 struct WMTVertexBufferLayoutInfo {
   uint32_t stride;
   enum WMTVertexStepFunction step_function;
@@ -1267,8 +1271,10 @@ struct wmtcmd_mtl4_table_setaddress {
   struct WMTMemoryPointer next;
   obj_handle_t table;
   uint64_t gpu_address;
-  uint64_t index;
+  uint32_t index;
+  uint32_t attribute_stride; /* for a WMTBufferLayoutStrideDynamic layout; 0: none */
 };
+STATIC_ASSERT(sizeof(struct wmtcmd_mtl4_table_setaddress) == 40);
 
 struct wmtcmd_mtl4_table_setresource {
   enum WMTMtl4RenderCommandType type;

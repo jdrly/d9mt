@@ -95,6 +95,14 @@ namespace dxvk::backend {
     return uint8_t(divisor + 1u);
   }
 
+  /// The stride a stream's buffer is bound with when the pipeline leaves it to the bind
+  /// (dynamicVertexStride), or 0: the stride is part of the key. vertexSize: the bytes the
+  /// declaration reads per vertex, 0 for a stream that isn't read per vertex. A stride of 0 steps
+  /// as a constant, and one shorter than the vertex makes vertices overlap: both keep the exact key.
+  inline uint32_t psoDynamicStride(uint32_t vertexSize, uint32_t stride) {
+    return vertexSize && stride >= vertexSize ? stride : 0u;
+  }
+
   struct PsoColorAttachment {
     uint32_t pixelFormat = 0u;
     uint8_t  blendEnabled = 0u;
@@ -119,9 +127,9 @@ namespace dxvk::backend {
     PsoVertexLayout layouts[20] = { };
     uint8_t attrCount = 0u;
     uint8_t layoutCount = 0u;
-    // Explicit, so the key has no padding bytes: it is hashed and compared as raw bytes,
-    // and "= {}" with default member initializers doesn't zero implicit padding.
-    uint8_t padding[2] = { };
+    // Streams 0..15 (bit i: stream i) whose stride comes with the bind: their layout has stride 0
+    // and steps per vertex. Always 0 without the app profile's dynamicVertexStride.
+    uint16_t dynamicStrides = 0u;
 
     PsoColorAttachment colors[4] = { };
     uint8_t colorCount = 0u;
@@ -158,8 +166,9 @@ namespace dxvk::backend {
 
     /// Layout and mapping signature for the state cache file: changes
     /// whenever a field (or a sub-field) moves or kPsoKeyMappingVersion is
-    /// bumped. Defined in mtl_pso_cache.cpp.
-    static uint64_t signature();
+    /// bumped. Dynamic strides (AppProfile::dynamicVertexStride) have a signature of their own:
+    /// one mode's entries name pipelines the other never asks for. Defined in mtl_pso_cache.cpp.
+    static uint64_t signature(bool dynamicStrides);
   };
 
   static_assert(std::has_unique_object_representations_v<RenderPsoKey>,
@@ -193,6 +202,12 @@ namespace dxvk::backend {
   /// stream 0..15, and the null stream (NullStreamIdx = 16) at 19.
   constexpr uint32_t kPsoFirstVertexBuffer = 3u;
   constexpr uint32_t kPsoLastVertexBuffer  = kPsoFirstVertexBuffer + 16u;
+
+  /// True if the pipeline leaves this layout's stride to the bind.
+  inline bool psoStrideIsDynamic(const RenderPsoKey& key, const PsoVertexLayout& layout) {
+    return layout.pad >= kPsoFirstVertexBuffer && layout.pad < kPsoLastVertexBuffer
+        && (key.dynamicStrides >> (layout.pad - kPsoFirstVertexBuffer) & 1u);
+  }
 
   /// WMTAttributeFormat values attributeFormat() produces (static_assert'ed
   /// against winemetal.h in mtl_pso_cache.cpp).
@@ -260,7 +275,7 @@ namespace dxvk::backend {
    * invariant of the draw path: counts within the arrays, vertex formats
    * from attributeFormat(), buffer indices 3..19, every attribute's buffer
    * with a layout of nonzero stride (any step function byte: psoStepFunction()
-   * uses all 256 values), render target formats from the D3D9
+   * uses all 256 values) or a dynamic one (stride 0, per vertex), render target formats from the D3D9
    * format table, blending only on blendable formats, blend factors/ops and
    * write masks in range, 1/2/4/8 samples, no depth/stencil
    * format. why: a static string naming the first failed check.
@@ -280,17 +295,25 @@ namespace dxvk::backend {
      || k.colorCount > std::size(k.colors))
       return fail("count");
 
+    uint32_t dynamicStrides = 0u;
     for (uint32_t i = 0u; i < k.layoutCount; i++) {
       const PsoVertexLayout& l = k.layouts[i];
       if (l.pad < kPsoFirstVertexBuffer || l.pad > kPsoLastVertexBuffer)
         return fail("layout buffer index");
-      if (!l.stride)
+      if (psoStrideIsDynamic(k, l)) {
+        if (l.stride || l.stepFunction != kPsoStepPerVertex)
+          return fail("dynamic stride");
+        dynamicStrides |= 1u << (l.pad - kPsoFirstVertexBuffer);
+      } else if (!l.stride) {
         return fail("layout stride");
+      }
       for (uint32_t j = 0u; j < i; j++) {
         if (k.layouts[j].pad == l.pad)
           return fail("layout buffer index twice");
       }
     }
+    if (k.dynamicStrides != dynamicStrides)
+      return fail("dynamic stride");
 
     for (uint32_t i = 0u; i < k.attrCount; i++) {
       const PsoVertexAttr& a = k.attrs[i];
@@ -320,14 +343,15 @@ namespace dxvk::backend {
       return fail("sample count");
     if (k.topologyClass != 0u || k.alphaToCoverage > 1u)
       return fail("topology or alpha to coverage");
-    if (k.padding[0] || k.padding[1])
-      return fail("padding");
     if (k.depthFormat || k.stencilFormat)
       return fail("depth/stencil format");
 
     return true;
   }
 
+
+  /// PsoBufferLayout::stride of a dynamic stride (WMTBufferLayoutStrideDynamic).
+  constexpr uint32_t kPsoStrideDynamic = ~0u;
 
   /// One Metal vertex buffer layout of a render pipeline (RenderPsoCache::build).
   struct PsoBufferLayout {
@@ -357,7 +381,7 @@ namespace dxvk::backend {
       if (idx >= kPsoMaxBufferLayouts)
         continue;
       PsoBufferLayout& l = out[idx];
-      l.stride = k.stride;
+      l.stride = psoStrideIsDynamic(key, k) ? kPsoStrideDynamic : k.stride;
       // psoStepFunction(): 0 constant, 1 per vertex, 2..255 per instance at the value - 1
       l.stepFunction = k.stepFunction == kPsoStepConstant ? kPsoStepConstant
         : k.stepFunction == kPsoStepPerVertex ? kPsoStepPerVertex : 2u;

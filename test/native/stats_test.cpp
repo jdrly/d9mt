@@ -409,6 +409,10 @@ static void testGpuTimes() {
   // 22 reported: 2 to 4, 8, 9 and 11 to 22
   CHECK(line == " | gpuMs=14.00/22.00/22.00 gpuSamples=17 gpuFrames=2/22 gpuMiss=1 gpuOver=1 gpuErr=1 gpuGap=2");
   CHECK(times.take().ms.empty());   // the next window starts empty
+
+  const Time unknown = { 25, 1.0, uint32_t(GpuTime::Count) };
+  times.add(&unknown, 1);
+  CHECK(times.take().ms.empty());
 }
 
 int main(int, char** argv) {

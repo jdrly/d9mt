@@ -915,6 +915,12 @@ int main(int argc, char** argv) {
     s.ctx.flushCommandList("test", false, rstats::Cause::SubmitDrawable);
     if (s.ctx.timedEnds != std::vector<bool>{ false }) { g_fail++; std::printf("FAIL %s: a skipped present didn't end the frame\n", what); }
     EXPECT(what, timed, 2u); EXPECT(what, queueCommits, 2u);
+    // the next one, with nothing recorded: no frame to end
+    s.dev.times.endFrame(false);
+    s.ctx.m_cmdbuf.reset();
+    s.ctx.flushCommandList("test", false, rstats::Cause::SubmitDrawable);
+    if (s.ctx.timedEnds.size() != 1u) { g_fail++; std::printf("FAIL %s: an empty skipped present ended a frame\n", what); }
+    EXPECT(what, queueCommits, 2u);
     const auto w = s.dev.times.take();
     if (w.ms != std::vector<float>{ 2.5f, 2.5f } || w.first != 2u || w.last != 2u) { g_fail++; std::printf("FAIL %s: not forwarded\n", what); }
     prof::g_profEnabled = false;

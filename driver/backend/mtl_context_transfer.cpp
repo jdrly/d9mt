@@ -249,7 +249,10 @@ namespace dxvk::backend {
        * steps as a constant, so the declaration's stride is never walked. */
       const uint32_t boundStride = src.binding < m_vertexStreams.size()
         ? m_vertexStreams[src.binding].stride : 0u;
-      l.stride       = uint16_t(boundStride ? boundStride : src.stride);
+      if (src.binding < m_vertexStreams.size() && dynamicStride(src.binding))
+        key.dynamicStrides |= uint16_t(1u << src.binding);
+      else
+        l.stride     = uint16_t(boundStride ? boundStride : src.stride);
       l.stepFunction = psoStepFunction(boundStride, src.perInstance, src.divisor);
       if (unlikely(src.perInstance && src.divisor > kPsoMaxStepRate && boundStride)) {
         static bool warned = false;
@@ -328,14 +331,18 @@ namespace dxvk::backend {
         });
     }
     if (m_psoGenDirty & PsoGenStride) {
-      std::array<uint32_t, 16> strides;
-      for (uint32_t i = 0u; i < 16u; i++)
-        strides[i] = m_vertexStreams[i].stride;
+      std::array<uint32_t, 17> strides = { };
+      for (uint32_t i = 0u; i < 16u; i++) {
+        if (dynamicStride(i))
+          strides[16] |= 1u << i;
+        else
+          strides[i] = m_vertexStreams[i].stride;
+      }
       m_strideGen = m_strideGens.intern(strides,
-        [] (const std::array<uint32_t, 16>& a, const std::array<uint32_t, 16>& b) {
+        [] (const std::array<uint32_t, 17>& a, const std::array<uint32_t, 17>& b) {
           return !std::memcmp(a.data(), b.data(), sizeof(a));
         },
-        [] (std::array<uint32_t, 16>& a, const std::array<uint32_t, 16>& b) { a = b; });
+        [] (std::array<uint32_t, 17>& a, const std::array<uint32_t, 17>& b) { a = b; });
     }
     m_psoGenDirty = 0u;
   }
@@ -447,15 +454,18 @@ namespace dxvk::backend {
     return draws;
   }
 
-  void MtlContextImpl::appendTableAddress(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuAddress, uint32_t index) {
-    if (shadow.bufferGpuAddress[index] == gpuAddress)
+  void MtlContextImpl::appendTableAddress(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuAddress, uint32_t index,
+                                          uint32_t stride) {
+    if (shadow.bufferGpuAddress[index] == gpuAddress && shadow.bufferStride[index] == stride)
       return;
     shadow.bufferGpuAddress[index] = gpuAddress;
+    shadow.bufferStride[index] = stride;
     auto* cmd = m_cmdChunk.append<wmtcmd_mtl4_table_setaddress>(
       uint16_t(WMTMtl4RenderCommandTableSetAddress));
     cmd->table       = table;
     cmd->gpu_address = gpuAddress;
     cmd->index       = index;
+    cmd->attribute_stride = stride;
   }
 
   void MtlContextImpl::appendTableTexture(ArgTableShadow& shadow, obj_handle_t table, uint64_t gpuResourceId, uint32_t index) {
@@ -491,13 +501,13 @@ namespace dxvk::backend {
     for (uint32_t i : bit::BitMask(streamMask)) {
       VertexStream& s = m_vertexStreams[i];
       if (!s.slice.defined() || s.slice.storage() == nullptr) {
-        appendTableAddress(shadow, table, m_nullAddress, kVertexBufferBaseIndex + i);
+        appendTableAddress(shadow, table, m_nullAddress, kVertexBufferBaseIndex + i, dynamicStride(i));
         continue;
       }
       if (unlikely(s.slice.storage() != s.slice.buffer()->storage()))
         s_diagVbStale++;
       s.slice.buffer()->setTrackingSerial(m_currentSerial);
-      appendTableAddress(shadow, table, s.slice.gpuAddress(), kVertexBufferBaseIndex + i);
+      appendTableAddress(shadow, table, s.slice.gpuAddress(), kVertexBufferBaseIndex + i, dynamicStride(i));
     }
   }
 

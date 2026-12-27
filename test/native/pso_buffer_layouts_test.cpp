@@ -21,6 +21,19 @@ static bool isDefault(const PsoBufferLayout& l) {
 }
 
 int main() {
+  // a dynamic stride is marked for the bridge, next to an exact one
+  {
+    RenderPsoKey key = {};
+    key.layouts[0].pad = 3u; key.layouts[0].stepFunction = kPsoStepPerVertex;
+    key.layouts[1].pad = 18u; key.layouts[1].stride = 16u; key.layouts[1].stepFunction = 2u;
+    key.layoutCount = 2u;
+    key.dynamicStrides = 1u;
+    PsoBufferLayout out[kPsoMaxBufferLayouts];
+    CHECK(psoBufferLayouts(key, out) == 19u);
+    CHECK(out[3].stride == kPsoStrideDynamic && out[3].stepFunction == kPsoStepPerVertex && out[3].stepRate == 1u);
+    CHECK(out[18].stride == 16u && out[18].stepFunction == 2u && out[18].stepRate == 1u);
+  }
+
   // SWTOR's first FF draw: stream 0 (stride 32) at buffer 3, the null stream (constant, the
   // declaration's stride 16) at 19
   {
