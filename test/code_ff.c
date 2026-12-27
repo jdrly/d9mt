@@ -1,33 +1,11 @@
-#define COBJMACROS
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
+#include "harness/d9_test_matrix.h"
 
 #define LOG(...)  do { printf("[ff] " __VA_ARGS__); printf("\n"); fflush(stdout); } while (0)
-#define CHECK(call) do { HRESULT _hr=(call); \
-    printf("[HR ] %-46s -> 0x%08lx %s\n", #call,(unsigned long)_hr, SUCCEEDED(_hr)?"OK":"**FAIL**"); \
-    fflush(stdout); } while (0)
 
 enum { W = 640, H = 480, TEX = 256 };
 
 #define FVF (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1)
 struct V { float x, y, z, rhw; DWORD color; float u, v; };
-
-static DWORD read_px(IDirect3DDevice9 *dev, UINT x, UINT y) {
-  IDirect3DSurface9 *rt=NULL,*sys=NULL; D3DSURFACE_DESC d; D3DLOCKED_RECT lr; DWORD c=0xdeadbeef;
-  if (FAILED(IDirect3DDevice9_GetRenderTarget(dev,0,&rt))) return c;
-  IDirect3DSurface9_GetDesc(rt,&d);
-  if (SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(dev,d.Width,d.Height,d.Format,D3DPOOL_SYSTEMMEM,&sys,NULL))) {
-    if (SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(dev,rt,sys)) &&
-        SUCCEEDED(IDirect3DSurface9_LockRect(sys,&lr,NULL,D3DLOCK_READONLY))) {
-      c = ((DWORD*)((BYTE*)lr.pBits + y*lr.Pitch))[x] & 0x00ffffff;
-      IDirect3DSurface9_UnlockRect(sys);
-    }
-    IDirect3DSurface9_Release(sys);
-  }
-  IDirect3DSurface9_Release(rt);
-  return c;
-}
 
 static void ident(D3DMATRIX *m){ memset(m,0,sizeof(*m)); m->m[0][0]=m->m[1][1]=m->m[2][2]=m->m[3][3]=1.f; }
 
@@ -149,20 +127,8 @@ static int run_multistage(IDirect3DDevice9 *dev, IDirect3DTexture9 *tex) {
 }
 
 int main(void) {
-  WNDCLASSA wc = {0}; wc.lpfnWndProc=DefWindowProcA; wc.hInstance=GetModuleHandleA(NULL);
-  wc.lpszClassName="d9mt_ff"; RegisterClassA(&wc);
-  RECT rc={0,0,W,H}; AdjustWindowRect(&rc,WS_OVERLAPPEDWINDOW,FALSE);
-  HWND hwnd=CreateWindowA("d9mt_ff","d9mt ff",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
-    CW_USEDEFAULT,CW_USEDEFAULT,rc.right-rc.left,rc.bottom-rc.top,NULL,NULL,wc.hInstance,NULL);
-  IDirect3D9 *d3d=Direct3DCreate9(D3D_SDK_VERSION);
-  D3DPRESENT_PARAMETERS pp={0};
-  pp.BackBufferWidth=W; pp.BackBufferHeight=H; pp.BackBufferFormat=D3DFMT_X8R8G8B8;
-  pp.BackBufferCount=1; pp.SwapEffect=D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow=hwnd; pp.Windowed=TRUE;
-  pp.PresentationInterval=D3DPRESENT_INTERVAL_IMMEDIATE;
-  IDirect3DDevice9 *dev=NULL;
-  CHECK(IDirect3D9_CreateDevice(d3d,D3DADAPTER_DEFAULT,D3DDEVTYPE_HAL,hwnd,D3DCREATE_HARDWARE_VERTEXPROCESSING,&pp,&dev));
-  if(!dev){LOG("no device");return 1;}
-  LOG("device %dx%d, FIXED FUNCTION (no shaders)", W, H);
+  IDirect3DDevice9 *dev = d9_test_init("d9mt_ff", "d9mt ff", W, H,
+                                       D3DPRESENT_INTERVAL_IMMEDIATE, D3DFMT_UNKNOWN);
 
   IDirect3DTexture9 *tex=NULL;
   CHECK(IDirect3DDevice9_CreateTexture(dev,TEX,TEX,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,NULL));
@@ -221,24 +187,7 @@ int main(void) {
   IDirect3DDevice9_Clear(dev,0,NULL,D3DCLEAR_TARGET,D3DCOLOR_XRGB(16,16,40),1.f,0);
   IDirect3DDevice9_Present(dev,NULL,NULL,NULL,NULL);
 
-  if (GetEnvironmentVariableA("HOLD", NULL, 0)) {
-    LOG("HOLD: rendering FF POSITIONT textured quad on loop (close window to quit)");
-    IDirect3DDevice9_SetFVF(dev, FVF);
-    IDirect3DDevice9_SetTexture(dev,0,(IDirect3DBaseTexture9*)tex);
-    IDirect3DDevice9_SetRenderState(dev,D3DRS_LIGHTING,FALSE);
-    for(;;){
-      MSG msg; while(PeekMessageA(&msg,NULL,0,0,PM_REMOVE)){ if(msg.message==WM_QUIT) goto done; TranslateMessage(&msg); DispatchMessageA(&msg); }
-      IDirect3DDevice9_Clear(dev,0,NULL,D3DCLEAR_TARGET,D3DCOLOR_XRGB(16,16,40),1.f,0);
-      IDirect3DDevice9_BeginScene(dev);
-      IDirect3DDevice9_DrawPrimitiveUP(dev,D3DPT_TRIANGLESTRIP,2,q,sizeof(struct V));
-      IDirect3DDevice9_EndScene(dev);
-      IDirect3DDevice9_Present(dev,NULL,NULL,NULL,NULL);
-      Sleep(16);
-    }
-    done:;
-  }
-
   IDirect3DTexture9_Release(tex);
-  IDirect3DDevice9_Release(dev); IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

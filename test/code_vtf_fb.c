@@ -14,17 +14,14 @@
  *   pass Q: backbuffer <- A
  * A vertex stage that runs before pass N's fragment work finishes reads the
  * clear (0) or last frame's value and puts the black quad elsewhere.
- * VTF_NOFB=1: s0 = texB in pass P (no feedback; a plain VTF hazard).
  * The race doesn't show on an M5 Max either way; what the test checks there
  * is the mechanism: with the fix, the VTF draw in pass P takes the pass split
  * and fence (d9mt logs "pass split for a vertex fence" once, PROF vtxFence),
  * and before it (the feedback barrier started a new vertex epoch) it took
  * neither. The hashes must match main's. */
 #include "t_common.h"
-#include <stdlib.h>
 
 static IDirect3DTexture9 *rt0, *texA, *texB;
-static int noFb;
 static IDirect3DSurface9 *rt0Surf, *surfA, *backBuffer;
 
 static void frame(int n) {
@@ -49,7 +46,7 @@ static void frame(int n) {
   /* pass P: feedback draws first (invisible) */
   IDirect3DDevice9_SetRenderTarget(t_dev, 0, surfA);
   IDirect3DDevice9_Clear(t_dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(16, 16, 48), 1.0f, 0);
-  IDirect3DDevice9_SetTexture(t_dev, 0, (IDirect3DBaseTexture9 *)(noFb ? texB : texA));
+  IDirect3DDevice9_SetTexture(t_dev, 0, (IDirect3DBaseTexture9 *)texA);
   IDirect3DDevice9_SetVertexShader(t_dev, t_vs_vtf);
   IDirect3DDevice9_SetPixelShader(t_dev, t_ps_sample);
   IDirect3DDevice9_SetRenderState(t_dev, D3DRS_ALPHABLENDENABLE, TRUE);
@@ -83,7 +80,6 @@ int main(void) {
   surfA = t_level0(texA);
   T_CHECK(IDirect3DDevice9_CreateTexture(t_dev, 64, 64, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F,
                                          D3DPOOL_DEFAULT, &texB, NULL));
-  noFb = getenv("VTF_NOFB") != NULL;
   T_CHECK(IDirect3DDevice9_GetRenderTarget(t_dev, 0, &backBuffer));
   IDirect3DDevice9_SetSamplerState(t_dev, D3DVERTEXTEXTURESAMPLER0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
   IDirect3DDevice9_SetSamplerState(t_dev, D3DVERTEXTEXTURESAMPLER0, D3DSAMP_MINFILTER, D3DTEXF_POINT);

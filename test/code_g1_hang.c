@@ -12,11 +12,7 @@
  *   6 occlusion query around 1500 visible draws: GetData(FLUSH) polled, samples > 0
  * Every poll gives up after 5 s ("FAIL n hang"). Prints "CHECK n ok|FAIL ..." per case and
  * "RESULT g1hang ok=<n> fail=<n>". */
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "harness/d9_test_init.h"
 
 struct V { float x, y, z, rhw; DWORD c; float u, v; };
 #define FVF (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1)
@@ -56,15 +52,7 @@ static int pollQuery(IDirect3DQuery9 *q, int flush, void *data, DWORD size) {
 
 int main(void) {
   QueryPerformanceFrequency(&g_f);
-  WNDCLASSA wc = { 0 }; wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "g1h";
-  RegisterClassA(&wc);
-  HWND hwnd = CreateWindowA("g1h", "g1h", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 340, 280, NULL, NULL, wc.hInstance, NULL);
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  D3DPRESENT_PARAMETERS pp = { 0 };
-  pp.Windowed = TRUE; pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.BackBufferFormat = D3DFMT_X8R8G8B8;
-  pp.BackBufferWidth = 320; pp.BackBufferHeight = 240; pp.hDeviceWindow = hwnd;
-  pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, 0, D3DDEVTYPE_HAL, hwnd, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev))) { printf("RESULT FAIL device\n"); return 1; }
+  dev = d9_test_init_small("g1h", "g1h");
 
   IDirect3DSurface9 *rt = NULL, *ds = NULL, *bb = NULL, *bds = NULL;
   IDirect3DDevice9_CreateRenderTarget(dev, 3840, 2160, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, NULL);
@@ -171,6 +159,6 @@ int main(void) {
   }
   printf("RESULT g1hang ok=%d fail=%d\n", g_ok, g_fail);
   fflush(stdout);
-  IDirect3DDevice9_Release(dev); IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return g_fail ? 1 : 0;
 }

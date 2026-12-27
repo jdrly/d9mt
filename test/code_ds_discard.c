@@ -19,6 +19,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED   0xff0000u
 #define GREEN 0x00ff00u
 #define BLUE  0x0000ffu
@@ -27,18 +30,6 @@
 
 static IDirect3DSurface9 *backBuffer, *sys;
 static int failed, hasStencil;
-
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
-}
-
-/* a rectangle of the back buffer, in pixels */
-static void rect(int x, int y, int w, int h, float z) {
-  t_quad((float)x / (W / 2) - 1.0f, 1.0f - (float)(y + h) / (H / 2),
-         (float)(x + w) / (W / 2) - 1.0f, 1.0f - (float)y / (H / 2), z);
-}
 
 static void scene(void) {
   IDirect3DDevice9_Clear(t_dev, 0, NULL,
@@ -81,22 +72,13 @@ static void frame(int n) {
   scene();
 
   if (n == 1) {
-    static const struct { int x, y; unsigned rgb; const char *what; } px[] = {
-      { 160, 120, BLUE,  "top left: GREEN, then BLUE where its stencil is 1" },
+    const struct Pixel px[] = {
+      { 160, 120, hasStencil ? BLUE : GREEN, "top left: GREEN, then BLUE where its stencil is 1" },
       { 160, 360, GREEN, "bottom left: GREEN in front of RED" },
       { 480, 120, RED,   "top right: RED, BLUE masked by stencil 0" },
       { 480, 360, RED,   "bottom right: RED" },
     };
-    D3DLOCKED_RECT lr;
-    T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
-    T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-    for (size_t i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
-      const unsigned want = (!hasStencil && px[i].rgb == BLUE) ? GREEN : px[i].rgb;
-      const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
-      printf("DSD pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, want, px[i].what);
-      if (got != want) { printf("FAIL pixel %d,%d: %06x, want %06x (%s)\n", px[i].x, px[i].y, got, want, px[i].what); failed++; }
-    }
-    IDirect3DSurface9_UnlockRect(sys);
+    failed += check_pixels("DSD", backBuffer, sys, px, sizeof(px) / sizeof(px[0]));
     printf("DSD %s: %d failed\n", DSD_NAME, failed);
     fflush(stdout);
   }

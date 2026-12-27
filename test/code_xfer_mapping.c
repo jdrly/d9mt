@@ -5,7 +5,7 @@
  * Windows gives: A8 = de, A8L8 = dead (A high byte, L = red low byte),
  * A4R4G4B4 = dabe, X4R4G4B4 = xabe. The StretchRect source is an A8R8G8B8
  * render target holding 0xdeadbeef (same size: formats that aren't similar
- * take the blit path). Formats the device doesn't render to are skipped. */
+ * take the blit path). A format the device doesn't render to fails. */
 #include "t_xfer.h"
 
 #define C 0xdeadbeefu
@@ -34,7 +34,7 @@ static void frame(int n) {
     return;
   for (int i = 0; i < 4; i++) {
     if (!has[i]) {
-      printf("%s render target not supported, skipped\n", kName[i]);
+      printf("FAIL %s render target not supported\n", kName[i]);
       continue;
     }
     char what[48];

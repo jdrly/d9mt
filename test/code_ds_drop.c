@@ -28,6 +28,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED     0xff0000u
 #define GREEN   0x00ff00u
 #define BLUE    0x0000ffu
@@ -42,17 +45,6 @@ static IDirect3DSurface9 *rtSurf[3], *texSurf[3];   /* B, S, Q: the render targe
 static IDirect3DTexture9 *tex[3];
 static IDirect3DQuery9 *query;
 static int failed;
-
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
-}
-
-static void rect(int x, int y, int w, int h, float z) {
-  t_quad((float)x / (W / 2) - 1.0f, 1.0f - (float)(y + h) / (H / 2),
-         (float)(x + w) / (W / 2) - 1.0f, 1.0f - (float)y / (H / 2), z);
-}
 
 static void target(int k) {
   IDirect3DDevice9_SetRenderTarget(t_dev, 0, k < 0 ? sceneRt : rtSurf[k]);
@@ -155,7 +147,7 @@ static void frame(int n) {
     T_CHECK(IDirect3DDevice9_StretchRect(t_dev, sceneRt, NULL, backBuffer, NULL, D3DTEXF_NONE));
 
   if (n == 1) {
-    static const struct { int x, y; unsigned rgb; const char *what; } px[] = {
+    static const struct Pixel px[] = {
       {  80, 120, BLUE,    "C: top left, A's stencil after the pass without the depth-stencil" },
       {  80, 360, GREEN,   "C: bottom left, A's depth after the pass without the depth-stencil" },
       { 480, 120, RED,     "C: top right, depth 1 from A's clear" },
@@ -164,7 +156,6 @@ static void frame(int n) {
       { 510, 340, BLACK,   "S: right half, stencil 0" },
       { 580, 340, MAGENTA, "Q: drawn while the query counted" },
     };
-    D3DLOCKED_RECT lr;
     const DWORD start = GetTickCount();
     HRESULT hr;
     while ((hr = IDirect3DQuery9_GetData(query, &samples, sizeof(samples), D3DGETDATA_FLUSH)) == S_FALSE) {
@@ -174,14 +165,7 @@ static void frame(int n) {
       printf("FAIL Q: the occlusion query returned hr=%08lx samples=%lu\n", (unsigned long)hr, (unsigned long)samples);
       failed++;
     }
-    T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
-    T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-    for (size_t i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
-      const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
-      printf("DSP pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-      if (got != px[i].rgb) { printf("FAIL pixel %d,%d: %06x, want %06x (%s)\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what); failed++; }
-    }
-    IDirect3DSurface9_UnlockRect(sys);
+    failed += check_pixels("DSP", backBuffer, sys, px, sizeof(px) / sizeof(px[0]));
     printf("DSP %s: %d failed (query samples %lu)\n", DSP_NAME, failed, (unsigned long)samples);
     fflush(stdout);
   }

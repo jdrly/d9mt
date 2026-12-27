@@ -1,10 +1,8 @@
 /* An unbound volume sampler in a programmable pixel shader (#62). The shader declares s3 as a
  * volume and samples it with no texture bound; it outputs that sample plus c0 (green). An
  * unbound slot reads zero, so the quad is green.
- * d9mt bound the argument table's 2D null texture there (the fixed-function shader's
- * convention: 2D, and cube at fragment slots 8-15), so the GPU sampled a 2D texture as a 3D one:
- * Metal's shader validation reports it as a binding of the wrong texture type. Fixed, the slot
- * gets the null 3D texture. Run it under MTL_SHADER_VALIDATION=1 as well as plainly. */
+ * The slot must get the null 3D texture: only MTL_SHADER_VALIDATION=1 reports one of another type,
+ * so run it that way as well as plainly. */
 #include "t_xfer.h"
 
 /* ps_3_0: dcl_texcoord v0; dcl_volume s3; texld r0, v0, s3; add oC0, r0, c0 */

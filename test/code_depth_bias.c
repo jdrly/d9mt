@@ -48,13 +48,9 @@
  * and DBT_NO_DEPTHBIAS=1 with D9MT_DEBUG_FILE naming a file that says no_depthbias (rows N; the
  * file must exist before the program starts).
  * Shader bytes are hand-encoded SM3 (the source is in each array's comment). */
-#define COBJMACROS
-#include <windows.h>
-#include <d3d9.h>
+#include "harness/d9_test_init.h"
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 /* vs_3_0 | dcl_position v0 | dcl_texcoord0 v1 | dcl_position o0 | dcl_texcoord0 o1 | mov o0, v0 | mov o1, v1 */
 static const DWORD k_vs[] = {
@@ -109,7 +105,7 @@ typedef struct { float x, y, z, w; float t[4]; } V;
 typedef struct { float x, y, z, rhw; DWORD c; } VT;
 
 enum { PS_COLOR = 0, PS_DEPTH_CONST = 1, PS_DEPTH_INTERP = 2 };
-enum { VS_MAIN = 0, VS_UNHOOK = 1, VS_FF = 2 };
+enum { VS_MAIN = 0, VS_FF = 1 };
 enum { MASK_NONE = 0, MASK_FULL = 1, MASK_AUTO = 2 };
 
 typedef struct {
@@ -329,9 +325,8 @@ static Oracle oracle(const Cell *c, double px, double py) {
     if (maxw > 0.0 && maxw < 1.0) {
       int ex;
       frexp(maxw, &ex);            /* maxw = m * 2^ex, m in [0.5,1): exponent e = ex - 1 */
-      double og[3], ogx, ogy;
-      for (int i = 0; i < 3; i++) og[i] = orig[i];
-      plane_grad(sv, og, &ogx, &ogy);
+      double ogx, ogy;
+      plane_grad(sv, orig, &ogx, &ogy);
       double d = mu[0] * orig[0] + mu[1] * orig[1] + mu[2] * orig[2];
       o.legacy = d + c->bias * ldexp(1.0, ex) + c->slope * fmax(fabs(ogx), fabs(ogy));
       o.legacyOk = 1;
@@ -436,7 +431,7 @@ static void draw_probe(const Cell *c) {
     return;
   }
 
-  IDirect3DDevice9_SetVertexShader(dev, c->vs == VS_UNHOOK ? vsUnhook : vsMain);
+  IDirect3DDevice9_SetVertexShader(dev, vsMain);
   if (c->ps == PS_DEPTH_CONST) {
     const float d[4] = { c->psDepth, 0.0f, 0.0f, 0.0f };
     IDirect3DDevice9_SetPixelShaderConstantF(dev, 1, d, 1);
@@ -573,17 +568,17 @@ static void report(int ms, const Cell *c, const char *sname, char want, char got
          want, got, (unsigned long)p, legacy, verdict);
 }
 
-/* a sample whose 4x verdict compares a depth with its reference (DESIGN 5.1's 4x-gated depth
- * samples): the oracle's or an explicit R/G/r. S, I, C, c and reference-less samples aren't. */
+/* a sample whose 4x verdict compares a depth with its reference (a 4x-gated depth
+ * sample): the oracle's or an explicit R/G/r. S, I, C, c and reference-less samples aren't. */
 static int depth_gated4(const Sample *s) {
   return s->hasRef && (s->want4 == 0 || s->want4 == 'R' || s->want4 == 'G' || s->want4 == 'r');
 }
 
-/* DESIGN 5.1: every 4x-gated depth sample satisfies |final - Ref| > (|g_x| + |g_y|) / 2 + 2^-22
+/* Every 4x-gated depth sample satisfies |final - Ref| > (|g_x| + |g_y|) / 2 + 2^-22
  * for the depth its want predicts, so all 4 samples of the pixel agree with the centre oracle.
  * Runs once after build(), before any draw: a violation marks the sample (reported as
  * fixture-FAIL in the 4x pass), never a driver result. */
-static int validate_fixture(void) {
+static void validate_fixture(void) {
   int checked = 0, bad = 0;
   for (int i = 0; i < ncells; i++) {
     Cell *c = &cells[i];
@@ -609,7 +604,6 @@ static int validate_fixture(void) {
     }
   }
   printf("D9MT-DEPTHBIAS-FIXTURE 4x margin checked=%d bad=%d\n", checked, bad);
-  return bad;
 }
 
 static void check_cell(int ms, const Cell *c) {
@@ -728,7 +722,7 @@ static void check_cell(int ms, const Cell *c) {
   }
 }
 
-/* ---- the rows (DESIGN v4 section 5.2) ---- */
+/* ---- the rows ---- */
 
 static void build(void) {
   static const double Z6[6] = { 0.9, 0.6, 0.4, 0.2, 0.05, 0.01 };
@@ -797,8 +791,7 @@ static void build(void) {
    * (near) end, pushed B/2 past it. The biased depth stays at 0.75 + B/2 (0.25 - B/2): it is not
    * clamped to the viewport's range, where a clamp would give 0.75 (0.25). Three cells each:
    *   K1 (K2): reference B/4 past the end. G: the probe's depth is past the reference. A clamp
-   *     to the viewport's range would stop short of it (R), which is what this row expected
-   *     until the M5 Max run of 2026-11-10 showed G.
+   *     to the viewport's range would stop short of it (R).
    *   K1a (K2a): ZFUNC ALWAYS, no reference. R: the fragment exists. K1's G alone can't tell a
    *     depth past the end from a fragment that was clipped away; this row can (blue = clipped).
    *   K1b (K2b): reference 3B/4 past the end. R: the depth stops short of that one, so it is the
@@ -952,10 +945,8 @@ static void build(void) {
   add_control((int)(c - cells));
 
   /* Q, J: the shader's domain boundary. These rows need a triangle with a vertex at w = 2^126 or
-   * 2^127 on screen, and the M5 Max draws none of them: in the run of 2026-11-10 Q1a and Q2a
-   * (ZFUNC ALWAYS) stayed blue and J's references stayed green, with the switch off and on the
-   * base build too. Seven lines failed there for that reason, and the other Q and J lines passed
-   * for it. So every Q and J cell has a witness, the same geometry with B = 0, and gates only
+   * 2^127 on screen, and the M5 Max draws none of them, with the switch on or off. So
+   * every Q and J cell has a witness, the same geometry with B = 0, and gates only
    * when the witness is red. Where it isn't, the rows are norast: on that GPU the boundary can't
    * be seen by drawing, and this test says nothing about the shader's domain compares. One
    * check survives a blank witness: the biased draw must stay blank too (red there is a FAIL). */
@@ -1153,11 +1144,6 @@ static void build(void) {
 
 /* ---- main ---- */
 
-static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-  return DefWindowProcA(h, m, w, l);
-}
-
 static void render_pass(int ms) {
   IDirect3DDevice9_SetRenderTarget(dev, 0, rt[ms]);
   for (int i = 0; i < ncells; i++)
@@ -1182,26 +1168,7 @@ int main(void) {
   e = getenv("DBT_NO_DEPTHBIAS");
   noDepthBiasRun = e && !strcmp(e, "1");
 
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_depth_bias";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, 1024, 768};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_depth_bias", "d9mt depth bias", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
-                            NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) return 1;
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) return 1;
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = 1024; pp.BackBufferHeight = 768;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  CHECK(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev));
+  dev = d9_test_init("d9mt_depth_bias", "d9mt depth bias", 1024, 768, D3DPRESENT_INTERVAL_ONE, D3DFMT_UNKNOWN);
 
   static const D3DVERTEXELEMENT9 elems[] = {
     { 0, 0,  D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
@@ -1215,11 +1182,11 @@ int main(void) {
   CHECK(IDirect3DDevice9_CreatePixelShader(dev, k_ps_depth_const, &psDepthConst));
   CHECK(IDirect3DDevice9_CreatePixelShader(dev, k_ps_depth_interp, &psDepthInterp));
 
-  int have4x = SUCCEEDED(IDirect3D9_CheckDeviceMultiSampleType(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
+  int have4x = SUCCEEDED(IDirect3D9_CheckDeviceMultiSampleType(d9_test_d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
                  D3DFMT_X8R8G8B8, TRUE, D3DMULTISAMPLE_4_SAMPLES, NULL))
-            && SUCCEEDED(IDirect3D9_CheckDeviceMultiSampleType(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
+            && SUCCEEDED(IDirect3D9_CheckDeviceMultiSampleType(d9_test_d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
                  D3DFMT_D24S8, TRUE, D3DMULTISAMPLE_4_SAMPLES, NULL))
-            && SUCCEEDED(IDirect3D9_CheckDeviceMultiSampleType(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
+            && SUCCEEDED(IDirect3D9_CheckDeviceMultiSampleType(d9_test_d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
                  D3DFMT_D16, TRUE, D3DMULTISAMPLE_4_SAMPLES, NULL));
 
   for (int ms = 0; ms < (have4x ? 2 : 1); ms++) {
@@ -1248,14 +1215,7 @@ int main(void) {
    * second), so the flag is on from the second frame, and the hash harness ends the process
    * after five. Rows N are G only with the flag on, so a late flag shows as their FAIL. */
   const int renderFrame = noDepthBiasRun ? 2 : 0;
-  int frames = 0;
-  MSG msg;
-  for (;;) {
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-      if (msg.message == WM_QUIT) goto done;
-      TranslateMessage(&msg);
-      DispatchMessageA(&msg);
-    }
+  for (int frames = 0; d9_test_pump(); frames++) {
     IDirect3DDevice9_BeginScene(dev);
     if (frames == renderFrame) {
       for (int ms = 0; ms < (have4x ? 2 : 1); ms++)
@@ -1269,10 +1229,7 @@ int main(void) {
     IDirect3DDevice9_SetRenderTarget(dev, 0, backbuffer);
     IDirect3DDevice9_StretchRect(dev, rt[0], NULL, backbuffer, NULL, D3DTEXF_POINT);
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
-    if (++frames == 3) printf("3 frames\n");
   }
-done:
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

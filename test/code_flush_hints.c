@@ -25,6 +25,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED     0xff0000u
 #define GREEN   0x00ff00u
 #define BLUE    0x0000ffu
@@ -42,20 +45,6 @@ static IDirect3DTexture9 *dynTex, *rttTex;
 static IDirect3DVertexBuffer9 *stagedVb;
 static IDirect3DQuery9 *event;
 static int failed;
-
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
-}
-
-static float cx(int x) { return (float)x / (W / 2) - 1.0f; }
-static float cy(int y) { return 1.0f - (float)y / (H / 2); }
-
-/* a cell of the back buffer, in pixels */
-static void cell(int x, int y, int w, int h) {
-  t_quad(cx(x), cy(y + h), cx(x + w), cy(y), 0.5f);
-}
 
 static unsigned gridColour(int i) { return kPalette[(i * 37 + 11) % 5]; }
 
@@ -193,38 +182,30 @@ static void frame(int n) {
     T_CHECK(IDirect3DDevice9_StretchRect(t_dev, sceneRt, NULL, backBuffer, NULL, D3DTEXF_NONE));
 
   if (n == 1) {
-    struct Probe { int x, y; unsigned rgb; const char *what; } px[24];
+    struct Pixel px[24];
     int np = 0;
     static const int gridProbes[] = { 0, 1, 19, 20, 299, 300, 451, 599 };
     char what[16][48];
     for (int g = 0; g < 8; g++) {
       const int i = gridProbes[g];
       snprintf(what[g], sizeof(what[g]), "H1: grid cell %d", i);
-      px[np++] = (struct Probe){ (i % 20) * 16 + 8, (i / 20) * 16 + 8, gridColour(i), what[g] };
+      px[np++] = (struct Pixel){ (i % 20) * 16 + 8, (i / 20) * 16 + 8, gridColour(i), what[g] };
     }
-    px[np++] = (struct Probe){ 370,  50, CYAN,    "H2: drawn with the other depth-stencil" };
-    px[np++] = (struct Probe){ 450,  50, MAGENTA, "H2: drawn after the scene's again" };
+    px[np++] = (struct Pixel){ 370,  50, CYAN,    "H2: drawn with the other depth-stencil" };
+    px[np++] = (struct Pixel){ 450,  50, MAGENTA, "H2: drawn after the scene's again" };
     for (int k = 0; k < 4; k++) {
       snprintf(what[8 + k], sizeof(what[8 + k]), "H3: texture update %d", k);
-      px[np++] = (struct Probe){ 370 + k * 70, 130, kDyn[k], what[8 + k] };
+      px[np++] = (struct Pixel){ 370 + k * 70, 130, kDyn[k], what[8 + k] };
     }
     for (int k = 0; k < 4; k++) {
       snprintf(what[12 + k], sizeof(what[12 + k]), "H4: vertex buffer lock %d", k);
-      px[np++] = (struct Probe){ 370 + k * 70, 210, kDyn[3 - k], what[12 + k] };
+      px[np++] = (struct Pixel){ 370 + k * 70, 210, kDyn[3 - k], what[12 + k] };
     }
-    px[np++] = (struct Probe){ 370, 290, BLUE, "the render target texture" };
-    px[np++] = (struct Probe){ 370, 370, MAGENTA, "H5: drawn from the polled buffer" };
-    px[np++] = (struct Probe){ 560, 400, GREY, "the scene away from the cells" };
+    px[np++] = (struct Pixel){ 370, 290, BLUE, "the render target texture" };
+    px[np++] = (struct Pixel){ 370, 370, MAGENTA, "H5: drawn from the polled buffer" };
+    px[np++] = (struct Pixel){ 560, 400, GREY, "the scene away from the cells" };
 
-    D3DLOCKED_RECT lr;
-    T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
-    T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-    for (int i = 0; i < np; i++) {
-      const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
-      printf("CF pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-      if (got != px[i].rgb) { printf("FAIL pixel %d,%d: %06x, want %06x (%s)\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what); failed++; }
-    }
-    IDirect3DSurface9_UnlockRect(sys);
+    failed += check_pixels("CF", backBuffer, sys, px, np);
     printf("CF %s: %d failed\n", CF_NAME, failed);
     fflush(stdout);
   }

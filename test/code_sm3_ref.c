@@ -25,12 +25,8 @@
  * outputs bit for bit (no interpolation). Every line is flushed: when a
  * shader crashes the driver, the runner restarts at the next case.
  */
-#define COBJMACROS
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
+#include "harness/d9_test_init.h"
 #include <stdlib.h>
-#include <string.h>
 
 #define MAX_SHADERS 32768
 #define RT_COUNT 4
@@ -43,14 +39,6 @@ struct shader_entry {
 
 static struct shader_entry g_shaders[MAX_SHADERS];
 static unsigned g_shader_count;
-
-static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  if (msg == WM_DESTROY) {
-    PostQuitMessage(0);
-    return 0;
-  }
-  return DefWindowProcA(hwnd, msg, wp, lp);
-}
 
 static DWORD *read_file(const char *path, size_t *size) {
   FILE *f = fopen(path, "rb");
@@ -239,46 +227,14 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_sm3_ref";
-  RegisterClassA(&wc);
-
-  HWND hwnd = CreateWindowA("d9mt_sm3_ref", "d9mt sm3 ref", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, 320, 240, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) {
-    printf("FAIL window\n");
-    return 1;
-  }
-
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) {
-    printf("FAIL d3d9\n");
-    return 1;
-  }
-
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = 64;
-  pp.BackBufferHeight = 64;
+  HWND hwnd = d9_test_window("d9mt_sm3_ref", "d9mt sm3 ref", CW_USEDEFAULT, CW_USEDEFAULT, 320, 240);
+  D3DPRESENT_PARAMETERS pp = d9_test_params(64, 64, D3DPRESENT_INTERVAL_IMMEDIATE, D3DFMT_UNKNOWN);
   pp.BackBufferFormat = D3DFMT_A8R8G8B8;
-  pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-  pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE;
-  pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-
-  IDirect3DDevice9 *dev = NULL;
-  HRESULT hr = IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                       D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev);
-  if (FAILED(hr) || !dev) {
-    printf("FAIL device %08lx\n", (unsigned long)hr);
-    return 1;
-  }
+  IDirect3DDevice9 *dev = d9_test_device(hwnd, pp);
 
   for (i = 0; i < RT_COUNT; i++) {
-    hr = IDirect3DDevice9_CreateRenderTarget(dev, 4, 4, D3DFMT_A32B32G32R32F, D3DMULTISAMPLE_NONE,
-                                             0, FALSE, &rts[i], NULL);
+    HRESULT hr = IDirect3DDevice9_CreateRenderTarget(dev, 4, 4, D3DFMT_A32B32G32R32F, D3DMULTISAMPLE_NONE,
+                                                     0, FALSE, &rts[i], NULL);
     if (SUCCEEDED(hr))
       hr = IDirect3DDevice9_CreateOffscreenPlainSurface(dev, 4, 4, D3DFMT_A32B32G32R32F,
                                                         D3DPOOL_SYSTEMMEM, &sys[i], NULL);
@@ -341,7 +297,6 @@ int main(int argc, char **argv) {
     IDirect3DSurface9_Release(sys[i]);
     IDirect3DSurface9_Release(rts[i]);
   }
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

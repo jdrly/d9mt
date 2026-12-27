@@ -24,6 +24,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED    0xff0000u
 #define GREEN  0x00ff00u
 #define YELLOW 0xffff00u
@@ -36,17 +39,6 @@ static IDirect3DSurface9 *backBuffer, *sys, *copyS;
 static IDirect3DTexture9 *copyTex;
 
 static int failed;
-
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
-}
-
-static void rect(int x, int y, int w, int h, float z) {
-  t_quad((float)x / (W / 2) - 1.0f, 1.0f - (float)(y + h) / (H / 2),
-         (float)(x + w) / (W / 2) - 1.0f, 1.0f - (float)y / (H / 2), z);
-}
 
 /* the first scene: GREEN over the left half at depth z */
 static void firstScene(float z) {
@@ -96,26 +88,14 @@ static void frame(int n) {
     rect(0, 0, W, H, 0.2f);
     IDirect3DDevice9_EndScene(t_dev);
     {
-      static const struct { int x, y; unsigned rgb; const char *what; } px[] = {
-        {  40,  40, GREEN, "left: the second scene behind the first scene's depth" },
-        { 160, 240, GREEN, "left: the second scene behind the first scene's depth" },
-        { 280, 440, GREEN, "left: the second scene behind the first scene's depth" },
+      static const struct Pixel px[] = {
+        {  40,  40, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: the open pass dropped it)" },
+        { 160, 240, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: the open pass dropped it)" },
+        { 280, 440, GREEN, "left: the second scene behind the first scene's depth (RED or YELLOW: the open pass dropped it)" },
         { 480, 240, RED,   "right: the cleared depth" },
         { 540,  40, RED,   "right: CYAN, then RED over it" },
       };
-      D3DLOCKED_RECT lr;
-      T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
-      T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-      for (size_t i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
-        const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
-        printf("DSL pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-        if (got != px[i].rgb) {
-          printf("FAIL pixel %d,%d: %06x, want %06x (%s; RED or YELLOW on the left means the open pass "
-                 "dropped its depth at the first EndScene)\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-          failed++;
-        }
-      }
-      IDirect3DSurface9_UnlockRect(sys);
+      failed += check_pixels("DSL", backBuffer, sys, px, sizeof(px) / sizeof(px[0]));
     }
     t_dev->lpVtbl->Present(t_dev, NULL, NULL, NULL, NULL);
     printf("DSL %s: %d failed\n", DSL_NAME, failed);

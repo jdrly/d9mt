@@ -22,7 +22,7 @@
  *    - stencil, into tStencil cleared to BG, no depth test: a BLUE quad with STENCILFUNC
  *      EQUAL 5 (passes where the resolved stencil is 5: the left half only).
  * The four textures are drawn into the backbuffer, and frame 1 reads them back. */
-#include "t_xfer.h"
+#include "harness/d9_test_solid.h"
 
 #define RED    0xffff0000u
 #define GREEN  0xff00ff00u
@@ -34,15 +34,6 @@ static IDirect3DSurface9 *sMsaa, *sMsaaDs, *sDs;
 static IDirect3DTexture9 *tFolded, *tDirect, *tDepth, *tStencil;
 static IDirect3DTexture9 *cRed, *cGreen, *cBlue, *cYellow;
 static BOOL hasMsaa;
-
-static void quad(IDirect3DTexture9 *t, float x0, float y0, float x1, float y1, float z) {
-  struct { float x, y, z, u, v; } q[4] = {
-      {x0, y1, z, 0.0f, 0.0f}, {x1, y1, z, 1.0f, 0.0f},
-      {x0, y0, z, 0.0f, 1.0f}, {x1, y0, z, 1.0f, 1.0f}};
-  IDirect3DDevice9_SetTexture(x_dev, 0, (IDirect3DBaseTexture9 *)t);
-  IDirect3DDevice9_DrawPrimitiveUP(x_dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(q[0]));
-  IDirect3DDevice9_SetTexture(x_dev, 0, NULL);
-}
 
 static void triangle(IDirect3DTexture9 *t) {
   struct { float x, y, z, u, v; } v[3] = {
@@ -80,7 +71,7 @@ static void frame(int n) {
     rs(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
     rs(D3DRS_STENCILFAIL, D3DSTENCILOP_KEEP);
     rs(D3DRS_STENCILZFAIL, D3DSTENCILOP_KEEP);
-    quad(cRed, -1.0f, -1.0f, 0.0f, 1.0f, 0.25f);
+    x_quad(cRed, -1.0f, -1.0f, 0.0f, 1.0f, 0.25f);
     depthOff();
     triangle(cYellow);
     IDirect3DDevice9_EndScene(x_dev);
@@ -100,8 +91,8 @@ static void frame(int n) {
     rs(D3DRS_ZWRITEENABLE, FALSE);
     rs(D3DRS_ZFUNC, D3DCMP_LESS);
     rs(D3DRS_STENCILENABLE, FALSE);
-    quad(cYellow, -1.0f, -1.0f, 1.0f, 1.0f, 0.1f);
-    quad(cGreen, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f);
+    x_quad(cYellow, -1.0f, -1.0f, 1.0f, 1.0f, 0.1f);
+    x_quad(cGreen, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f);
     IDirect3DDevice9_EndScene(x_dev);
 
     IDirect3DDevice9_SetRenderTarget(x_dev, 0, d = x_level(tStencil, 0));
@@ -113,7 +104,7 @@ static void frame(int n) {
     rs(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
     rs(D3DRS_STENCILREF, 5);
     rs(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP);
-    quad(cBlue, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f);
+    x_quad(cBlue, -1.0f, -1.0f, 1.0f, 1.0f, 0.5f);
     depthOff();
     IDirect3DDevice9_EndScene(x_dev);
     IDirect3DDevice9_SetDepthStencilSurface(x_dev, NULL);
@@ -172,18 +163,6 @@ static IDirect3DTexture9 *rt(void) {
   return t;
 }
 
-static IDirect3DTexture9 *solid(DWORD c) {
-  IDirect3DTexture9 *t = NULL;
-  X_CHECK(IDirect3DDevice9_CreateTexture(x_dev, 2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t, NULL));
-  D3DLOCKED_RECT lr;
-  X_CHECK(IDirect3DTexture9_LockRect(t, 0, &lr, NULL, 0));
-  for (int y = 0; y < 2; y++)
-    for (int x = 0; x < 2; x++)
-      ((DWORD *)((unsigned char *)lr.pBits + y * lr.Pitch))[x] = c;
-  IDirect3DTexture9_UnlockRect(t, 0);
-  return t;
-}
-
 int main(void) {
   IDirect3D9 *d3d = x_init("d9mt_msaa_compress");
   hasMsaa = SUCCEEDED(IDirect3D9_CheckDeviceMultiSampleType(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, D3DFMT_A8R8G8B8,
@@ -198,10 +177,10 @@ int main(void) {
     tDirect = rt();
     tDepth = rt();
     tStencil = rt();
-    cRed = solid(RED);
-    cGreen = solid(GREEN);
-    cBlue = solid(BLUE);
-    cYellow = solid(YELLOW);
+    cRed = x_solid(2, RED);
+    cGreen = x_solid(2, GREEN);
+    cBlue = x_solid(2, BLUE);
+    cYellow = x_solid(2, YELLOW);
   }
   return x_loop(frame);
 }

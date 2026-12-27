@@ -1,7 +1,7 @@
 /* #129: a part-surface depth/stencil clear between draws of one pass: a viewport around a
  * region, Clear(STENCIL) with no rectangle (D3D9 clips it to the viewport), a mask drawn with
- * INCR, then draws tested against the mask. With the app profile's inpassClear (the `swtor` app
- * profile) d9mt draws such a clear inside the pass; otherwise, and for
+ * INCR, then draws tested against the mask. With the app profile's inpassClear (`swtor` and
+ * `swg`) d9mt draws such a clear inside the pass; otherwise, and for
  * the cases it excludes, it ends the pass and clears in a pass of its own. Both must give the
  * same pixels. IPC_MSAA (code_inpass_clear_msaa.c) draws the scene into a 4x render target and a
  * 4x D24S8 surface; its pass is still open when StretchRect resolves it into the back buffer.
@@ -37,6 +37,9 @@
 
 #define W 640
 #define H 480
+
+#include "harness/d9_test_draw.h"
+
 #define RED     0xff0000u
 #define GREEN   0x00ff00u
 #define BLUE    0x0000ffu
@@ -49,17 +52,6 @@ static IDirect3DTexture9 *rtM0, *rtM1, *rtE, *intz;
 static IDirect3DSurface9 *rtM0S, *rtM1S, *rtES, *intzS, *dsM;
 static IDirect3DQuery9 *occA, *occB;
 static int failed;
-
-static void rs(D3DRENDERSTATETYPE s, DWORD v) { IDirect3DDevice9_SetRenderState(t_dev, s, v); }
-
-static void viewport(DWORD x, DWORD y, DWORD w, DWORD h) {
-  D3DVIEWPORT9 vp = { x, y, w, h, 0.0f, 1.0f };
-  IDirect3DDevice9_SetViewport(t_dev, &vp);
-}
-
-static void colour(unsigned rgb) {
-  t_color((float)((rgb >> 16) & 255) / 255.0f, (float)((rgb >> 8) & 255) / 255.0f, (float)(rgb & 255) / 255.0f, 1.0f);
-}
 
 static void stencil(DWORD func, DWORD ref, DWORD pass) {
   rs(D3DRS_STENCILENABLE, TRUE);
@@ -229,7 +221,7 @@ static void frame(int n) {
     printf("IPC occlusion alone=%lu with-clear=%lu\n", (unsigned long)a, (unsigned long)b);
     if (a != b || a == 0u) { printf("FAIL occlusion: %lu alone, %lu with a clear inside the query\n", (unsigned long)a, (unsigned long)b); failed++; }
 
-    static const struct { int x, y; unsigned rgb; const char *what; } px[] = {
+    static const struct Pixel px[] = {
       { 100, 100, RED,    "A: mask (stencil 2)" },
       { 200, 100, GREEN,  "A: cleared in the viewport (stencil 1)" },
       {  30, 300, BLUE,   "A: outside the viewport (stencil 3)" },
@@ -244,18 +236,14 @@ static void frame(int n) {
     D3DLOCKED_RECT lr;
     T_CHECK(IDirect3DDevice9_GetRenderTargetData(t_dev, backBuffer, sys));
     T_CHECK(IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY));
-    for (size_t i = 0; i < sizeof(px) / sizeof(px[0]); i++) {
-      const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)px[i].y * lr.Pitch + px[i].x * 4) & 0xffffffu;
-      printf("IPC pixel %d,%d %06x (want %06x) %s\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what);
-      if (got != px[i].rgb) { printf("FAIL pixel %d,%d: %06x, want %06x (%s)\n", px[i].x, px[i].y, got, px[i].rgb, px[i].what); failed++; }
-    }
+    failed += compare_pixels("IPC", &lr, px, sizeof(px) / sizeof(px[0]));
     if (intz) {
       static const struct { int x, y, lo, hi; const char *what; } gr[] = {
         { 180, 406, 61, 67, "E: INTZ sampled inside the cleared viewport (0.25)" },
         { 260, 440, 252, 255, "E: outside it (1.0)" },
       };
       for (size_t i = 0; i < sizeof(gr) / sizeof(gr[0]); i++) {
-        const unsigned got = *(const DWORD *)((const char *)lr.pBits + (size_t)gr[i].y * lr.Pitch + gr[i].x * 4) & 0xffffffu;
+        const unsigned got = pixel_at(&lr, gr[i].x, gr[i].y);
         const int r = (int)((got >> 16) & 255);
         printf("IPC pixel %d,%d %06x (want red %d..%d) %s\n", gr[i].x, gr[i].y, got, gr[i].lo, gr[i].hi, gr[i].what);
         if (r < gr[i].lo || r > gr[i].hi) { printf("FAIL pixel %d,%d: %06x (%s)\n", gr[i].x, gr[i].y, got, gr[i].what); failed++; }

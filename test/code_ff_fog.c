@@ -15,12 +15,8 @@
  *   row 3: red at every depth;
  *   alpha 0x80 everywhere (fog never touches alpha).
  * Prints "code_ff_fog <row> z=<z>: <got> <ok|FAIL>" per probe and "code_ff_fog: PASS|FAIL" once.
- * On base, rows 1 and 2 at z 0.25 fail (fully fogged). The frame shown is the render target
- * stretched to the backbuffer. */
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
-#include <string.h>
+ * The frame shown is the render target stretched to the backbuffer. */
+#include "harness/d9_test_init.h"
 
 /* ps_2_0 | dcl v0 | mov oC0, v0 */
 static const DWORD k_ps20_color[] = {
@@ -39,11 +35,6 @@ struct V { float x, y, z, rhw; DWORD c; };
 #define H 480
 #define RED 0x80ff0000u
 
-static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-  return DefWindowProcA(h, m, w, l);
-}
-
 static DWORD fbits(float f) { DWORD d; memcpy(&d, &f, 4); return d; }
 
 static const float k_z[3] = { 0.25f, 0.5f, 0.75f };
@@ -58,27 +49,8 @@ static void quad(IDirect3DDevice9 *dev, int row, int col) {
 }
 
 int main(void) {
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_ff_fog";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, W, H};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_ff_fog", "d9mt fog start == end", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) return 1;
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) return 1;
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = W; pp.BackBufferHeight = H;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  IDirect3DDevice9 *dev;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                     D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev)))
-    return 1;
+  IDirect3DDevice9 *dev = d9_test_init("d9mt_ff_fog", "d9mt fog start == end",
+                                       W, H, D3DPRESENT_INTERVAL_ONE, D3DFMT_UNKNOWN);
   IDirect3DPixelShader9 *ps20, *ps30;
   IDirect3DSurface9 *rt, *bb, *sys;
   if (FAILED(IDirect3DDevice9_CreatePixelShader(dev, k_ps20_color, &ps20))
@@ -105,14 +77,7 @@ int main(void) {
   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
   IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 
-  int frames = 0;
-  MSG msg;
-  for (;;) {
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-      if (msg.message == WM_QUIT) goto done;
-      TranslateMessage(&msg);
-      DispatchMessageA(&msg);
-    }
+  for (int frames = 0; d9_test_pump(); frames++) {
     IDirect3DDevice9_SetRenderTarget(dev, 0, rt);
     IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0x00000000u, 1.0f, 0);
     IDirect3DDevice9_BeginScene(dev);
@@ -146,10 +111,7 @@ int main(void) {
     IDirect3DDevice9_SetRenderTarget(dev, 0, bb);
     IDirect3DDevice9_StretchRect(dev, rt, NULL, bb, NULL, D3DTEXF_NONE);
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
-    if (++frames == 3) printf("3 frames\n");
   }
-done:
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

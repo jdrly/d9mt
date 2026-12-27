@@ -1,119 +1,17 @@
-#define COBJMACROS
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <math.h>
-
-static const unsigned char texquad_vs_bytecode[] = {
-#include "texquad_vs_bytecode.inc"
-};
-static const unsigned char texquad_ps_bytecode[] = {
-#include "texquad_ps_bytecode.inc"
-};
+#include "harness/d9_test_matrix.h"
+#include "harness/d9_test_scene.h"
 
 #define LOG(...)  do { printf("[tex] " __VA_ARGS__); printf("\n"); fflush(stdout); } while (0)
-#define CHECK(call) do { \
-    HRESULT _hr = (call); \
-    printf("[HR ] %-46s -> 0x%08lx %s\n", #call, (unsigned long)_hr, \
-           SUCCEEDED(_hr) ? "OK" : "**FAIL**"); \
-    fflush(stdout); \
-    if (FAILED(_hr)) LOG("!!! FAILED at %s:%d hr=0x%08lx", __FILE__, __LINE__, (unsigned long)_hr); \
-  } while (0)
-
-struct Vertex { float x, y, z; float u, v; };
-
-typedef float mat4[16];
-static void m_identity(mat4 m) {
-  for (int i = 0; i < 16; i++) m[i] = 0.0f;
-  m[0] = m[5] = m[10] = m[15] = 1.0f;
-}
-static void m_mul(mat4 out, const mat4 a, const mat4 b) {
-  mat4 t;
-  for (int r = 0; r < 4; r++)
-    for (int c = 0; c < 4; c++) {
-      float s = 0.0f;
-      for (int k = 0; k < 4; k++) s += a[r*4+k] * b[k*4+c];
-      t[r*4+c] = s;
-    }
-  for (int i = 0; i < 16; i++) out[i] = t[i];
-}
-static void m_rot_y(mat4 m, float a) {
-  m_identity(m);
-  float c = cosf(a), s = sinf(a);
-  m[0] = c;  m[2] = -s;
-  m[8] = s;  m[10] = c;
-}
-static void m_rot_x(mat4 m, float a) {
-  m_identity(m);
-  float c = cosf(a), s = sinf(a);
-  m[5] = c;  m[6] = s;
-  m[9] = -s; m[10] = c;
-}
-static void m_translate(mat4 m, float x, float y, float z) {
-  m_identity(m);
-  m[12] = x; m[13] = y; m[14] = z;
-}
-static void m_persp(mat4 m, float fovy, float aspect, float zn, float zf) {
-  for (int i = 0; i < 16; i++) m[i] = 0.0f;
-  float ys = 1.0f / tanf(fovy * 0.5f);
-  float xs = ys / aspect;
-  m[0] = xs;
-  m[5] = ys;
-  m[10] = zf / (zf - zn);
-  m[11] = 1.0f;
-  m[14] = -zn * zf / (zf - zn);
-}
 
 enum { W = 1504, H = 924, FRAMES = 1000000, TEX = 256 };
 
 int main(void) {
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = DefWindowProcA;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_texcube3d";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, W, H};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_texcube3d", "d9mt texcube3d", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
-                            NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) { LOG("FAIL CreateWindow"); return 1; }
+  IDirect3DDevice9 *dev = d9_test_init("d9mt_texcube3d", "d9mt texcube3d", W, H,
+                                       D3DPRESENT_INTERVAL_IMMEDIATE, D3DFMT_D24S8);
 
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) { LOG("FAIL Direct3DCreate9"); return 1; }
+  const struct D9Scene scene = d9_tex_scene(dev, texquad_ps_bytecode);
 
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = W;
-  pp.BackBufferHeight = H;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8;
-  pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-  pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE;
-  pp.EnableAutoDepthStencil = TRUE;
-  pp.AutoDepthStencilFormat = D3DFMT_D24S8;
-  pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-
-  IDirect3DDevice9 *dev = NULL;
-  CHECK(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev));
-  if (!dev) { LOG("FAIL device"); return 1; }
-  LOG("device created %dx%d X8R8G8B8 + D24S8 depth", W, H);
-
-  IDirect3DVertexShader9 *vs = NULL;
-  IDirect3DPixelShader9 *ps = NULL;
-  CHECK(IDirect3DDevice9_CreateVertexShader(dev, (const DWORD *)texquad_vs_bytecode, &vs));
-  CHECK(IDirect3DDevice9_CreatePixelShader(dev, (const DWORD *)texquad_ps_bytecode, &ps));
-
-  static const D3DVERTEXELEMENT9 decl[] = {
-      {0, 0,  D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
-      {0, 12, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
-      D3DDECL_END()};
-  IDirect3DVertexDeclaration9 *vdecl = NULL;
-  CHECK(IDirect3DDevice9_CreateVertexDeclaration(dev, decl, &vdecl));
-
-  static const struct Vertex verts[24] = {
+  static const struct TexVertex verts[24] = {
     {-0.5f,-0.5f,-0.5f, 0,1},{ 0.5f,-0.5f,-0.5f, 1,1},{ 0.5f, 0.5f,-0.5f, 1,0},{-0.5f, 0.5f,-0.5f, 0,0},
     { 0.5f,-0.5f, 0.5f, 0,1},{-0.5f,-0.5f, 0.5f, 1,1},{-0.5f, 0.5f, 0.5f, 1,0},{ 0.5f, 0.5f, 0.5f, 0,0},
     {-0.5f,-0.5f, 0.5f, 0,1},{-0.5f,-0.5f,-0.5f, 1,1},{-0.5f, 0.5f,-0.5f, 1,0},{-0.5f, 0.5f, 0.5f, 0,0},
@@ -156,21 +54,17 @@ int main(void) {
     LOG("texture %dx%d A8R8G8B8 filled (R=u, G=v, B=checker)", TEX, TEX);
   }
 
-  CHECK(IDirect3DDevice9_SetVertexDeclaration(dev, vdecl));
-  CHECK(IDirect3DDevice9_SetVertexShader(dev, vs));
-  CHECK(IDirect3DDevice9_SetPixelShader(dev, ps));
-  CHECK(IDirect3DDevice9_SetStreamSource(dev, 0, vb, 0, sizeof(struct Vertex)));
+  d9_bind_scene(dev, &scene);
+  CHECK(IDirect3DDevice9_SetStreamSource(dev, 0, vb, 0, sizeof(struct TexVertex)));
   CHECK(IDirect3DDevice9_SetIndices(dev, ib));
   CHECK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)tex));
-  CHECK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MINFILTER,
-        getenv("POINT") ? D3DTEXF_POINT : D3DTEXF_LINEAR));
-  CHECK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MAGFILTER,
-        getenv("POINT") ? D3DTEXF_POINT : D3DTEXF_LINEAR));
+  CHECK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR));
+  CHECK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR));
   CHECK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE));
   CHECK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP));
   CHECK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP));
-  CHECK(IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, getenv("NOZ") ? D3DZB_FALSE : D3DZB_TRUE));
-  CHECK(IDirect3DDevice9_SetRenderState(dev, D3DRS_ZWRITEENABLE, getenv("NOZ") ? FALSE : TRUE));
+  CHECK(IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, D3DZB_TRUE));
+  CHECK(IDirect3DDevice9_SetRenderState(dev, D3DRS_ZWRITEENABLE, TRUE));
   CHECK(IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE));
   CHECK(IDirect3DDevice9_SetRenderState(dev, D3DRS_LIGHTING, FALSE));
 
@@ -180,19 +74,14 @@ int main(void) {
 
   for (int f = 0; f < FRAMES; f++) {
     mat4 rx, ry, world, wv, mvp;
-    float ang = (getenv("FREEZE") ? (float)atoi(getenv("FREEZE")) : (float)f) * 0.03f;
+    float ang = (float)f * 0.03f;
     m_rot_y(ry, ang);
     m_rot_x(rx, ang * 0.5f);
     m_mul(world, rx, ry);
     m_mul(wv, world, view);
     m_mul(mvp, wv, proj);
 
-    /* HLSL constant registers are read column-major; transpose to match. */
-    if (!getenv("NOTR")) {
-      mat4 t;
-      for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) t[c*4+r] = mvp[r*4+c];
-      memcpy(mvp, t, sizeof(mvp));
-    }
+    m_transpose(mvp);
     CHECK(IDirect3DDevice9_SetVertexShaderConstantF(dev, 0, mvp, 4));
 
     CHECK(IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER,
@@ -203,7 +92,6 @@ int main(void) {
     CHECK(IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL));
   }
 
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }

@@ -13,12 +13,8 @@
  * Pass 2, the backbuffer with the same depth buffer, ZFUNC EQUAL, Z write off, no alpha test:
  * the same two quads in green. The oracle, read back on frame 1, each quad's centre: left green
  * (pass 1 wrote depth), right the clear colour (proves pass 2 needs pass 1's depth).
- * Prints "code_ff_dot3 dot3: <got> ok|FAIL", the same for "control", and "code_ff_dot3: PASS|FAIL".
- * On base the left quad fails. */
-#include <windows.h>
-#include <d3d9.h>
-#include <stdio.h>
-#include <string.h>
+ * Prints "code_ff_dot3 dot3: <got> ok|FAIL", the same for "control", and "code_ff_dot3: PASS|FAIL". */
+#include "harness/d9_test_init.h"
 
 struct V { float x, y, z, rhw; DWORD c; };
 #define FVF (D3DFVF_XYZRHW | D3DFVF_DIFFUSE)
@@ -26,11 +22,6 @@ struct V { float x, y, z, rhw; DWORD c; };
 #define H 480
 #define GREEN 0xff00ff00u
 #define CLEAR 0xff101018u
-
-static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-  return DefWindowProcA(h, m, w, l);
-}
 
 static void quad(IDirect3DDevice9 *dev, float x0, DWORD c) {
   struct V v[4] = {
@@ -49,28 +40,8 @@ static void stage(IDirect3DDevice9 *dev, DWORD s, DWORD cop, DWORD carg, DWORD a
 }
 
 int main(void) {
-  WNDCLASSA wc = {0};
-  wc.lpfnWndProc = wnd_proc;
-  wc.hInstance = GetModuleHandleA(NULL);
-  wc.lpszClassName = "d9mt_ff_dot3";
-  RegisterClassA(&wc);
-  RECT rc = {0, 0, W, H};
-  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND hwnd = CreateWindowA("d9mt_ff_dot3", "d9mt DOTPRODUCT3 alpha op, depth only", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
-  if (!hwnd) return 1;
-  IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
-  if (!d3d) return 1;
-  D3DPRESENT_PARAMETERS pp = {0};
-  pp.BackBufferWidth = W; pp.BackBufferHeight = H;
-  pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
-  pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = hwnd;
-  pp.Windowed = TRUE; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-  pp.EnableAutoDepthStencil = TRUE; pp.AutoDepthStencilFormat = D3DFMT_D24S8;
-  IDirect3DDevice9 *dev;
-  if (FAILED(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
-                                     D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev)))
-    return 1;
+  IDirect3DDevice9 *dev = d9_test_init("d9mt_ff_dot3", "d9mt DOTPRODUCT3 alpha op, depth only",
+                                       W, H, D3DPRESENT_INTERVAL_ONE, D3DFMT_D24S8);
   IDirect3DSurface9 *bb, *nullRt, *sys;
   if (FAILED(IDirect3DDevice9_GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))
    || FAILED(IDirect3DDevice9_CreateRenderTarget(dev, W, H, (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L'),
@@ -84,14 +55,7 @@ int main(void) {
   IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
   IDirect3DDevice9_SetRenderState(dev, D3DRS_TEXTUREFACTOR, 0xff000000u);
 
-  int frames = 0;
-  MSG msg;
-  for (;;) {
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-      if (msg.message == WM_QUIT) goto done;
-      TranslateMessage(&msg);
-      DispatchMessageA(&msg);
-    }
+  for (int frames = 0; d9_test_pump(); frames++) {
     IDirect3DDevice9_BeginScene(dev);
     /* pass 1: depth only */
     IDirect3DDevice9_SetRenderTarget(dev, 0, nullRt);
@@ -135,10 +99,7 @@ int main(void) {
       fflush(stdout);
     }
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
-    if (++frames == 3) printf("3 frames\n");
   }
-done:
-  IDirect3DDevice9_Release(dev);
-  IDirect3D9_Release(d3d);
+  d9_test_release(dev);
   return 0;
 }
