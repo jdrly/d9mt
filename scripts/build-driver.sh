@@ -354,7 +354,8 @@ CORE+=("$DRV"/d3d9/d3d9_constant_buffer.cpp)
 CORE+=("$DRV"/d3d9/d3d9_adapter.cpp "$DRV"/d3d9/d3d9_multithread.cpp \
        "$DRV"/d3d9/d3d9_stateblock.cpp "$DRV"/d3d9/d3d9_vertex_declaration.cpp \
        "$DRV"/d3d9/d3d9_monitor.cpp)
-CORE+=("$DRV"/d3d9/d3d9_device.cpp "$DRV"/d3d9/d3d9_debug.cpp)
+CORE+=("$DRV"/d3d9/d3d9_device.cpp "$DRV"/d3d9/d3d9_debug.cpp \
+       "$DRV"/d3d9/d3d9_prewarm.cpp)
 #   d3d9_window      : ActivateFocusWindow, used by the interface.
 #   d3d9_com_guid    : logQueryInterfaceError and operator<<(GUID), which com_guid.h declares.
 CORE+=("$DRV"/d3d9/d3d9_state.cpp "$DRV"/d3d9/d3d9_options.cpp \
@@ -514,5 +515,15 @@ else
   exit 1
 fi
 check_pe_arch "$BUILD/d3d9.dll" "$ARCH" || exit 1
+
+# d9mt-prewarm.exe ships beside the arm64ec d3d9.dll it loads (docs/prewarm-host.md).
+if [ "$ARCH" = arm64ec ]; then
+  echo "=== [driver] d9mt-prewarm.exe ==="
+  "$MINGW" "${FLAGS[@]}" -Wall -Wextra -municode -static \
+    -Wl,--no-insert-timestamp -Wl,--image-base,0x140000000 \
+    ./tools/prewarm/d9mt-prewarm.cpp "$OBJ/util_sha1_sha1_util.cpp.o" "$SHA1C_OBJ" \
+    -o "$BUILD/d9mt-prewarm.exe" -luser32
+  check_pe_arch "$BUILD/d9mt-prewarm.exe" "$ARCH" || exit 1
+fi
 
 echo "=== [driver] build OK ==="

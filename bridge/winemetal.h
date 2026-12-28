@@ -1083,6 +1083,12 @@ struct WMTOverlayTiming {
 
 WINEMETAL_API void MTLDevice_newOverlayPipeline(obj_handle_t device, obj_handle_t compiler, struct WMTOverlayPipeline *out);
 WINEMETAL_API float MetalDrawable_overlayScale(obj_handle_t drawable);
+enum D9MTFlushed : uint32_t {
+  D9MTFlushedPsoArchive = 1, /* every pipeline this process built is in an archive whose .sum matches */
+  D9MTFlushedAirCache = 2,   /* every shader it compiled is in the AIR cache's database file */
+};
+/* Blocks. Returns D9MTFlushed bits; one is missing when its cache is off or couldn't be written. */
+WINEMETAL_API uint32_t D9MT_flushCaches(void);
 WINEMETAL_API void MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count,
                                                 struct WMTOverlayTiming *timing);
 WINEMETAL_API void MTL4CommandQueue_commit(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count);

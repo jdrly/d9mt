@@ -41,6 +41,12 @@ namespace dxvk {
 
   };
 
+  /// Two results, so a caller can name the cache that isn't usable.
+  struct MtlCacheFlush {
+    bool psoArchive = false;   // everything built is in a verified archive
+    bool airCache   = false;   // every compiled shader is in the database file
+  };
+
   /**
    * \brief What the state cache needs from the backend
    */
@@ -70,6 +76,11 @@ namespace dxvk {
     /// Urgent compile tasks queued on the worker pool.
     virtual uint32_t urgentCompilesQueued() = 0;
 
+    /// Writes what this process compiled where the next one finds it: the
+    /// rest of the PSO archive and the AIR cache's log. Blocks. No build may
+    /// start meanwhile.
+    virtual MtlCacheFlush flushCaches() = 0;
+
   protected:
 
     ~MtlStateCacheBackend() = default;
@@ -98,6 +109,7 @@ namespace dxvk {
     std::vector<uint8_t> shaderOptions; // hashed after the bytecode into this session's shader SHA-1s
     uint32_t    shaderStoreBytes = statecache::DefaultShaderStoreBytes;
     uint32_t    writeDebounceMs = 20'000u; // quiet time before a write; shorter in tests
+    bool        offline      = false; // D9MT_STATE_CACHE_OFFLINE=1 (docs/prewarm-host.md)
     bool        noValidate   = false; // tests of the crash guard only (test builds: D9MT_STATE_CACHE_TEST_NO_VALIDATE=1)
   };
 
@@ -174,6 +186,27 @@ namespace dxvk {
     /// shaders and pipelines. Idempotent; call before the device goes away.
     void shutdown();
 
+    /// Offline prewarm (docs/prewarm-host.md): no game runs, the files are only read, and
+    /// nothing is built before seal(). The calls below are for this mode only; any thread.
+    bool offline() const { return m_config.offline; }
+
+    uint64_t keySignature() const { return m_config.keySignature; }
+    uint64_t staticKeySignature() const { return m_config.staticKeySignature; }
+
+    /// The D3D9 shaders the eligible pipelines need, each once. Waits for the load.
+    std::vector<statecache::ShaderRef> neededShaders();
+
+    /// Every shader there is was announced: later ones are ignored and the builds start.
+    void seal();
+
+    /// No further build starts; those running finish.
+    void cancel();
+
+    statecache::PrewarmProgress progress();
+
+    /// After Done or Cancelled: also finishes the vertex shader functions queued at creation.
+    MtlCacheFlush flush();
+
     /// For tests: true once the file was loaded and the index built.
     bool loaded() const { return m_loaded.load(std::memory_order_acquire); }
 
@@ -237,6 +270,12 @@ namespace dxvk {
     std::vector<statecache::Entry> m_failed;
     uint32_t                      m_activeJobs = 0u;
     bool                          m_indexBuilt = false;
+
+    // Offline prewarm: m_mutex.
+    std::vector<statecache::ShaderRef> m_needed;
+    statecache::PrewarmProgress   m_progress;   // completed, failed and skipped only
+    bool                          m_sealed    = false;
+    bool                          m_cancelled = false;
 
     // Writer thread only.
     statecache::Database          m_db;
@@ -351,7 +390,10 @@ namespace dxvk {
     void logUse(bool final, const MissProfile* profile);
 
     void prewarmMain(uint32_t index);
-    bool prewarmOne(uint32_t index, const statecache::Entry& e, MtlStateCacheShader* vs, MtlStateCacheShader* ps);
+    enum class JobResult { Completed, Failed, Skipped, Stopped };
+    JobResult prewarmOne(uint32_t index, const statecache::Entry& e, MtlStateCacheShader* vs, MtlStateCacheShader* ps);
+    bool mayBuildLocked() const { return !m_config.offline || (m_sealed && !m_cancelled); }
+    statecache::PrewarmPhase phaseLocked() const;
     bool finishFunction(MtlShaderFunction* pFn);
     bool yieldToRenderThread(uint32_t index);
     void writeMarker();

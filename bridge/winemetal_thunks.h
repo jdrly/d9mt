@@ -278,6 +278,10 @@ struct unixcall_overlay_scale {
   double scale;
 };
 
+struct unixcall_flush_caches {
+  uint64_t flushed;
+};
+
 struct unixcall_mtl4_queue_commit {
   obj_handle_t queue;
   struct WMTConstMemoryPointer cmdbufs;
@@ -290,6 +294,7 @@ STATIC_ASSERT(sizeof(struct WMTFrameTime) == 24);
 STATIC_ASSERT(sizeof(struct WMTOverlayTiming) == 232);
 STATIC_ASSERT(sizeof(struct unixcall_overlay_pipeline) == 24);
 STATIC_ASSERT(sizeof(struct unixcall_overlay_scale) == 16);
+STATIC_ASSERT(sizeof(struct unixcall_flush_caches) == 8);
 STATIC_ASSERT(sizeof(struct unixcall_mtl4_queue_commit) == 32);
 
 struct unixcall_mtl4_argtable_setaddress {

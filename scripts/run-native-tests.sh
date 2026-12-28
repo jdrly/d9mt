@@ -334,6 +334,15 @@ CS_PROFILE=(-g -O1 -DWCHAR=wchar_t -I "$OUT/cs_profile_test.src" -I test/native/
 # no vptr check: it needs the typeinfo of MtlDevice, whose sources need Wine
 host cs_profile_test -fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=all "${CS_PROFILE[@]}"
 host cs_profile_test_tsan -fsanitize=thread "${CS_PROFILE[@]}"
+host sm3_scan_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all test/native/sm3_scan_test.cpp driver/util/sha1/sha1_util.cpp driver/util/sha1/sha1.c
+if echo '#include <sqlite3.h>' | "$HOST_CXX" -x c++ -E - >/dev/null 2>&1; then
+  host air_checkpoint_test -g -fsanitize=address,undefined -fno-sanitize-recover=all test/native/air_checkpoint_test.cpp -lsqlite3
+else
+  TEST_ORDER+=(air_checkpoint_test)
+  listed+="air_checkpoint_test "
+  printf 'air_checkpoint_test: skipped, run by macOS (sqlite3.h)\n' > "$OUT/air_checkpoint_test.result"
+  printf '0\n' > "$OUT/air_checkpoint_test.rc"
+fi
 host stats_test -I driver/d3d9 test/native/stats_test.cpp
 host split_cause_test -I driver/d3d9 test/native/split_cause_test.cpp
 host split_cause_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/split_cause_test.cpp

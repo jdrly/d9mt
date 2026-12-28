@@ -59,7 +59,10 @@ namespace dxvk::statecache {
       const bool ok = !e.flags
         && std::all_of(std::begin(e.reserved), std::end(e.reserved), [] (uint8_t b) { return !b; })
         && backend::psoMakeStridesDynamic(e.key);
-      migration.ids[before] = identityHash(e);
+      if (ok)
+        migration.ids[before] = identityHash(e);
+      else
+        migration.ids.emplace(before, before);   // keeps what another record with this identity gave
       return ok;
     }
 
@@ -588,6 +591,7 @@ namespace dxvk::statecache {
     m_pending.clear();
     m_byShader.clear();
     m_ready.clear();
+    m_waiting = 0u;
 
     for (const Entry& e : entries) {
       if (!prewarmable(e, session))
@@ -610,6 +614,8 @@ namespace dxvk::statecache {
 
       if (!p.missing)
         pushReady(idx);
+      else
+        m_waiting++;
     }
   }
 
@@ -625,6 +631,7 @@ namespace dxvk::statecache {
       Pending& p = m_pending[it->second];
       if (p.missing && !--p.missing) {
         pushReady(it->second);
+        m_waiting--;
         ready++;
       }
     }
