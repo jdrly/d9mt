@@ -228,7 +228,7 @@ namespace {
     }
     const size_t wantedCount = wanted.size();
 
-    ShaderScanner scanner(std::move(wanted), { info.ShaderOptions[0], info.ShaderOptions[1], info.ShaderOptions[2] });
+    ShaderScanner scanner(std::move(wanted), { info.ShaderOptions[0], info.ShaderOptions[1], info.ShaderOptions[2] }, MaxExtra);
 
     for (const std::wstring& input : options.inputs) {
       const File file = openInput(input);
@@ -253,6 +253,7 @@ namespace {
     }
 
     std::fprintf(stderr, "d9mt-prewarm: found %zu of %zu shaders\n", scanner.found().size(), wantedCount);
+    std::fprintf(stderr, "d9mt-prewarm: found %zu other vertex shaders\n", scanner.extra().size());
     if (!enoughResolved(scanner.found().size(), wantedCount, options.minResolvePct))
       return TooFewShaders;
 
@@ -277,6 +278,17 @@ namespace {
         created->Release();
       else
         std::fprintf(stderr, "d9mt-prewarm: a shader wasn't created (%08lx)\n", static_cast<unsigned long>(hr));
+    }
+
+    // The device compiles a vertex shader when it is created, on its workers and behind the ones
+    // above, and Flush waits for that. No pipeline depends on these, so a refused one is no error.
+    for (const FoundShader& shader : scanner.extra()) {
+      if (g_cancel.load())
+        break;
+
+      IDirect3DVertexShader9* vs = nullptr;
+      if (SUCCEEDED(device->CreateVertexShader(reinterpret_cast<const DWORD*>(shader.code.data()), &vs)))
+        vs->Release();
     }
 
     if (g_cancel.load())
