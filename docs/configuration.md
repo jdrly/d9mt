@@ -228,7 +228,7 @@ injection for tests.
 | `D9MT_DUMP_TRIGGER=1` | backbuffer dump for the test scripts (`C:/d9mt-test/DUMP` trigger) |
 | `D9MT_GPUCAPTURE=<n>\|trigger`, `D9MT_GPUCAPTURE_COMMITS` | Xcode GPU trace to `/tmp/d9mt.gputrace` |
 | `D9MT_PSO_HEALTH=0` | Only `1` enables `d9mt: PSO_HEALTH` reports for PSO archives. Compare two launches with the same cache. See [PSO archive diagnostics](#pso-archive-diagnostics). |
-| `D9MT_PSO_FLUSH_EVERY` | pipelines between archive flushes (default 256): the build that makes a flush due writes it, and one more runs at exit, when the bridge's DLL is detached (on a thread of its own; exit waits for it at most 5 s, #191) |
+| `D9MT_PSO_FLUSH_EVERY` | pipelines between archive flushes (default 256): a thread of the bridge writes them while builds go on in the other [generation](../CONTEXT.md), and one more flush runs at exit, when the bridge's DLL is detached (on a thread of its own; exit waits for it at most 5 s, #191) |
 | `D9MT_STATE_CACHE_TEST_NO_VALIDATE=1`, `D9MT_STATE_CACHE_TEST_FAIL_PREWARM=1` | test builds only (`STATE_CACHE_TESTING=1 scripts/build-driver.sh`): skip the state cache's content validation to test its crash-loop guard with a real Metal crash (`scripts/forge-statecache.py`); make prewarm builds fail after 150 ms |
 | `D9MT-GPU-ERROR` log lines | a commit the GPU failed gives one on stderr: the error's name and code (`PageFault`, `Timeout`, `InvalidResource`, …; Metal 4's queue errors as `queue Timeout` etc.), its description, the GPU start and end times, the host time and the commit count, the encoders that didn't complete when Metal lists them in the error (index in recorded order, state, label), and the error's other userInfo keys. At most 30 lines per 10 s, then a count of the suppressed. macOS's unified log has these errors only as `IOGPUMetalError: <private>` |
 | `STATECACHE` log lines (info) | `load` (file, entries, how many can be prewarmed, `invalid=` entries dropped by content validation, a warning if the last session ended during prewarm builds (crash, kill, or exit without releasing the device): only the entries in flight then are dropped), `prewarm` (each time the background queue drains: built, already built by a draw, failed, time paused for the render thread), `use` (every 60 s and at the end: PSO misses served by a finished prewarm `hits`, by a still-building one `late`, not prewarmed `misses`, new records, the build time the hits saved, `boosts`: prewarm threads raised to normal priority for a late hit), `write` |
@@ -347,11 +347,13 @@ the reports. The switch leaves archive policy and verification unchanged.
   truncation), and `metal_rejected` a verified file Metal refused. Scans are best effort.
   Unreadable partitions and missing metadata can undercount files or bytes (`scan_errors`).
 - Writer totals are cumulative. `flushes` counts published archives and `failed` counts
-  unsuccessful attempts. `serialized` counts successful render builds between flush attempts
-  credited to published archives. Metal exposes no unique entry count. `pending` is the
-  writer's queue, sampled at `exit_tail` before any exit flush. A busy lock or killed process
-  can prevent the exit report. `writer_wait_ns` measures blocking writer lock acquisition and
-  `writer_stall_ns` measures writes under that lock, including checksumming and publication.
+  unsuccessful attempts. `coalesced` counts flushes that fell due while the last one was still
+  being written, and so went into the next. `serialized` counts successful render builds
+  credited to published archives. Metal exposes no unique entry count. `pending` counts builds
+  in no archive yet, sampled at `exit_tail` before any exit flush. An unfinished build or a
+  killed process can prevent the exit report. `writer_wait_ns` measures waits for a retired
+  generation's last builds and `write_ns` the writes, including checksumming and publication.
+  Builds wait for neither.
 - After each successful render pipeline creation, a separate lookup with the same descriptor
   tries each loaded archive until one supplies a pipeline (`archive_backed`) or none does
   (`miss`, including no archives). This tests availability. Metal does not report which

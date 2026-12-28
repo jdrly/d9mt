@@ -2,7 +2,8 @@
 // driver's compile workers do through winemetal.so (no Wine): many threads
 // at once run the AIR thunk (sqlite cache), MTLDevice newLibrary and
 // MTL4Compiler render PSO builds (pipeline archive serializer attached,
-// flushed every few PSOs while other threads compile).
+// flushed every few PSOs while other threads compile), then a synchronous
+// flush (222), which reads back every archive of the session.
 //
 //   compile_mt_test <winemetal.so> <workdir> <sm3 .bin>...
 //
@@ -338,7 +339,11 @@ int main(int argc, char** argv) {
     kill(getpid(), SIGKILL);
   }
 
-  // The builds flushed this session's archive.
+  struct unixcall_flush_caches flush = {};
+  g_funcs[222](&flush);
+  if (!(flush.flushed & D9MTFlushedPsoArchive))
+    FAIL("a PSO archive of this session is missing or damaged");
+
   const std::string session = "-" + std::to_string(getpid()) + "-";
   auto sessionArchives = [&] {
     unsigned n = 0;
@@ -359,7 +364,7 @@ int main(int argc, char** argv) {
     return n;
   };
   if (!sessionArchives())
-    FAIL("no PSO archive of this session after the last build");
+    FAIL("no PSO archive of this session after the flush");
 
   // Compare with the first run on this workdir: metallibs must be
   // byte-identical (AIR cache hits included) and no PSO that built before

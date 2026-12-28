@@ -16,10 +16,11 @@ Local changes:
   - unix/cache_paths.h (d9mt's own): the default paths of the AIR cache and the PSO
     archives, separate for an arm64 bridge.
   - unix/heat_prof.h (d9mt's own): frame boundaries for Wine's hitch profiler.
-  - unix/metal_cache.h, unix/pso_health.h, unix/present_ring.h,
-    unix/overlay_timing.h, unix/exit_trace.h (d9mt's own): access to Metal's
-    shader cache, the PSO archives' health records, the presented-time ring, the
-    frames' GPU times (overlay and STATS) and the teardown trace.
+  - unix/metal_cache.h, unix/pso_health.h, unix/pso_rotation.h,
+    unix/present_ring.h, unix/overlay_timing.h, unix/exit_trace.h (d9mt's own):
+    access to Metal's shader cache, the PSO archives' health records and their two
+    generations, the presented-time ring, the frames' GPU times (overlay and STATS)
+    and the teardown trace.
   - winecrt0_compat.c, wineunixlib.h: on ARM64EC the thunks reach the unix side
     through ntdll's exported __wine_unix_call_dispatcher, as an arm64 Wine's own
     winecrt0 does. That build is named d9mtmetal, not winemetal.

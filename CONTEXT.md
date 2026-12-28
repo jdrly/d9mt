@@ -175,6 +175,10 @@ in one partition per OS build, GPU, effective AIR identity and AIR target
 (`os-<build>-<gpu>-c<identity>-t<T>`); the other partitions are removed
 ([configuration](docs/configuration.md#environment-variables)).
 
+**PSO archive generation**
+One of the bridge's two pairs of a Metal compiler and the serializer that records its pipelines.
+Builds use the active one while the other, retired one is written to a PSO archive.
+
 **Metal shader cache**
 Metal's own cache of compiled shaders, one folder per game
 (`<user cache>/d9mt/<exe>/com.apple.metal`). Metal writes it; d9mt only picks the folder and trims

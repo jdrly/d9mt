@@ -33,6 +33,7 @@
 #include "exit_trace.h"
 #include "heat_prof.h"
 #include "pso_health.h"
+#include "pso_rotation.h"
 #include "metal_cache.h"
 #include "air_cache_lineage.h"
 #include "cache_paths.h"
@@ -43,9 +44,36 @@ typedef int NTSTATUS;
 #define STATUS_SUCCESS 0
 #define STATUS_UNSUCCESSFUL 0xC0000001
 
-/* d9mt PSO archives: compiles through the serializer-attached MTL4Compiler
- * hold this shared, serializer flushes hold it exclusively (see below). */
-static pthread_rwlock_t g_pso_lock = PTHREAD_RWLOCK_INITIALIZER;
+/* d9mt PSO archives (see "Persistent Metal 4 pipeline archives" below): while capture is on, a
+ * build on the driver's compiler goes through the leased generation's compiler instead. */
+struct pso_pair {
+  id<MTL4Compiler> compiler;
+  id<MTL4PipelineDataSetSerializer> serializer;
+};
+static struct pso_pair     g_pso_pair[2];  /* changed only by the generation's writer */
+static struct pso_rotation g_pso_rotation = PSO_ROTATION_INIT;
+static id<MTLDevice>       g_pso_device;   /* the pairs' device; nil while capture is off */
+
+struct pso_lease {
+  id<MTL4Compiler> compiler;
+  int generation;
+};
+
+static struct pso_lease
+pso_lease_compiler(id<MTL4Compiler> handle) {
+  struct pso_lease lease = { handle, -1 };
+  if (g_pso_device && handle.device == g_pso_device) {
+    lease.generation = (int)pso_rotation_lease(&g_pso_rotation);
+    lease.compiler = g_pso_pair[lease.generation].compiler;
+  }
+  return lease;
+}
+
+static void
+pso_release_compiler(struct pso_lease lease, bool built) {
+  if (lease.generation >= 0)
+    pso_rotation_release(&g_pso_rotation, (unsigned)lease.generation, built);
+}
 
 /* Writes only what differs: even a same-value set of a window/layer property
  * dirties the layer tree and can make the WindowServer re-composite. */
@@ -858,11 +886,11 @@ new_fx_slot(id<MTLDevice> device, id<MTL4Compiler> compiler, struct WMTFXSlot *s
       desc.inputHeight = info->input_height;
       desc.outputWidth = info->output_width;
       desc.outputHeight = info->output_height;
-      pthread_rwlock_rdlock(&g_pso_lock);
+      const struct pso_lease lease = pso_lease_compiler(compiler);
       @try {
-        scaler = [desc newSpatialScalerWithDevice:device compiler:compiler];
+        scaler = [desc newSpatialScalerWithDevice:device compiler:lease.compiler];
       } @finally {
-        pthread_rwlock_unlock(&g_pso_lock);
+        pso_release_compiler(lease, false);
       }
     }
     if (!scaler)
@@ -1100,12 +1128,12 @@ _MTLDevice_newOverlayPipeline(void *obj) {
     desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
     desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    pthread_rwlock_rdlock(&g_pso_lock);
+    const struct pso_lease lease = pso_lease_compiler((id<MTL4Compiler>)params->compiler);
     @try {
-      out->pipeline = (obj_handle_t)[(id<MTL4Compiler>)params->compiler newRenderPipelineStateWithDescriptor:desc
+      out->pipeline = (obj_handle_t)[lease.compiler newRenderPipelineStateWithDescriptor:desc
           compilerTaskOptions:nil error:&err];
     } @finally {
-      pthread_rwlock_unlock(&g_pso_lock);
+      pso_release_compiler(lease, false);
     }
     [fs release];
     [vs release];
@@ -1662,12 +1690,14 @@ _MTLDevice_newArgumentTable(void *obj) {
  *  - serializeAsArchiveAndFlushToURL drains the serializer, so each flush
  *    goes to its own file (<unix-time>-<pid>-<seq>.mtl4archive);
  *  - flushing while another thread compiles through the same compiler
- *    crashes, so compiles hold g_pso_lock shared and flushes hold it
- *    exclusively. Flushes run on the compiling (render) thread
- *    every D9MT_PSO_FLUSH_EVERY new PSOs and once at exit, at DLL detach
- *    (only if uncontended: see _D9MT_processDetach). A flush of 256 PSOs
- *    takes 0.5-0.7 s, which stalls the render thread waiting for that PSO
- *    (#11);
+ *    crashes, and a flush of 256 PSOs takes 0.5-0.7 s (#11). So there are two
+ *    generations, each a compiler with a serializer of its own
+ *    (pso_rotation.h): every D9MT_PSO_FLUSH_EVERY new PSOs the builds move to
+ *    the other one, and the flush thread writes the retired one once its last
+ *    build has ended, then gives it a new pair. The compiler the driver
+ *    holds has no serializer: it names the device and builds only while
+ *    capture is off. The rest is written at exit, at DLL detach (only if
+ *    uncontended: see _D9MT_processDetach);
  *  - newArchiveWithURL segfaults on a non-archive file and accepts a
  *    truncated one, so every archive carries a .sum (size + SHA-256) written
  *    after it and is only loaded when that matches; anything else is deleted.
@@ -1712,7 +1742,6 @@ _MTLDevice_newArgumentTable(void *obj) {
 #define D9MT_PSO_MAX_ARCHIVES  256u
 #define D9MT_PSO_FLUSH_DEFAULT 256u
 
-static id<MTL4PipelineDataSetSerializer> g_pso_serializer;
 static MTL4CompilerTaskOptions          *g_pso_task_options;
 static NSString                         *g_pso_dir;      /* the partition's real path (F_GETPATH) */
 static int                               g_pso_dir_fd = -1; /* the partition, opened no-follow */
@@ -1721,10 +1750,9 @@ static unsigned                          g_pso_seq;
 static bool                              g_pso_health;
 static _Atomic unsigned                  g_pso_backed, g_pso_miss;
 static unsigned                          g_pso_flushed, g_pso_failed, g_pso_serialized;
-static unsigned long long                g_pso_stall_ns, g_pso_wait_ns;
-static unsigned                          g_pso_flush_every = D9MT_PSO_FLUSH_DEFAULT;
-static _Atomic unsigned                  g_pso_pending;
-/* Setup and flush both run under a lock, so neither may block on a planted FIFO. */
+static unsigned long long                g_pso_write_ns;
+/* Setup runs under a lock and a synchronous flush waits for the write in progress, so neither may
+ * block on a planted FIFO. */
 
 /* "<size> <sha256>" of a regular file in the partition; nil if it isn't one. */
 static NSString *
@@ -1776,10 +1804,28 @@ pso_remove_archive(int dirfd, NSString *name) {
   unlinkat(dirfd, [name stringByAppendingString:@".sum"].fileSystemRepresentation, 0);
 }
 
-/* Caller holds g_pso_lock exclusively. */
+static bool
+pso_new_pair(id<MTLDevice> device, struct pso_pair *pair) {
+  MTL4PipelineDataSetSerializerDescriptor *sd = [[MTL4PipelineDataSetSerializerDescriptor alloc] init];
+  sd.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
+  MTL4CompilerDescriptor *cd = [[MTL4CompilerDescriptor alloc] init];
+  pair->serializer = [device newPipelineDataSetSerializerWithDescriptor:sd];
+  cd.pipelineDataSetSerializer = pair->serializer;
+  pair->compiler = pair->serializer ? [device newCompilerWithDescriptor:cd error:nil] : nil;
+  [cd release];
+  [sd release];
+  return pair->compiler != nil;
+}
+
+static void
+pso_free_pair(struct pso_pair pair) {
+  [pair.compiler release];
+  [pair.serializer release];
+}
+
+/* Caller owns the retired generation (pso_rotation.h). */
 static enum exit_flush
-pso_write_archive(void) {
-  atomic_store(&g_pso_pending, 0u);
+pso_write_archive(id<MTL4PipelineDataSetSerializer> serializer) {
   const int dfd = g_pso_dir_fd;
   NSString *name = [NSString stringWithFormat:@"%@-%04u.mtl4archive", g_pso_session, g_pso_seq++];
   NSString *tmp = [name stringByAppendingString:@".tmp"];
@@ -1790,7 +1836,7 @@ pso_write_archive(void) {
   unlinkat(dfd, tmp.fileSystemRepresentation, 0);
   unlinkat(dfd, sumTmp.fileSystemRepresentation, 0);
   NSError *err = nil;
-  if (![g_pso_serializer serializeAsArchiveAndFlushToURL:
+  if (![serializer serializeAsArchiveAndFlushToURL:
         [NSURL fileURLWithPath:[g_pso_dir stringByAppendingPathComponent:tmp]] error:&err]) {
     if (!g_pso_health)
       fprintf(stderr, "d9mt: PSO archive flush failed: %s\n",
@@ -1822,56 +1868,72 @@ pso_write_archive(void) {
 }
 
 static void
-pso_writer_lock(void) {
-  uint64_t start = g_pso_health ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
-  pthread_rwlock_wrlock(&g_pso_lock);
-  if (g_pso_health)
-    g_pso_wait_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
-}
-
-static void
-pso_report_writer(const char *event) {
-  fprintf(stderr, "d9mt: PSO_HEALTH event=%s flushes=%u failed=%u serialized=%u pending=%u "
-                  "writer_wait_ns=%llu writer_stall_ns=%llu archive_backed=%u miss=%u\n",
-          event, g_pso_flushed, g_pso_failed, g_pso_serialized, atomic_load(&g_pso_pending),
-          g_pso_wait_ns, g_pso_stall_ns, atomic_load(&g_pso_backed), atomic_load(&g_pso_miss));
+pso_report_writer(const char *event, unsigned pending) {
+  fprintf(stderr, "d9mt: PSO_HEALTH event=%s flushes=%u failed=%u coalesced=%u serialized=%u pending=%u "
+                  "writer_wait_ns=%llu write_ns=%llu archive_backed=%u miss=%u\n",
+          event, g_pso_flushed, g_pso_failed, pso_rotation_coalesced(&g_pso_rotation), g_pso_serialized,
+          pending, (unsigned long long)g_pso_rotation.wait_ns, g_pso_write_ns,
+          atomic_load(&g_pso_backed), atomic_load(&g_pso_miss));
 }
 
 static enum exit_flush
-pso_flush_locked(void) {
-  if (!g_pso_serializer || !atomic_load(&g_pso_pending))
+pso_flush_generation(unsigned generation) {
+  const unsigned builds = g_pso_rotation.builds[generation];
+  if (!builds)
     return EXIT_SKIPPED;
-  if (!g_pso_health)
-    return pso_write_archive();
-  static unsigned previous;
-  unsigned builds = atomic_load(&g_pso_backed) + atomic_load(&g_pso_miss);
-  uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-  enum exit_flush result = pso_write_archive();
-  g_pso_stall_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+  const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  const enum exit_flush result = pso_write_archive(g_pso_pair[generation].serializer);
+  g_pso_write_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
   if (result == EXIT_COMPLETED) {
     g_pso_flushed++;
-    g_pso_serialized += builds - previous;
+    g_pso_serialized += builds;
   } else {
     g_pso_failed++;
   }
-  previous = builds;
-  pso_report_writer("flush");
+  if (g_pso_health)
+    pso_report_writer("flush", pso_rotation_pending(&g_pso_rotation) - builds);
   return result;
 }
 
+/* Keeps the old pair if Metal makes no new one: a written serializer is empty. */
+static void
+pso_renew_pair(unsigned generation) {
+  struct pso_pair fresh, old = g_pso_pair[generation];
+  const bool made = pso_new_pair(g_pso_device, &fresh);
+  if (made)
+    g_pso_pair[generation] = fresh;
+  pso_free_pair(made ? old : fresh);
+}
+
+static void *
+pso_flush_thread(void *arg) {
+  (void)arg;
+  pthread_setname_np("d9mt-pso-flush");
+  int generation;
+  while ((generation = pso_rotation_next(&g_pso_rotation)) >= 0) {
+    @autoreleasepool {
+      pso_flush_generation((unsigned)generation);
+      pso_renew_pair((unsigned)generation);
+    }
+    pso_rotation_finish(&g_pso_rotation);
+  }
+  return NULL;
+}
+
+#define D9MT_PSO_EXIT_WAIT_NS (5000000000ull)
+
 static enum exit_flush
 pso_flush_uncontended(void) {
-  /* Another thread may still be compiling (or died holding the lock while
-   * the process tears down): never block exit on it. */
-  if (pthread_rwlock_trywrlock(&g_pso_lock))
+  const int generation = pso_rotation_claim_exit(&g_pso_rotation, D9MT_PSO_EXIT_WAIT_NS);
+  if (generation < 0)
     return EXIT_BUSY;
   if (g_pso_health)
-    pso_report_writer("exit_tail");
+    pso_report_writer("exit_tail", pso_rotation_pending(&g_pso_rotation));
   enum exit_flush result;
   @autoreleasepool {
-    result = pso_flush_locked();
+    result = pso_flush_generation((unsigned)generation);
   }
-  pthread_rwlock_unlock(&g_pso_lock);
+  pso_rotation_finish(&g_pso_rotation);
   return result;
 }
 
@@ -1908,8 +1970,7 @@ pso_archive_init(id<MTLDevice> device) {
   if (env && (!*env || !strcmp(env, "0")))
     return;
   const char *every = getenv("D9MT_PSO_FLUSH_EVERY");
-  if (every && atoi(every) > 0)
-    g_pso_flush_every = (unsigned)atoi(every);
+  g_pso_rotation.flush_every = every && atoi(every) > 0 ? (unsigned)atoi(every) : D9MT_PSO_FLUSH_DEFAULT;
 
   NSString *base;
   if (env) {
@@ -2132,28 +2193,30 @@ pso_archive_init(id<MTLDevice> device) {
     g_pso_task_options.lookupArchives = archives;
   }
 
-  MTL4PipelineDataSetSerializerDescriptor *sd = [[MTL4PipelineDataSetSerializerDescriptor alloc] init];
-  sd.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
-  g_pso_serializer = [device newPipelineDataSetSerializerWithDescriptor:sd];
-  [sd release];
   /* the partition's lease (lease) stays open, and so held, for the life of the process (lookup and
    * capture) */
-  if (g_pso_serializer) {
+  pthread_t thread;
+  if (pso_new_pair(device, &g_pso_pair[0]) && pso_new_pair(device, &g_pso_pair[1])
+   && !pthread_create(&thread, NULL, pso_flush_thread, NULL)) {
+    pthread_detach(thread);
     g_pso_dir = [dir retain];
     g_pso_dir_fd = dirfd;
     g_pso_session = [[NSString stringWithFormat:@"%010llu-%d", (unsigned long long)now, (int)getpid()] retain];
+    g_pso_device = [device retain];
   } else {
+    pso_free_pair(g_pso_pair[0]);
+    pso_free_pair(g_pso_pair[1]);
     close(dirfd);
   }
-  if (g_pso_serializer || g_pso_health)
+  if (g_pso_device || g_pso_health)
     atexit(pso_flush_atexit);
   fprintf(stderr, "d9mt: PSO archives: %lu loaded from %s, capture %s (flush every %u)%s\n",
-          (unsigned long)archives.count, inventory ? leaf.UTF8String : dir.UTF8String, g_pso_serializer ? "on" : "off",
-          g_pso_flush_every, haveIdentity ? "" : " (no AIR identity: other partitions kept)");
+          (unsigned long)archives.count, inventory ? leaf.UTF8String : dir.UTF8String, g_pso_device ? "on" : "off",
+          g_pso_rotation.flush_every, haveIdentity ? "" : " (no AIR identity: other partitions kept)");
 }
 
 static void
-pso_archive_setup(id<MTLDevice> device, MTL4CompilerDescriptor *desc) {
+pso_archive_setup(id<MTLDevice> device) {
   static pthread_mutex_t init_mutex = PTHREAD_MUTEX_INITIALIZER;
   static bool initialized;
   pthread_mutex_lock(&init_mutex);
@@ -2164,34 +2227,23 @@ pso_archive_setup(id<MTLDevice> device, MTL4CompilerDescriptor *desc) {
     }
   }
   pthread_mutex_unlock(&init_mutex);
-  if (g_pso_serializer)
-    desc.pipelineDataSetSerializer = g_pso_serializer;
-}
-
-/* After each build: counts it and flushes when a flush is due. */
-static void
-pso_note_compiled(void) {
-  if (!g_pso_serializer)
-    return;
-  if (atomic_fetch_add(&g_pso_pending, 1u) + 1u < g_pso_flush_every)
-    return;
-  pso_writer_lock();
-  pso_flush_locked();
-  pthread_rwlock_unlock(&g_pso_lock);
 }
 
 /* Writes the archive's rest and reads back every archive of this session: one that an earlier
  * flush lost is missing here. */
 static bool
 pso_flush_verified(void) {
-  if (!g_pso_serializer)
+  if (!g_pso_device)
     return false;
-  pso_writer_lock();
-  bool ok = pso_flush_locked() != EXIT_FAILED;
+  const unsigned generation = pso_rotation_claim(&g_pso_rotation);
+  const enum exit_flush result = pso_flush_generation(generation);
+  if (result != EXIT_SKIPPED)
+    pso_renew_pair(generation);
+  bool ok = result != EXIT_FAILED;
   for (unsigned seq = 0u; ok && seq < g_pso_seq; seq++)
     ok = pso_archive_valid(g_pso_dir_fd,
       [NSString stringWithFormat:@"%@-%04u.mtl4archive", g_pso_session, seq]) == PSO_LOADED;
-  pthread_rwlock_unlock(&g_pso_lock);
+  pso_rotation_finish(&g_pso_rotation);
   return ok;
 }
 
@@ -2232,12 +2284,13 @@ _D9MT_flushCaches(void *obj) {
  * (SIGKILL) while its atexit handlers run, so an archive flushed only from atexit was lost and
  * left Metal's temporary file behind. The flush runs on a thread of its own, and the detach waits
  * for it at most D9MT_PSO_EXIT_WAIT_NS: a thread terminated inside Metal may hold a lock the
- * flush needs, and the process must still exit. A flush still running then ends with the
- * process, and the next start removes what it left. The atexit flush stays for a process that
- * ends without DLL detach (TerminateProcess of itself, or no Wine); once this one was tried it
- * does nothing, so the exit stays bounded even when this flush didn't start or didn't finish.
+ * flush needs, and the process must still exit. It lets the flush thread end its write first; a
+ * terminated thread's unfinished build keeps its generation, and then nothing more is written. A
+ * flush still running then ends with the process, and the next start removes what it left. The
+ * atexit flush stays for a process that ends without DLL detach (TerminateProcess of itself, or no
+ * Wine); once this one was tried it does nothing, so the exit stays bounded even when this flush
+ * didn't start or didn't finish.
  * Nothing is printed on a timeout: a terminated thread may hold stderr's lock. */
-#define D9MT_PSO_EXIT_WAIT_NS (5000000000ull)
 static pthread_mutex_t g_pso_exit_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_pso_exit_cond = PTHREAD_COND_INITIALIZER;
 static bool            g_pso_exit_done;
@@ -2281,12 +2334,12 @@ pso_exit_flush_thread(void *arg) {
 
 static void
 pso_exit_wait(void) {
-  if (!g_pso_serializer && !g_pso_health) {
+  if (!g_pso_device && !g_pso_health) {
     exit_archive(EXIT_DISABLED);
     return;
   }
   atomic_store(&g_pso_exit_tried, true);
-  if (!atomic_load(&g_pso_pending) && !g_pso_health) {
+  if (!pso_rotation_pending(&g_pso_rotation) && !g_pso_health) {
     exit_archive(EXIT_EMPTY);
     return;
   }
@@ -2324,7 +2377,7 @@ static NTSTATUS
 _MTLDevice_newMTL4Compiler(void *obj) {
   struct unixcall_generic_obj_obj_ret *params = obj;
   MTL4CompilerDescriptor *desc = [[MTL4CompilerDescriptor alloc] init];
-  pso_archive_setup((id<MTLDevice>)params->handle, desc);
+  pso_archive_setup((id<MTLDevice>)params->handle);
   NSError *err = NULL;
   params->ret = (obj_handle_t)[(id<MTLDevice>)params->handle newCompilerWithDescriptor:desc error:&err];
   if (!params->ret)
@@ -2961,16 +3014,14 @@ _MTL4Compiler_newRenderPipelineState(void *obj) {
   descriptor.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)info->input_primitive_topology;
 
   NSError *err = NULL;
-  pthread_rwlock_rdlock(&g_pso_lock);
-  params->ret_pso = (obj_handle_t)[(id<MTL4Compiler>)params->compiler newRenderPipelineStateWithDescriptor:descriptor
-                                                                                     compilerTaskOptions:g_pso_task_options
-                                                                                                   error:&err];
+  const struct pso_lease lease = pso_lease_compiler((id<MTL4Compiler>)params->compiler);
+  params->ret_pso = (obj_handle_t)[lease.compiler newRenderPipelineStateWithDescriptor:descriptor
+                                                                   compilerTaskOptions:g_pso_task_options
+                                                                                 error:&err];
   if (g_pso_health && params->ret_pso)
     pso_probe_archive(descriptor);
-  pthread_rwlock_unlock(&g_pso_lock);
+  pso_release_compiler(lease, params->ret_pso != 0);
   params->ret_error = (obj_handle_t)[err retain];
-  if (params->ret_pso)
-    pso_note_compiled();
   [descriptor release];
   return STATUS_SUCCESS;
 }
