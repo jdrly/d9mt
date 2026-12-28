@@ -28,10 +28,11 @@ the flow, and the expected gains.
 3. **Internal clear/blit PSOs** through `RenderPsoCache::getSync`.
 
 Every PSO build calls `MTL4Compiler newRenderPipelineStateWithDescriptor:` with
-the session's archives as `lookupArchives`. The build runs under `g_pso_lock`
-shared (`bridge/unix/winemetal_unix.c`). Every 256 successful builds,
-archive hits included, the build that hits the count flushes the serializer
-while holding `g_pso_lock` exclusively (`pso_note_compiled`).
+the session's archives as `lookupArchives`. When the logs below were made, every
+256th successful build, archive hits included, flushed the serializer under a
+lock that all builds need. Since then builds move to a second compiler and
+serializer, and a thread of the bridge writes the first (§9,
+`bridge/unix/pso_rotation.h`).
 
 ### 1.2 What the session logs show
 
@@ -724,9 +725,8 @@ index, ring; plain C++, unit-tested natively).
     instead of ~350), and the newest 8 are kept. §12 measures the bytes per
     PSO. The 1024-entry default cap bounds it.
   - Consequence 3: the 256-PSO flush happens during the prewarm at startup.
-    That moves the 0.5–0.67 s flush out of the world, but more prewarmed
-    PSOs mean more flushes at startup (one per 256). Builds the render thread
-    needs at that moment still wait for the flush. The real fix is §9.
+    More prewarmed PSOs mean more flushes at startup (one per 256), but no
+    build waits for one (§9).
 
 ## 7. Opt-out and logging
 
@@ -867,12 +867,12 @@ file IO through Win32, so it needs no bridge change and leaves the AIR cache val
 
 These are not part of this work; each one changes `winemetal.so`, though not the AIR codegen.
 
-1. **Flush off the build path.** This is the largest warm-path win: 0.5–0.67 s
-   per session, 30–72 % of all render-thread compile wait.
-   - Flush from a background thread or at a natural pause.
-   - Or swap in a fresh serializer: flush the old one while new builds go
-     to the new one, without holding builds exclusively for the whole
-     write.
+1. **Flush off the build path** (done). In the logs of §1.2 the flush was 0.5–0.67 s
+   per session, 30–72 % of all render-thread compile wait. Now there are two
+   generations, each an `MTL4Compiler` with a serializer of its own. When one is
+   due, builds move to the other, and a thread of the bridge writes the first once
+   its last build has ended. If the other is still being written, builds stay where
+   they are and the flush comes after it, so there are never more than two.
 2. A QoS thunk (`pthread_set_qos_class_self_np(QOS_CLASS_UTILITY)`) for the
    prewarm threads. Until then, `THREAD_PRIORITY_LOWEST` is all there is
    (§12 measures what it does).

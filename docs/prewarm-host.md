@@ -80,7 +80,7 @@ signature is the device's: a seed is never converted. The shader option bytes ar
 others finds no shader.
 
 At the end it compiles the vertex shaders no pipeline needed, as the game's own create calls would,
-and waits until no compile runs; after a cancel, those still queued are dropped. Then the bridge (`D9MT_flushCaches`) writes the rest of the PSO archive, checks every archive of the
+and waits until no compile runs; after a cancel, those still queued are dropped. Then the bridge (`D9MT_flushCaches`) waits for the PSO archive it may still be writing, writes the rest of the PSO archive, checks every archive of the
 session against its `.sum`, and moves the AIR cache's write-ahead log into its database file.
 
 ## What it doesn't do
