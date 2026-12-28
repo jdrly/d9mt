@@ -548,9 +548,11 @@ struct FakeBackend : public MtlStateCacheBackend {
 
   MtlCacheFlush flush;
   std::atomic<uint32_t> flushes = { 0u };
+  std::atomic<bool> dropped = { false };
 
-  MtlCacheFlush flushCaches() override {
+  MtlCacheFlush flushCaches(bool dropQueued) override {
     flushes++;
+    dropped = dropQueued;
     return flush;
   }
 };
@@ -3808,6 +3810,58 @@ static void testShaderStoreThreads() {
   }
 }
 
+// The worker pool before a flush: nothing runs or is queued afterwards, what a running task
+// submits (as a shader's first phase does) included; or the queue is dropped.
+static void testWorkerDrain() {
+  struct Task : public MtlCompileTask {
+    MtlCompileWorkers*     workers = nullptr;
+    Rc<Task>               next;
+    std::atomic<uint32_t>* runs = nullptr;
+    std::atomic<bool>*     gate = nullptr;
+    std::atomic<bool>*     started = nullptr;
+    void run() override {
+      if (started) *started = true;
+      while (gate && !gate->load())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      if (next != nullptr) workers->submit(next, false);
+      (*runs)++;
+    }
+  };
+
+  for (bool drop : { false, true }) {
+    std::atomic<uint32_t> runs = { 0u };
+    std::atomic<bool> gate = { false }, started = { false };
+    MtlCompileWorkers workers(2u);
+    auto submit = [&] (bool gated) {
+      Rc<Task> t = new Task(), next = new Task();
+      t->workers = &workers;
+      t->next = next;
+      t->runs = next->runs = &runs;
+      if (gated) { t->gate = &gate; t->started = &started; }
+      workers.submit(t, false);
+    };
+    submit(true);
+    CHECK(waitFor([&] { return started.load(); }));
+    submit(true);
+    for (uint32_t i = 0u; i < 20u; i++)
+      submit(false);
+    std::thread open([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      gate = true;
+    });
+    workers.drain(drop);
+    const uint32_t after = runs.load();
+    CHECK(gate.load() && !workers.pending() && (drop ? after && after <= 4u : after == 44u));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(runs.load() == after);
+    open.join();
+  }
+
+  MtlCompileWorkers none(0u);   // D9MT_COMPILE_THREADS=0
+  none.drain(false);
+}
+
 // Every file of a folder, by name.
 static std::map<std::string, std::vector<uint8_t>> folder(const std::string& dir) {
   std::map<std::string, std::vector<uint8_t>> files;
@@ -3900,7 +3954,7 @@ static void testOffline() {
 
     // The game compiles every vertex shader it creates, used or not.
     const MtlCacheFlush f = sc->flush();
-    CHECK(f.psoArchive && f.airCache && be.flushes.load() == 1u);
+    CHECK(f.psoArchive && f.airCache && be.flushes.load() == 1u && !be.dropped.load());
     CHECK(unused->prewarmFunction(nullptr)->task->isDone());
     sc->shutdown();
     CHECK(sc->stats().writes == 0u);
@@ -3939,7 +3993,7 @@ static void testOffline() {
     const PrewarmProgress p = sc->progress();
     CHECK(p.completed && p.completed <= cfg.threads && p.completed < p.total);
     const MtlCacheFlush f = sc->flush();
-    CHECK(f.psoArchive && !f.airCache && sc->progress().completed == p.completed);
+    CHECK(held.dropped.load() && f.psoArchive && !f.airCache && sc->progress().completed == p.completed);
     sc->shutdown();
   }
   CHECK(folder(dir) == before);
@@ -4082,6 +4136,7 @@ int main(int argc, char** argv) {
   testShaderStoreNewer();
   testShaderStoreGuard();
   testShaderStoreThreads();
+  testWorkerDrain();
   testOffline();
 
   if (!compile_stats::g_enabled) {   // read at start: the last test runs in a profiled copy

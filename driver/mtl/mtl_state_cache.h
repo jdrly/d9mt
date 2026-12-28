@@ -77,9 +77,10 @@ namespace dxvk {
     virtual uint32_t urgentCompilesQueued() = 0;
 
     /// Writes what this process compiled where the next one finds it: the
-    /// rest of the PSO archive and the AIR cache's log. Blocks. No build may
-    /// start meanwhile.
-    virtual MtlCacheFlush flushCaches() = 0;
+    /// rest of the PSO archive and the AIR cache's log. Blocks. Compiles
+    /// queued on the worker pool are finished first, or dropped. Nothing may
+    /// be submitted meanwhile.
+    virtual MtlCacheFlush flushCaches(bool dropQueued) = 0;
 
   protected:
 
@@ -191,7 +192,6 @@ namespace dxvk {
     bool offline() const { return m_config.offline; }
 
     uint64_t keySignature() const { return m_config.keySignature; }
-    uint64_t staticKeySignature() const { return m_config.staticKeySignature; }
 
     /// The D3D9 shaders the eligible pipelines need, each once. Waits for the load.
     std::vector<statecache::ShaderRef> neededShaders();

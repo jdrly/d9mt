@@ -192,8 +192,7 @@ namespace dxvk {
     if (riid == __uuidof(ID9MTPrewarmControl) && m_stateCache != nullptr && m_stateCache->offline()) {
       D9MTPrewarmInfo info = { };
       str::strlcpy(info.AppProfile, appProfileName(m_dxvkDevice->appProfile().id), sizeof(info.AppProfile));
-      info.KeySignature            = m_stateCache->keySignature();
-      info.ConvertibleKeySignature = m_stateCache->staticKeySignature();
+      info.KeySignature = m_stateCache->keySignature();
       static_assert(sizeof(info.ShaderOptions) == sizeof(m_shaderOptions));
       std::memcpy(info.ShaderOptions, &m_shaderOptions, sizeof(m_shaderOptions));
       *ppvObject = ref(new D3D9PrewarmControl(this, m_stateCache, info));

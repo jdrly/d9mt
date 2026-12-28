@@ -349,7 +349,8 @@ namespace dxvk::backend {
     return m_compileWorkers->urgentQueued();
   }
 
-  MtlCacheFlush MtlDeviceImpl::flushCaches() {
+  MtlCacheFlush MtlDeviceImpl::flushCaches(bool dropQueued) {
+    m_compileWorkers->drain(dropQueued);
     const uint32_t flushed = D9MT_flushCaches();
     return { (flushed & D9MTFlushedPsoArchive) != 0u, (flushed & D9MTFlushedAirCache) != 0u };
   }

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../../driver/d3d9/d3d9_prewarm_control.h"
+#include "host_paths.h"
 #include "sm3_scan.h"
 
 using namespace d9mt::prewarm;
@@ -91,7 +92,7 @@ namespace {
 
   // Data only: never mapped, never executed, and a reparse point isn't followed.
   File openInput(const std::wstring& path) {
-    const HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    const HANDLE h = ::CreateFileW(platformPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (h == INVALID_HANDLE_VALUE)
       return nullptr;
@@ -105,32 +106,24 @@ namespace {
     return file;
   }
 
-  // The seed's header names the pipeline keys it has; the driver would only drop another one's.
   bool seedMatches(const D9MTPrewarmInfo& info) {
-    std::wstring path = environment(L"D9MT_STATE_CACHE_SEED");
+    const std::wstring path = environment(L"D9MT_STATE_CACHE_SEED");
     if (path.empty())
       return true;
-    if (path[0] == L'/')
-      path = L"\\\\?\\unix" + path;
 
-    BYTE  header[32];
-    DWORD got = 0u;
+    uint8_t header[SeedHeaderBytes];
+    DWORD   got = 0u;
     const File file = openInput(path);
     if (!file || !::ReadFile(file.get(), header, sizeof(header), &got, nullptr) || got != sizeof(header)) {
       std::fprintf(stderr, "d9mt-prewarm: can't read the seed %s\n", utf8(path).c_str());
       return false;
     }
-
-    UINT64 signature;
-    std::memcpy(&signature, header + 24, sizeof(signature));
-    if (!std::memcmp(header, "D9MTSTC", 8)
-     && (signature == info.KeySignature
-      || (info.ConvertibleKeySignature && signature == info.ConvertibleKeySignature)))
-      return true;
-
-    std::fprintf(stderr, "d9mt-prewarm: the seed is for other pipeline keys (%016llx, the device has %016llx)\n",
-      static_cast<unsigned long long>(signature), static_cast<unsigned long long>(info.KeySignature));
-    return false;
+    if (!seedIsFor(header, info.KeySignature)) {
+      std::fprintf(stderr, "d9mt-prewarm: the seed isn't for this device's pipeline keys (%016llx)\n",
+        static_cast<unsigned long long>(info.KeySignature));
+      return false;
+    }
+    return true;
   }
 
   bool profileMatches(const D9MTPrewarmInfo& info) {

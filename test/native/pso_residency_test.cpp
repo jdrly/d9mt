@@ -138,7 +138,7 @@ struct NullBackend : public MtlStateCacheBackend {
   bool psoSucceeded(MtlCompileTask*) override { return false; }
   uint64_t psoBuildNs(MtlCompileTask*) override { return 0u; }
   uint32_t urgentCompilesQueued() override { return 0u; }
-  MtlCacheFlush flushCaches() override { return { }; }
+  MtlCacheFlush flushCaches(bool) override { return { }; }
 };
 
 static Rc<RenderPsoCache::Entry> makePrewarm(MtlResidencyTracker* res, const RenderPsoKey& key) {

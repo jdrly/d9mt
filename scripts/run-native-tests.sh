@@ -334,7 +334,7 @@ CS_PROFILE=(-g -O1 -DWCHAR=wchar_t -I "$OUT/cs_profile_test.src" -I test/native/
 # no vptr check: it needs the typeinfo of MtlDevice, whose sources need Wine
 host cs_profile_test -fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=all "${CS_PROFILE[@]}"
 host cs_profile_test_tsan -fsanitize=thread "${CS_PROFILE[@]}"
-host sm3_scan_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all test/native/sm3_scan_test.cpp driver/util/sha1/sha1_util.cpp driver/util/sha1/sha1.c
+host sm3_scan_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all test/native/sm3_scan_test.cpp driver/mtl/mtl_state_cache_core.cpp driver/util/sha1/sha1_util.cpp driver/util/sha1/sha1.c
 if echo '#include <sqlite3.h>' | "$HOST_CXX" -x c++ -E - >/dev/null 2>&1; then
   host air_checkpoint_test -g -fsanitize=address,undefined -fno-sanitize-recover=all test/native/air_checkpoint_test.cpp -lsqlite3
 else

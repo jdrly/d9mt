@@ -7,11 +7,10 @@
 // new interface id: a host never talks to another version. Any thread may call it.
 
 struct D9MTPrewarmInfo {
-  char   AppProfile[16];           // "swtor", ...: null-terminated
-  UINT64 KeySignature;             // of the pipeline keys this device records and builds
-  UINT64 ConvertibleKeySignature;  // files with this one are converted at load; 0 = none
-  BYTE   ShaderOptions[3];         // hashed after a shader's bytecode: isSWVP, float emulation,
-  BYTE   Reserved[5];              // forceSamplerTypeSpecConstants
+  char   AppProfile[16];     // "swtor", ...: null-terminated
+  UINT64 KeySignature;       // of the pipeline keys this device records and builds
+  BYTE   ShaderOptions[3];   // hashed after a shader's bytecode: isSWVP, float emulation,
+  BYTE   Reserved[5];        // forceSamplerTypeSpecConstants
 };
 
 struct D9MTPrewarmShader {

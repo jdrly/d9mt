@@ -2,7 +2,10 @@
 // streams made up here, cut, damaged and hidden in other data. Run by scripts/run-native-tests.sh
 // under ASan/UBSan.
 
+#include "../../tools/prewarm/host_paths.h"
 #include "../../tools/prewarm/sm3_scan.h"
+
+#include "../../driver/mtl/mtl_state_cache_core.h"
 
 #include <cstdio>
 #include <memory>
@@ -193,11 +196,25 @@ static void testThreshold() {
   CHECK(enoughResolved(0u, 0u, 95u) && enoughResolved(0u, 5u, 0u) && !enoughResolved(4u, 5u, 100u));
 }
 
+static void testPathAndSeed() {
+  CHECK(platformPath(L"/a b//c/seed.d9mtstate") == L"\\\\?\\unix\\a b\\c\\seed.d9mtstate");
+  for (const wchar_t* path : { L"C:/x/y", L"Z:\\x", L"\\\\?\\unix\\x", L"x/y", L"" })
+    CHECK(platformPath(path) == path);
+
+  const std::vector<uint8_t> file = dxvk::statecache::serialize({ }, 0x1234567890abcdefull, 1u);
+  uint8_t header[SeedHeaderBytes];
+  std::copy(file.begin(), file.begin() + SeedHeaderBytes, header);
+  CHECK(seedIsFor(header, 0x1234567890abcdefull) && !seedIsFor(header, 0x1234567890abcdeeull));
+  header[0] ^= 1u;
+  CHECK(!seedIsFor(header, 0x1234567890abcdefull));
+}
+
 int main() {
   testParse();
   testScan();
   testDamaged();
   testThreshold();
+  testPathAndSeed();
   std::printf("sm3_scan_test: %s\n", g_failures ? "FAILED" : "OK");
   return g_failures ? 1 : 0;
 }

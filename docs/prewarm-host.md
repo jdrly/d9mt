@@ -21,7 +21,7 @@ wine d9mt-prewarm.exe --progress --input <file> [--input <file>...]
 - Give it the environment and `dxvk.conf` settings the game gets. `D9MT_APP_PROFILE` is required,
   because the profile otherwise follows the exe's name. Name the state cache as a file: the default
   name has this program's name in it.
-- `--input <file>`: a file to look for shaders in; repeat it for more. A file that can't be opened
+- `--input <file>`: a file to look for shaders in, as a Windows or a Unix path; repeat it for more. A file that can't be opened
   is reported and left out. It is opened read-only and never mapped or run. A directory or a
   reparse point is refused. Wine follows Unix symbolic links itself, before the program sees the
   file, so a launcher that must not follow one checks the path first.
@@ -76,11 +76,11 @@ mode:
   two binaries of one build, and any change gives it a new id.
 
 Before it reads the files, the program checks the device's app profile and that the seed's key
-signature is one the device uses. The shader option bytes are part of every hash, so a device with
+signature is the device's: a seed is never converted. The shader option bytes are part of every hash, so a device with
 others finds no shader.
 
-At the end it compiles the vertex shaders no pipeline needed, as the game's own create calls would.
-Then the bridge (`D9MT_flushCaches`) writes the rest of the PSO archive, checks every archive of the
+At the end it compiles the vertex shaders no pipeline needed, as the game's own create calls would,
+and waits until no compile runs; after a cancel, those still queued are dropped. Then the bridge (`D9MT_flushCaches`) writes the rest of the PSO archive, checks every archive of the
 session against its `.sum`, and moves the AIR cache's write-ahead log into its database file.
 
 ## What it doesn't do

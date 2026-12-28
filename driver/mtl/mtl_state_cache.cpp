@@ -1070,13 +1070,15 @@ namespace dxvk {
 
   MtlCacheFlush MtlStateCache::flush() {
     std::vector<MtlStateCacheShader*> vertexShaders;
+    bool cancelled;
     { std::lock_guard lock(m_mutex);
       const PrewarmPhase phase = phaseLocked();
       if (phase != PrewarmPhase::Done && phase != PrewarmPhase::Cancelled)
         return MtlCacheFlush();
+      cancelled = phase == PrewarmPhase::Cancelled;
 
       // The game's create call compiles a vertex shader too, with or without a pipeline.
-      if (phase == PrewarmPhase::Done) {
+      if (!cancelled) {
         for (const auto& s : m_shaders) {
           if (!s.first.stage && s.first.origin == uint8_t(Origin::D3D9))
             vertexShaders.push_back(s.second);
@@ -1087,7 +1089,7 @@ namespace dxvk {
     for (MtlStateCacheShader* shader : vertexShaders)
       finishFunction(shader->prewarmFunction(nullptr).ptr());
 
-    return m_backend->flushCaches();
+    return m_backend->flushCaches(cancelled);
   }
 
 
@@ -2056,6 +2058,7 @@ namespace dxvk {
 
     m_dirty = false;
     m_migrated = false;
+    m_journalPending.clear();
     m_writes.fetch_add(1u, std::memory_order_relaxed);
 
     // Everything journaled is in the file now. A crash between the rename and this only
