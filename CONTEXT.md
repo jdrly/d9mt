@@ -190,6 +190,11 @@ _Avoid_: “shader cache” (that is the AIR cache).
 The state cache's background rebuild, on `d9mt-prewarm` threads at the lowest priority
 (`docs/state-cache.md` §5).
 
+**Offline prewarm**
+The same rebuild without the game: `d9mt-prewarm.exe` creates the shaders the recorded pipelines name
+from the player's own files, builds every pipeline and leaves the player's state cache as it was
+(`docs/prewarm-host.md`).
+
 **State cache journal**
 `<file>.journal`: an append-only file of the records since the last write of the state cache, so
 they survive a kill or `ExitProcess` (`docs/state-cache-journal.md`).

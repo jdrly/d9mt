@@ -91,7 +91,7 @@ x64 builds don't change, and releases don't include this one yet; builds of `mai
 
 ```bash
 export LLVM_MINGW=<llvm-mingw directory>
-ARCH=arm64ec scripts/build-driver.sh  # build/driver-arm64ec/d3d9.dll
+ARCH=arm64ec scripts/build-driver.sh  # build/driver-arm64ec/d3d9.dll and d9mt-prewarm.exe
 ARCH=arm64ec scripts/build-bridge-pe.sh  # build/bridge-arm64/d9mtmetal.dll
 scripts/build-llvm-arm64.sh           # macOS: LLVM 15.0.7 in toolchains/llvm-arm64; once, and slow
 ARCH=arm64 scripts/build-bridge.sh    # macOS: d9mtmetal.so, and d9mtmetal.dll as above
@@ -128,7 +128,8 @@ It is CI output to pin by commit and SHA-256, not a release: the 30 newest archi
 one is never replaced, and a commit in `.github/protected-pins.txt` keeps its archive for as long as
 it is listed. Add a commit there before an app pins it.
 
-- `aarch64-windows/d3d9.dll` (stripped) and `aarch64-windows/d9mtmetal.dll`, both ARM64EC, and
+- `aarch64-windows/d3d9.dll` (stripped), `aarch64-windows/d9mtmetal.dll` and
+  `aarch64-windows/d9mt-prewarm.exe` (stripped, [prewarm-host.md](prewarm-host.md)), all ARM64EC, and
   `aarch64-unix/d9mtmetal.so` for macOS 27 (stripped, signed ad hoc). Only the bridge carries Wine's
   builtin marker.
 - `VERSION`: the commit, the Mach9 engine the bridge was checked against, the toolchain and the arm64

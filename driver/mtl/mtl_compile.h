@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <iterator>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "../util/thread.h"
@@ -222,6 +224,24 @@ namespace dxvk {
       return m_queue[0].size() + m_queue[1].size();
     }
 
+    /// Waits until no worker runs a task and none is queued; `drop` empties the queues instead of
+    /// working them off. A running task may still submit another, which is covered too.
+    void drain(bool drop) {
+      std::deque<Rc<MtlCompileTask>> dropped;
+      std::unique_lock lock(m_mutex);
+
+      m_idle.wait(lock, [&] {
+        if (drop) {
+          for (auto& q : m_queue) {
+            std::move(q.begin(), q.end(), std::back_inserter(dropped));
+            q.clear();
+          }
+          m_urgentQueued.store(0u, std::memory_order_relaxed);
+        }
+        return !m_running && m_queue[0].empty() && m_queue[1].empty();
+      });
+    }
+
     uint32_t maxThreads() const {
       return m_maxThreads;
     }
@@ -236,6 +256,8 @@ namespace dxvk {
 
     dxvk::mutex               m_mutex;
     dxvk::condition_variable  m_cond;
+    dxvk::condition_variable  m_idle;
+    uint32_t                  m_running = 0u;    // workers with a task taken from the queue
     std::deque<Rc<MtlCompileTask>> m_queue[2];   // urgent, prefetch
     std::vector<dxvk::thread> m_threads;
     uint32_t                  m_maxThreads = 0u;
@@ -251,11 +273,16 @@ namespace dxvk {
       bool urgent = true;
 #endif
 
+      bool busy = false;
+
       while (true) {
         Rc<MtlCompileTask> task;
         bool isUrgent;
 
         { std::unique_lock lock(m_mutex);
+          if (std::exchange(busy, false) && !--m_running)
+            m_idle.notify_all();
+
           m_cond.wait(lock, [this] { return m_stop || !m_queue[0].empty() || !m_queue[1].empty(); });
 
           if (m_stop)
@@ -265,6 +292,8 @@ namespace dxvk {
           auto& q = m_queue[isUrgent ? 0 : 1];
           task = std::move(q.front());
           q.pop_front();
+          busy = true;
+          m_running++;
 
           if (isUrgent)
             m_urgentQueued.store(uint32_t(m_queue[0].size()), std::memory_order_relaxed);

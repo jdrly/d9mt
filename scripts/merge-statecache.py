@@ -117,7 +117,7 @@ def read_cache(data):
         raise Bad('not a state cache file')
     _, version, header, entry, count, signature, _ = CHECKED_HEADER.unpack_from(data)
     if (version, header, entry) != (1, HEADER, ENTRY):
-        raise Bad('format version %d, entries of %d bytes' % (version, entry))
+        raise Bad('format version %d, header of %d bytes, entries of %d bytes' % (version, header, entry))
     if struct.unpack_from('<Q', data, 56)[0] != fnv1a(data[:56]):
         raise Bad('bad header check')
     if signature not in (SIGNATURE, STATIC_SIGNATURE):
@@ -207,10 +207,11 @@ def main():
             found, lost = read_cache(path.read_bytes())
             print('%s: %d pipelines, %d entries left out' % (path, len(found), lost))
             caches.append(found)
+        seed, count = pack(caches, a.max, allowed)
+        path = a.output
+        path.write_bytes(seed)
     except (Bad, OSError, UnicodeDecodeError) as e:
         sys.exit('merge-statecache: %s: %s' % (path, e))
-    seed, count = pack(caches, a.max, allowed)
-    a.output.write_bytes(seed)
     print('%s: %d pipelines, %d bytes' % (a.output, count, len(seed)))
 
 

@@ -1085,3 +1085,10 @@ MetalDrawable_overlayScale(obj_handle_t drawable) {
   UNIX_CALL(221, &params);
   return (float)params.scale;
 }
+
+WINEMETAL_API uint32_t
+D9MT_flushCaches(void) {
+  struct unixcall_flush_caches params = { 0 };
+  UNIX_CALL(222, &params);
+  return (uint32_t)params.flushed;
+}

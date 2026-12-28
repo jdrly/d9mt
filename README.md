@@ -149,7 +149,8 @@ More depth:
 - [docs/g1-early-commit.md](docs/g1-early-commit.md) describes how a mid-pass flush commits
   earlier work without splitting the render pass.
 - [docs/state-cache.md](docs/state-cache.md) and
-  [docs/state-cache-journal.md](docs/state-cache-journal.md) cover the pipeline state cache.
+  [docs/state-cache-journal.md](docs/state-cache-journal.md) cover the pipeline state cache;
+  [docs/prewarm-host.md](docs/prewarm-host.md) covers building its pipelines before the game runs.
 - [docs/pso-key-hash.md](docs/pso-key-hash.md) covers the pipeline key's hash.
 - [docs/adr/](docs/adr/index.md) holds the architecture decisions.
 - `docs/dev-notes/` has neo773's notes from v2's development. They are historical and not

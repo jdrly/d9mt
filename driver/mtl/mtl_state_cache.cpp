@@ -713,6 +713,13 @@ namespace dxvk {
     config.eagerPrewarm = getEnv("D9MT_STATE_CACHE_EAGER_PREWARM") == "1";
     config.shaderStore  = getEnv("D9MT_STATE_CACHE_SHADER_STORE") == "1";
 
+    if ((config.offline = getEnv("D9MT_STATE_CACHE_OFFLINE") == "1")) {
+      // Nothing to yield to, and a session that never builds would never end.
+      config.threads      = MaxPrewarmThreads;
+      config.eagerPrewarm = true;
+      config.shaderStore  = false;
+    }
+
     const std::string seed = getEnv("D9MT_STATE_CACHE_SEED");
 
     if (isWindowsAbsolute(seed)) {
@@ -832,7 +839,7 @@ namespace dxvk {
     uint32_t ready = 0u;
 
     { std::lock_guard lock(m_mutex);
-      if (m_stopped.load(std::memory_order_relaxed))
+      if (m_stopped.load(std::memory_order_relaxed) || m_sealed)
         return;
 
       MtlStateCacheShader*& shader = m_shaders[ref];
@@ -1021,6 +1028,71 @@ namespace dxvk {
   }
 
 
+  std::vector<ShaderRef> MtlStateCache::neededShaders() {
+    std::unique_lock lock(m_mutex);
+    m_prewarmCond.wait(lock, [this] { return m_indexBuilt || m_stop.load(); });
+    return m_needed;
+  }
+
+
+  void MtlStateCache::seal() {
+    { std::lock_guard lock(m_mutex);
+      m_sealed = true;
+    }
+    m_prewarmCond.notify_all();
+  }
+
+
+  void MtlStateCache::cancel() {
+    std::lock_guard lock(m_mutex);
+    m_cancelled = true;
+  }
+
+
+  PrewarmPhase MtlStateCache::phaseLocked() const {
+    if (m_cancelled)
+      return m_activeJobs ? PrewarmPhase::Running : PrewarmPhase::Cancelled;
+    if (!m_sealed || !m_indexBuilt)
+      return PrewarmPhase::Open;
+    return m_activeJobs || m_index.readyCount() ? PrewarmPhase::Running : PrewarmPhase::Done;
+  }
+
+
+  PrewarmProgress MtlStateCache::progress() {
+    std::lock_guard lock(m_mutex);
+    PrewarmProgress p = m_progress;
+    p.phase       = phaseLocked();
+    p.total       = uint32_t(m_index.indexedCount());
+    p.unavailable = m_sealed ? uint32_t(m_index.waitingCount()) : 0u;
+    return p;
+  }
+
+
+  MtlCacheFlush MtlStateCache::flush() {
+    std::vector<MtlStateCacheShader*> vertexShaders;
+    bool cancelled;
+    { std::lock_guard lock(m_mutex);
+      const PrewarmPhase phase = phaseLocked();
+      if (phase != PrewarmPhase::Done && phase != PrewarmPhase::Cancelled)
+        return MtlCacheFlush();
+      cancelled = phase == PrewarmPhase::Cancelled;
+
+      // The game's create call compiles a vertex shader too, with or without a pipeline.
+      if (!cancelled) {
+        for (const auto& s : m_shaders) {
+          if (!s.first.stage && s.first.origin == uint8_t(Origin::D3D9))
+            vertexShaders.push_back(s.second);
+        }
+      }
+    }
+
+    for (MtlStateCacheShader* shader : vertexShaders)
+      finishFunction(shader->prewarmFunction(nullptr).ptr());
+
+    return m_backend->flushCaches(cancelled);
+  }
+
+
   MtlStateCache::Stats MtlStateCache::stats() {
     Stats s;
     s.hits       = m_hits.load();
@@ -1145,7 +1217,7 @@ namespace dxvk {
       loadShaderStore();
 
     // Before the first append: openJournal() replaces a journal with another key signature.
-    if (m_migrated)
+    if (m_migrated && !m_readOnly)
       write();
 
     std::unique_ptr<MissProfile> profile;
@@ -1200,10 +1272,12 @@ namespace dxvk {
     const auto t0 = Clock::now();
     const std::string& file = m_config.file;
 
-    makeDirs(parentOf(file));
-    removeStaleTemps(file);
-    removeStaleTemps(markerPath());
-    removeStaleTemps(tripsPath());
+    if (!m_config.offline) {
+      makeDirs(parentOf(file));
+      removeStaleTemps(file);
+      removeStaleTemps(markerPath());
+      removeStaleTemps(tripsPath());
+    }
 
     // Crash-loop guard: the marker outlived the last session, which ended
     // while prewarm jobs were running: a crash, a kill, or simply an exit
@@ -1227,8 +1301,12 @@ namespace dxvk {
       parseMarker(marker, markerTrips, suspects);
       m_trips = std::max(m_trips, markerTrips) + 1u;
       m_guardTripped.store(true);
-      writeSmallFileAtomic(tripsPath(), str::format("trips ", m_trips, "\n"));
-      removeFile(markerPath());
+
+      // Offline, the trip is the next game session's to count.
+      if (!m_config.offline) {
+        writeSmallFileAtomic(tripsPath(), str::format("trips ", m_trips, "\n"));
+        removeFile(markerPath());
+      }
 
       // Persistent trips the suspects don't explain (a crash on another
       // thread, a torn marker): give up on this file. Nothing left to
@@ -1236,15 +1314,18 @@ namespace dxvk {
       if (m_trips >= GuardDropTrips) {
         m_fileDropped.store(true);
         suspects.clear();
-        removeFile(file);
-        removeFile(tripsPath());
+        if (!m_config.offline) {
+          removeFile(file);
+          removeFile(tripsPath());
+        }
       }
     }
 
     m_loadTrips.store(m_trips);
 
     std::vector<uint8_t> data;
-    readAll(file, data);
+    if (!m_config.offline || !m_fileDropped.load())
+      readAll(file, data);
 
     std::vector<Entry> entries;
     StrideMigration migration;
@@ -1360,7 +1441,7 @@ namespace dxvk {
         m_invalid.fetch_add(journalInvalid);
       } else if (jr.status == ParseStatus::NewerVersion) {
         m_journalOn = false;          // a newer d9mt's: neither read nor touched
-      } else {
+      } else if (!m_config.offline) {
         removeFile(journalPath());    // bad header, older format, another key layout: useless
       }
     }
@@ -1374,6 +1455,12 @@ namespace dxvk {
     if (!m_readOnly && !m_config.seedFile.empty())
       mergeSeed(suspects);
 
+    // From here on nothing writes the files.
+    if (m_config.offline) {
+      m_readOnly  = true;
+      m_journalOn = false;
+    }
+
     m_entries.store(m_db.size());
 
     size_t indexed = 0u, ready = 0u;
@@ -1383,6 +1470,9 @@ namespace dxvk {
 
       for (const auto& s : m_shaders)
         m_index.announce(s.first);
+
+      if (m_config.offline && !m_prewarmOff.load())
+        m_needed = shadersToPrewarm(m_db.entries(), m_session, [] (const ShaderRef&) { return true; });
 
       m_indexBuilt = true;
       indexed = m_index.indexedCount();
@@ -1437,7 +1527,8 @@ namespace dxvk {
 
   void MtlStateCache::mergeSeed(const std::unordered_set<uint64_t>& suspects) {
     const auto t0 = Clock::now();
-    removeStaleTemps(seedSkipPath());
+    if (!m_config.offline)
+      removeStaleTemps(seedSkipPath());
 
     { std::vector<uint8_t> skip;
       uint32_t unused = 0u;
@@ -1494,6 +1585,9 @@ namespace dxvk {
 
 
   void MtlStateCache::writeSeedSkip() {
+    if (m_config.offline)
+      return;
+
     std::string text = "d9mt-seedskip 1\n";
 
     for (uint64_t h : m_seedSkip) {
@@ -1845,6 +1939,10 @@ namespace dxvk {
       return;
     }
 
+    // Opening it would replace the converted journal, which no written file has yet.
+    if (m_migrated)
+      return;
+
     std::vector<uint8_t> bytes;
     statecache::appendRecords(bytes, m_journalPending);
 
@@ -1959,6 +2057,8 @@ namespace dxvk {
     }
 
     m_dirty = false;
+    m_migrated = false;
+    m_journalPending.clear();
     m_writes.fetch_add(1u, std::memory_order_relaxed);
 
     // Everything journaled is in the file now. A crash between the rename and this only
@@ -2023,7 +2123,7 @@ namespace dxvk {
 
       { std::unique_lock lock(m_mutex);
         m_prewarmCond.wait(lock, [this, minReady] {
-          return m_stop.load() || (m_indexBuilt && m_index.readyCount() >= minReady);
+          return m_stop.load() || (m_indexBuilt && mayBuildLocked() && m_index.readyCount() >= minReady);
         });
 
         if (m_stop.load())
@@ -2048,10 +2148,10 @@ namespace dxvk {
       m_slots[index].inflight.store(identityHash(e), std::memory_order_relaxed);
       writeMarker();
 
-      bool ok = true;
+      JobResult result = JobResult::Skipped;
       if (vs && (!e.psOrigin || ps))
-        ok = prewarmOne(index, e, vs, ps);
-      else
+        result = prewarmOne(index, e, vs, ps);
+      if (result == JobResult::Skipped)
         m_skipped.fetch_add(1u, std::memory_order_relaxed);
 
       m_slots[index].inflight.store(0u, std::memory_order_relaxed);
@@ -2059,8 +2159,15 @@ namespace dxvk {
       bool drained = false;
 
       { std::lock_guard lock(m_mutex);
-        if (!ok)
-          m_failed.push_back(e);
+        switch (result) {
+          case JobResult::Completed: m_progress.completed++; break;
+          case JobResult::Skipped:   m_progress.skipped++;   break;
+          case JobResult::Stopped:   break;
+          case JobResult::Failed:
+            m_progress.failed++;
+            m_failed.push_back(e);
+            break;
+        }
         m_activeJobs--;
         drained = !m_activeJobs && !m_index.readyCount();
       }
@@ -2082,37 +2189,34 @@ namespace dxvk {
   }
 
 
-  bool MtlStateCache::prewarmOne(uint32_t index, const Entry& e, MtlStateCacheShader* vs, MtlStateCacheShader* ps) {
+  MtlStateCache::JobResult MtlStateCache::prewarmOne(
+    uint32_t index, const Entry& e, MtlStateCacheShader* vs, MtlStateCacheShader* ps) {
     if (!yieldToRenderThread(index))
-      return true;
+      return JobResult::Stopped;
 
     Rc<MtlShaderFunction> vsFn = vs->prewarmFunction(nullptr);
     Rc<MtlShaderFunction> psFn = e.psOrigin
       ? ps->prewarmFunction(e.psLinked ? vs : nullptr)
       : nullptr;
 
-    if (vsFn == nullptr || (e.psOrigin && psFn == nullptr)) {
-      m_skipped.fetch_add(1u, std::memory_order_relaxed);
-      return true;
-    }
+    if (vsFn == nullptr || (e.psOrigin && psFn == nullptr))
+      return JobResult::Skipped;
 
     if (!finishFunction(vsFn.ptr()) || (psFn != nullptr && !finishFunction(psFn.ptr())))
-      return true;
+      return JobResult::Stopped;
 
     // A shader that doesn't compile in this d9mt: nothing to build.
-    if (!vsFn->library || (psFn != nullptr && !psFn->library)) {
-      m_skipped.fetch_add(1u, std::memory_order_relaxed);
-      return true;
-    }
+    if (!vsFn->library || (psFn != nullptr && !psFn->library))
+      return JobResult::Skipped;
 
     if (!yieldToRenderThread(index))
-      return true;
+      return JobResult::Stopped;
 
     Rc<MtlCompileTask> pso = m_backend->createPrewarmPso(e.key, vsFn.ptr(), psFn.ptr());
 
     if (pso == nullptr) {
       m_dup.fetch_add(1u, std::memory_order_relaxed);
-      return true;
+      return JobResult::Completed;
     }
 
     PrewarmSlot& slot = m_slots[index];
@@ -2127,17 +2231,17 @@ namespace dxvk {
       setCurrentThreadPriorityLowest();
 
     if (!ran)
-      return true;
+      return JobResult::Completed;
 
     m_buildNs.fetch_add(compile_stats::nowNs() - t0, std::memory_order_relaxed);
 
     if (m_backend->psoSucceeded(pso.ptr())) {
       m_built.fetch_add(1u, std::memory_order_relaxed);
-      return true;
+      return JobResult::Completed;
     }
 
     m_failedCount.fetch_add(1u, std::memory_order_relaxed);
-    return false;
+    return JobResult::Failed;
   }
 
 
@@ -2151,6 +2255,9 @@ namespace dxvk {
 
 
   void MtlStateCache::writeMarkerLocked() {
+    if (m_config.offline)
+      return;
+
     std::string text = str::format("d9mt-prewarm 1\ntrips ", m_trips, "\n");
 
     for (uint32_t i = 0u; i < m_config.threads; i++) {

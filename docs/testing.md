@@ -137,6 +137,11 @@ runner of each test it skips. Three of those, `lifetime_check_test`,
 under Wine (the build line is in each source). A test in neither list fails the run,
 and so does any failing or unbuildable test (exit status 1).
 
+`sm3_scan_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the shader scanner of
+[`d9mt-prewarm.exe`](prewarm-host.md) on token streams it makes up: whole, cut, damaged and hidden in
+other data. `air_checkpoint_test` checks the flush of the AIR cache's log. Nothing in CI runs the
+program itself, which needs Wine and a GPU.
+
 `copy_split_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the driver's own draws, buffer
 copies and pass ends against a fake encoder, with `D9MT_PROFILE` off and on: which copies are encoded before the
 open pass, in which order, and the `COPY` line. In random sequences each draw must read what it read in the
@@ -175,7 +180,7 @@ with the scaled present in bindbench, `D9MT_METALFX=1`, `MTL_DEBUG_LAYER=1` and
 
 `scripts/test-state-cache.sh` runs the pipeline state cache tests (file
 format, corruption, versions, cap, record → load → prewarm with a fake
-backend, the opt-in shader store), plain and under ThreadSanitizer, plus the render-thread cost of
+backend, the opt-in shader store, the offline prewarm), plain and under ThreadSanitizer, plus the render-thread cost of
 recording; it needs DXVK's native headers like `test-compile-mt.sh`.
 `scripts/run-statecache-bench.sh` runs `test/code_statecache.c`, a synthetic
 SWTOR-like many-pipeline workload, under Wine with every cache in a scratch
@@ -353,8 +358,8 @@ its own that a later push doesn't cancel. Its jobs:
     (`BENCH_ROUNDS`).
 - `driver-linux` builds `d3d9.dll` for x64 and x86 (one runner each) and `winemetal.dll` on
   `ubuntu-24.04` with Ubuntu's mingw-w64, and checks that each file is a PE image for its machine.
-  A third runner builds the ARM64EC `d3d9.dll` and `d9mtmetal.dll` with llvm-mingw (pinned by
-  SHA-256) and checks them with `scripts/check-arm64ec.py`. Nothing in CI runs an
+  A third runner builds the ARM64EC `d3d9.dll`, `d9mtmetal.dll` and `d9mt-prewarm.exe` with
+  llvm-mingw (pinned by SHA-256) and checks them with `scripts/check-arm64ec.py`. Nothing in CI runs an
   ARM64EC binary.
   It runs beside the macOS builds, which stay the reference: Ubuntu's GCC is older than
   Homebrew's.
@@ -399,8 +404,8 @@ The `arm64 builds` workflow (`.depot/workflows/arm64-builds.yml`) runs on Depot 
 because its macOS runner costs money. Its copy in `.github/workflows/` runs on GitHub's runners and
 never publishes:
 
-- `arm64-pe` builds the ARM64EC `d3d9.dll` and `d9mtmetal.dll` as `driver-linux` does, strips the
-  driver and checks both.
+- `arm64-pe` builds the ARM64EC `d3d9.dll`, `d9mtmetal.dll` and `d9mt-prewarm.exe` as `driver-linux`
+  does, strips the driver and the exe and checks all three.
 - `arm64-bridge` builds the arm64 LLVM (cached) and `d9mtmetal.so` on `depot-macos-27` with Xcode
   27.2, and checks it with `scripts/check-arm64-bridge.py` against Mach9's `ntdll.so` and
   `winemac.so`. It then compiles the AIR corpus through that file for AIR target 27, and Metal must

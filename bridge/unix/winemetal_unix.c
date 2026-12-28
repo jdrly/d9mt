@@ -36,6 +36,8 @@
 #include "metal_cache.h"
 #include "air_cache_lineage.h"
 #include "cache_paths.h"
+#include "air_checkpoint.h"
+#include "../../airlib/d9mtair.h"
 
 typedef int NTSTATUS;
 #define STATUS_SUCCESS 0
@@ -2178,6 +2180,52 @@ pso_note_compiled(void) {
   pthread_rwlock_unlock(&g_pso_lock);
 }
 
+/* Writes the archive's rest and reads back every archive of this session: one that an earlier
+ * flush lost is missing here. */
+static bool
+pso_flush_verified(void) {
+  if (!g_pso_serializer)
+    return false;
+  pso_writer_lock();
+  bool ok = pso_flush_locked() != EXIT_FAILED;
+  for (unsigned seq = 0u; ok && seq < g_pso_seq; seq++)
+    ok = pso_archive_valid(g_pso_dir_fd,
+      [NSString stringWithFormat:@"%@-%04u.mtl4archive", g_pso_session, seq]) == PSO_LOADED;
+  pthread_rwlock_unlock(&g_pso_lock);
+  return ok;
+}
+
+/* The file and the table air_cache_init() (air_cache.c) opens. A session whose cache it had to
+ * turn off usually has no such table. */
+static bool
+air_cache_flush(void) {
+  const char *env = getenv("D9MT_AIR_CACHE");
+  uint8_t ident[16];
+  const struct d9mt_air_lineage *lineage;
+  if ((env && (!*env || !strcmp(env, "0"))) || !d9mt_air_effective_identity(ident, &lineage))
+    return false;
+  uint64_t version;
+  memcpy(&version, ident, sizeof(version));
+  version = (version ^ ((uint64_t)D9MT_AIR_ABI_VERSION << 56) ^ ((uint64_t)d9mtair_air_target() << 24))
+            & 0x7fffffffffffffffull;
+  NSString *path = env ? [NSString stringWithUTF8String:env] : @D9MT_AIR_CACHE_DEFAULT;
+  if (path && ![path hasPrefix:@"/"]) {
+    char buf[PATH_MAX];
+    if (!confstr(_CS_DARWIN_USER_CACHE_DIR, buf, sizeof(buf)))
+      return false;
+    path = [[NSString stringWithUTF8String:buf] stringByAppendingPathComponent:path];
+  }
+  return path && air_checkpoint(path.fileSystemRepresentation, version);
+}
+
+static NTSTATUS
+_D9MT_flushCaches(void *obj) {
+  struct unixcall_flush_caches *params = obj;
+  params->flushed = (pso_flush_verified() ? D9MTFlushedPsoArchive : 0)
+                  | (air_cache_flush() ? D9MTFlushedAirCache : 0);
+  return STATUS_SUCCESS;
+}
+
 /* The exit flush (#191, #164): bridge/main.c calls it at DLL_PROCESS_DETACH of the process's
  * exit. In Wine's ExitProcess that comes after the process's other Windows threads were
  * terminated and before its last one ends; about 0.5 s after that, wineserver kills the process
@@ -3425,7 +3473,8 @@ _removed_call(void *obj) {
   /* 218 */ RAW(_D9MT_processDetach) \
   /* 219 */ RAW(_D9MT_exitTrace) \
   /* 220 */ POOLED(_MTLDevice_newOverlayPipeline) \
-  /* 221 */ POOLED(_MetalDrawable_overlayScale)
+  /* 221 */ POOLED(_MetalDrawable_overlayScale) \
+  /* 222 */ POOLED(_D9MT_flushCaches)
 
 #define D9MT_POOLED(fn) \
   static NTSTATUS fn##_pooled(void *obj) { \

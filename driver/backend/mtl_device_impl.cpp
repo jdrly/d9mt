@@ -349,6 +349,12 @@ namespace dxvk::backend {
     return m_compileWorkers->urgentQueued();
   }
 
+  MtlCacheFlush MtlDeviceImpl::flushCaches(bool dropQueued) {
+    m_compileWorkers->drain(dropQueued);
+    const uint32_t flushed = D9MT_flushCaches();
+    return { (flushed & D9MTFlushedPsoArchive) != 0u, (flushed & D9MTFlushedAirCache) != 0u };
+  }
+
   MtlDeviceImpl::~MtlDeviceImpl() {
     ExitScope trace("device-body enter", "device-body leave");
     // Normally done by ~D3D9DeviceEx; this covers a device whose D3D9 side

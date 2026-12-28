@@ -13,6 +13,7 @@
 //  - files, journals and guard markers from before dynamicVertexStride, converted;
 //  - the shader store: format, damage, size cap, and shaders created and
 //    prewarmed before the game creates them;
+//  - offline prewarm: seal, accounting, cancel, and the player's files left as they are;
 //  - the whole cache with a fake backend: record -> write -> load ->
 //    announce -> prewarm -> registry hits, a corrupt file, a newer file,
 //    concurrent announce/record/prewarm (run under ThreadSanitizer).
@@ -26,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -543,6 +545,16 @@ struct FakeBackend : public MtlStateCacheBackend {
   uint32_t urgentCompilesQueued() override {
     return urgent.load();
   }
+
+  MtlCacheFlush flush;
+  std::atomic<uint32_t> flushes = { 0u };
+  std::atomic<bool> dropped = { false };
+
+  MtlCacheFlush flushCaches(bool dropQueued) override {
+    flushes++;
+    dropped = dropQueued;
+    return flush;
+  }
 };
 
 struct FakeFnTask : public MtlCompileTask {
@@ -1055,9 +1067,11 @@ struct SavedEnv {
 static void testResolveConfig() {
   SavedEnv e1("D9MT_STATE_CACHE"), e2("TMPDIR"), e3("HOME"), e4("D9MT_STATE_CACHE_MAX"),
            e5("D9MT_STATE_CACHE_THREADS"), e6("D9MT_STATE_CACHE_EXE"), e7("D9MT_STATE_CACHE_SEED"),
-           e8("D9MT_STATE_CACHE_EAGER_PREWARM"), e9("D9MT_STATE_CACHE_SHADER_STORE");
+           e8("D9MT_STATE_CACHE_EAGER_PREWARM"), e9("D9MT_STATE_CACHE_SHADER_STORE"),
+           e10("D9MT_STATE_CACHE_OFFLINE");
   unsetenv("D9MT_STATE_CACHE_EAGER_PREWARM");
   unsetenv("D9MT_STATE_CACHE_SHADER_STORE");
+  unsetenv("D9MT_STATE_CACHE_OFFLINE");
 
   const std::string root = tempDir();
   const std::string home = root + "/home", tmpT = root + "/var/folders/ab/cdef/T";
@@ -1160,6 +1174,18 @@ static void testResolveConfig() {
   CHECK(resolve(c, reason) && c.shaderStore);
   setenv("D9MT_STATE_CACHE_SHADER_STORE", "0", 1);
   CHECK(resolve(c, reason) && !c.shaderStore);
+  unsetenv("D9MT_STATE_CACHE_SHADER_STORE");
+
+  // Offline prewarm: only exactly 1. It builds with every thread, whatever else is set.
+  CHECK(!c.offline);
+  setenv("D9MT_STATE_CACHE_OFFLINE", "1", 1);
+  setenv("D9MT_STATE_CACHE_THREADS", "0", 1);
+  setenv("D9MT_STATE_CACHE_SHADER_STORE", "1", 1);
+  CHECK(resolve(c, reason) && c.offline && c.threads == 4u && c.eagerPrewarm && !c.shaderStore);
+  setenv("D9MT_STATE_CACHE_OFFLINE", "0", 1);
+  CHECK(resolve(c, reason) && !c.offline && c.threads == 0u && c.shaderStore);
+  unsetenv("D9MT_STATE_CACHE_OFFLINE");
+  unsetenv("D9MT_STATE_CACHE_THREADS");
   unsetenv("D9MT_STATE_CACHE_SHADER_STORE");
 
   // A relative D9MT_STATE_CACHE is ignored (logged): the default location.
@@ -2994,6 +3020,52 @@ static void testStrideMigration() {
   check(cfg.file);
   s = session(cfg, none);
   CHECK(!s.prewarmOff && s.built == 5u);
+
+  // A record that can't be converted, of the same pipeline as one that can: the marker's entry is
+  // still found under its new key.
+  Entry unconvertible = staticEntry(0u, 16u);
+  unconvertible.reserved[0] = 1u;
+  for (bool last : { false, true }) {
+    plant();
+    std::vector<Entry> pair = { staticEntry(0u, 16u), unconvertible };
+    if (!last)
+      std::swap(pair[0], pair[1]);
+    writeFile(cfg.file, serialize(pair, StaticSig, 7u));
+    unlink((cfg.file + ".journal").c_str());
+    writeFile(cfg.file + ".prewarm", markerText(0u, { pair[0] }));
+    s = session(cfg, none);
+    CHECK(s.guardTripped && s.suspects == 1u && s.built == 0u && s.entries == 0u);
+  }
+}
+
+// The converted file can't be written: the old journal is the only copy of its records, so
+// nothing replaces it until a write succeeds, and nothing recorded meanwhile is lost.
+static void testStrideMigrationFailedWrite() {
+  MtlStateCacheConfig cfg = configFor(tempDir(), 0u);
+  cfg.staticKeySignature = StaticSig;
+  auto journal = journalHeader(StaticSig);
+  appendRecords(journal, { staticEntry(0u, 16u), staticEntry(3u, 16u) });
+  writeFile(cfg.file + ".journal", journal);
+  // The folder is writable, so the journal could be replaced; a folder in the file's place can't be.
+  const std::string inTheWay = cfg.file + "/x";
+  CHECK(!mkdir(cfg.file.c_str(), 0755) && !mkdir(inTheWay.c_str(), 0755));
+
+  Workload w(4u, 20u, 30u, 22u);
+  FakeBackend be;
+  Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+  waitLoaded(sc.ptr());
+  w.render(sc.ptr(), be);
+  CHECK(waitFor([&] { return sc->stats().recorded == 30u; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));   // two more intakes
+  CHECK(sc->stats().writes == 0u && sc->stats().journaled == 0u);
+  CHECK(readFile(cfg.file + ".journal") == journal);
+
+  CHECK(!rmdir(inTheWay.c_str()) && !rmdir(cfg.file.c_str()));
+  sc->shutdown();
+  const auto onDisk = entriesOf(cfg.file);
+  CHECK(sc->stats().writes == 1u && onDisk.size() == 32u);
+  CHECK(findEntry(onDisk, dynamicEntry(0u)) && findEntry(onDisk, dynamicEntry(3u)));
+  CHECK(!exists(cfg.file + ".journal"));
 }
 
 static void testFailedWriteDebounce() {
@@ -3738,6 +3810,208 @@ static void testShaderStoreThreads() {
   }
 }
 
+// The worker pool before a flush: nothing runs or is queued afterwards, what a running task
+// submits (as a shader's first phase does) included; or the queue is dropped.
+static void testWorkerDrain() {
+  struct Task : public MtlCompileTask {
+    MtlCompileWorkers*     workers = nullptr;
+    Rc<Task>               next;
+    std::atomic<uint32_t>* runs = nullptr;
+    std::atomic<bool>*     gate = nullptr;
+    std::atomic<bool>*     started = nullptr;
+    void run() override {
+      if (started) *started = true;
+      while (gate && !gate->load())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      if (next != nullptr) workers->submit(next, false);
+      (*runs)++;
+    }
+  };
+
+  for (bool drop : { false, true }) {
+    std::atomic<uint32_t> runs = { 0u };
+    std::atomic<bool> gate = { false }, started = { false };
+    MtlCompileWorkers workers(2u);
+    auto submit = [&] (bool gated) {
+      Rc<Task> t = new Task(), next = new Task();
+      t->workers = &workers;
+      t->next = next;
+      t->runs = next->runs = &runs;
+      if (gated) { t->gate = &gate; t->started = &started; }
+      workers.submit(t, false);
+    };
+    submit(true);
+    CHECK(waitFor([&] { return started.load(); }));
+    submit(true);
+    for (uint32_t i = 0u; i < 20u; i++)
+      submit(false);
+    std::thread open([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      gate = true;
+    });
+    workers.drain(drop);
+    const uint32_t after = runs.load();
+    CHECK(gate.load() && !workers.pending() && (drop ? after && after <= 4u : after == 44u));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(runs.load() == after);
+    open.join();
+  }
+
+  MtlCompileWorkers none(0u);   // D9MT_COMPILE_THREADS=0
+  none.drain(false);
+}
+
+// Every file of a folder, by name.
+static std::map<std::string, std::vector<uint8_t>> folder(const std::string& dir) {
+  std::map<std::string, std::vector<uint8_t>> files;
+  for (const auto& f : std::filesystem::directory_iterator(dir))
+    files[f.path().filename().string()] = readFile(f.path().string());
+  return files;
+}
+
+static MtlStateCacheConfig offlineConfig(const std::string& dir) {
+  MtlStateCacheConfig cfg = configFor(dir, 4u);
+  cfg.offline = true;
+  cfg.eagerPrewarm = true;
+  return cfg;
+}
+
+// Offline prewarm (docs/prewarm-host.md): what it asks for, when it builds, what it counts, and
+// that the player's files stay as they are.
+static void testOffline() {
+  const std::string dir = tempDir();
+  Workload game(4u, 20u, 60u, 41u), seedW(4u, 20u, 30u, 42u);
+  const std::vector<Entry> recorded = recordTo(dir, game);
+  std::vector<Entry> seed = recordTo(tempDir(), seedW);
+  for (Entry& e : seed)
+    e.sessionsUsed = 0u;
+  CHECK(recorded.size() == 60u && seed.size() == 30u);
+
+  MtlStateCacheConfig cfg = offlineConfig(dir);
+  cfg.seedFile = dir + "/seed";
+  writeFile(cfg.seedFile, serialize(seed, Sig, 1u));
+  auto journal = journalHeader(Sig);
+  appendRecords(journal, { recorded[0] });
+  writeFile(cfg.file + ".journal", journal);
+  writeFile(cfg.file + ".tmp.1", { 1u });
+
+  Database all;
+  for (const Entry& e : recorded) all.merge(e);
+  for (const Entry& e : seed) all.merge(e);
+
+  const auto before = folder(dir);
+
+  // One vertex shader doesn't compile, one pixel shader is never found, some pipelines fail.
+  Workload w(4u, 20u, 60u, 41u);
+  FakeBackend be;
+  be.failKeyByte = 1u;
+  be.flush = { true, true };
+  FakeShader* broken = w.vs[0].ptr();
+  FakeShader* absent = w.ps[0].ptr();
+  broken->libBase = 0u;
+  Rc<FakeShader> unused = makeShader(MtlShaderStage::Vertex, 3000u);
+
+  PrewarmProgress want;
+  for (const Entry& e : all.entries()) {
+    want.total++;
+    if (!std::memcmp(e.psSha, absent->id.sha, sizeof(e.psSha)))      want.unavailable++;
+    else if (!std::memcmp(e.vsSha, broken->id.sha, sizeof(e.vsSha))) want.skipped++;
+    else if (e.key[0] == be.failKeyByte)                           want.failed++;
+    else                                                           want.completed++;
+  }
+  CHECK(want.unavailable && want.skipped && want.failed && want.completed);
+
+  {
+    Rc<MtlStateCache> sc = new MtlStateCache(&be, cfg);
+    const auto needed = sc->neededShaders();   // waits for the load
+    CHECK(sc->loaded() || waitFor([&] { return sc->loaded(); }));
+    std::unordered_set<ShaderRef, ShaderRefHash> refs(needed.begin(), needed.end()), wantRefs;
+    for (const Entry& e : all.entries()) {
+      wantRefs.insert(vsRef(e));
+      wantRefs.insert(psRef(e));
+    }
+    CHECK(refs.size() == needed.size() && refs == wantRefs);
+
+    for (auto& s : w.vs) sc->announce(s->stage, s->id, s.ptr());
+    for (auto& s : w.ps) if (s.ptr() != absent) sc->announce(s->stage, s->id, s.ptr());
+    sc->announce(unused->stage, unused->id, unused.ptr());
+
+    // Not sealed: nothing is built, and there is nothing to flush.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    PrewarmProgress p = sc->progress();
+    CHECK(p.phase == PrewarmPhase::Open && p.total == want.total);
+    CHECK(!p.completed && !p.failed && !p.skipped && !p.unavailable && !be.created.load());
+    CHECK(!sc->flush().psoArchive && !be.flushes.load());
+
+    sc->seal();
+    sc->announce(absent->stage, absent->id, absent);   // too late: ignored
+    CHECK(waitFor([&] { return sc->progress().phase == PrewarmPhase::Done; }));
+    p = sc->progress();
+    CHECK(p.total == want.total && p.completed == want.completed && p.failed == want.failed);
+    CHECK(p.skipped == want.skipped && p.unavailable == want.unavailable);
+    CHECK(p.completed + p.failed + p.skipped + p.unavailable == p.total);
+
+    // The game compiles every vertex shader it creates, used or not.
+    const MtlCacheFlush f = sc->flush();
+    CHECK(f.psoArchive && f.airCache && be.flushes.load() == 1u && !be.dropped.load());
+    CHECK(unused->prewarmFunction(nullptr)->task->isDone());
+    sc->shutdown();
+    CHECK(sc->stats().writes == 0u);
+  }
+  CHECK(folder(dir) == before);
+
+  // Cancelled before the seal: nothing is built. While builds run: those finish, no other starts.
+  {
+    FakeBackend none;
+    Rc<MtlStateCache> sc = new MtlStateCache(&none, cfg);
+    sc->neededShaders();
+    w.announceAll(sc.ptr());
+    sc->cancel();
+    sc->seal();
+    CHECK(sc->progress().phase == PrewarmPhase::Cancelled);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!none.created.load());
+  }
+  {
+    std::atomic<bool> gate = { false }, started = { false };
+    FakeBackend held;
+    held.gate = &gate;
+    held.started = &started;
+    held.flush = { true, false };
+    Rc<MtlStateCache> sc = new MtlStateCache(&held, cfg);
+    sc->neededShaders();
+    Workload fresh(4u, 20u, 60u, 41u);
+    fresh.announceAll(sc.ptr());
+    sc->seal();
+    CHECK(waitFor([&] { return started.load(); }));
+    CHECK(folder(dir) == before);   // no crash marker either
+    sc->cancel();
+    CHECK(sc->progress().phase == PrewarmPhase::Running && !sc->flush().psoArchive && !held.flushes.load());
+    gate = true;
+    CHECK(waitFor([&] { return sc->progress().phase == PrewarmPhase::Cancelled; }));
+    const PrewarmProgress p = sc->progress();
+    CHECK(p.completed && p.completed <= cfg.threads && p.completed < p.total);
+    const MtlCacheFlush f = sc->flush();
+    CHECK(held.dropped.load() && f.psoArchive && !f.airCache && sc->progress().completed == p.completed);
+    sc->shutdown();
+  }
+  CHECK(folder(dir) == before);
+
+  // The game crashed during its own prewarm: the suspect is left out, and the marker stays for the
+  // game's next session to count, also when that session will drop the file.
+  for (uint32_t trips : { 0u, 5u }) {
+    writeFile(cfg.file + ".prewarm", markerText(trips, { recorded[1] }));
+    const auto marked = folder(dir);
+    FakeBackend after;
+    Rc<MtlStateCache> sc = new MtlStateCache(&after, cfg);
+    sc->neededShaders();
+    CHECK(sc->progress().total == (trips ? 0u : want.total - 1u));
+    sc->shutdown();
+    CHECK(folder(dir) == marked);
+  }
+}
+
 static uint32_t g_benchRounds = 200u;   // state_cache_test bench [rounds]
 
 // Render-thread cost of recording one PSO miss (the only state cache work
@@ -3849,6 +4123,7 @@ int main(int argc, char** argv) {
   testJournalFormat();
   testJournalSessions();
   testStrideMigration();
+  testStrideMigrationFailedWrite();
   testFailedWriteDebounce();
   testJournalOpen();
   testJournalConcurrentAppend();
@@ -3861,6 +4136,8 @@ int main(int argc, char** argv) {
   testShaderStoreNewer();
   testShaderStoreGuard();
   testShaderStoreThreads();
+  testWorkerDrain();
+  testOffline();
 
   if (!compile_stats::g_enabled) {   // read at start: the last test runs in a profiled copy
     if (!g_failures) {

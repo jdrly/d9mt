@@ -1,8 +1,8 @@
-# Builds d9mt for an arm64 Wine: the ARM64EC d3d9.dll and d9mtmetal.dll on Linux and the arm64
-# d9mtmetal.so on macOS, which nothing in checks.yml builds. It starts by hand only: macOS runners cost
-# money. On main with publish=true it also publishes them as d9mt-arm64-<commit>.tar.xz with its
-# .sha256 on the pre-release arm64-builds, the one release this workflow makes. It is never marked
-# latest and keeps the 30 newest archives and the commits in .github/protected-pins.txt.
+# Builds d9mt for an arm64 Wine: the ARM64EC d3d9.dll, d9mtmetal.dll and d9mt-prewarm.exe on Linux
+# and the arm64 d9mtmetal.so on macOS, which nothing in checks.yml builds. It starts by hand only:
+# macOS runners cost money. On main with publish=true it also publishes them as
+# d9mt-arm64-<commit>.tar.xz with its .sha256 on the pre-release arm64-builds, the one release this
+# workflow makes. It is never marked latest and keeps the 30 newest archives and the commits in .github/protected-pins.txt.
 # docs/building.md § Published arm64 builds describes the archive.
 #
 # Depot CI runs this file:
@@ -117,9 +117,10 @@ jobs:
       - name: Stage and check
         run: |
           mkdir -p dist/aarch64-windows
-          cp build/driver-arm64ec/d3d9.dll build/bridge-arm64/d9mtmetal.dll dist/aarch64-windows/
-          "$LLVM_MINGW/bin/arm64ec-w64-mingw32-strip" dist/aarch64-windows/d3d9.dll
+          cp build/driver-arm64ec/{d3d9.dll,d9mt-prewarm.exe} build/bridge-arm64/d9mtmetal.dll dist/aarch64-windows/
+          "$LLVM_MINGW/bin/arm64ec-w64-mingw32-strip" dist/aarch64-windows/{d3d9.dll,d9mt-prewarm.exe}
           python3 -I scripts/check-arm64ec.py dist/aarch64-windows/d3d9.dll dist/aarch64-windows/d9mtmetal.dll
+          python3 -I scripts/check-arm64ec.py dist/aarch64-windows/d9mt-prewarm.exe
           sha256sum dist/aarch64-windows/*
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -364,7 +365,8 @@ jobs:
           chmod -R a-x,u=rwX,go=rX dist
           chmod 755 dist/aarch64-unix/d9mtmetal.so
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$committed" -C dist -cJf "$NAME" \
-            aarch64-windows/d3d9.dll aarch64-windows/d9mtmetal.dll aarch64-unix/d9mtmetal.so \
+            aarch64-windows/d3d9.dll aarch64-windows/d9mtmetal.dll aarch64-windows/d9mt-prewarm.exe \
+            aarch64-unix/d9mtmetal.so \
             VERSION LICENSE LICENSES THIRD_PARTY_NOTICES.md bridge/LICENSE bridge/COPYING.LIB
           tar -tvJf "$NAME"
           # the archive unpacks to the two artifacts' files and nothing else
@@ -378,7 +380,7 @@ jobs:
         run: |
           if ! gh release view "$RELEASE" >/dev/null 2>&1; then
             gh release create "$RELEASE" --prerelease --latest=false --target "$COMMIT" --title "arm64 builds" \
-              --notes "CI output for an arm64 Wine, not a release of d9mt: the ARM64EC d3d9.dll and d9mtmetal.dll and the arm64 d9mtmetal.so, built and checked by .depot/workflows/arm64-builds.yml from main. One d9mt-arm64-<full sha>.tar.xz and its .sha256 per commit; the 30 newest and the commits in .github/protected-pins.txt stay." ||
+              --notes "CI output for an arm64 Wine, not a release of d9mt: the ARM64EC d3d9.dll, d9mtmetal.dll and d9mt-prewarm.exe and the arm64 d9mtmetal.so, built and checked by .depot/workflows/arm64-builds.yml from main. One d9mt-arm64-<full sha>.tar.xz and its .sha256 per commit; the 30 newest and the commits in .github/protected-pins.txt stay." ||
               gh release view "$RELEASE" >/dev/null
           fi
           [ "$(gh release view "$RELEASE" --json isPrerelease,isDraft -q '"\(.isPrerelease) \(.isDraft)"')" = "true false" ]

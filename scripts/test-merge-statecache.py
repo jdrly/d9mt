@@ -170,6 +170,18 @@ class Merge(unittest.TestCase):
                 self.assertIn(message, r.stderr)
                 self.assertFalse(self.out.exists())
 
+    def test_header_size_named(self):
+        data = bytearray(cache([entry(1)]))
+        struct.pack_into('<I', data, 12, 72)
+        self.assertIn('header of 72 bytes', self.run_tool(bytes(data)).stderr)
+
+    def test_unwritable_output(self):
+        self.out = self.root / 'missing' / 'seed.d9mtstate'
+        r = self.run_tool(cache([entry(1)]))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('merge-statecache: %s: ' % self.out, r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+
     def random_state(self, rng):
         buffers = rng.sample([3, 4, 18, 19], rng.randint(1, 3))
         count = 20 if rng.random() < 0.05 else rng.randint(1, 5)

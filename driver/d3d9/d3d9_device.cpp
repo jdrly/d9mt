@@ -13,6 +13,7 @@
 #include "d3d9_query.h"
 #include "d3d9_stateblock.h"
 #include "d3d9_monitor.h"
+#include "d3d9_prewarm.h"
 #include "d3d9_names.h"
 #include "d3d9_format_helpers.h"
 
@@ -187,6 +188,16 @@ namespace dxvk {
 
     if (riid == __uuidof(IDirect3DDevice9Ex))
       return E_NOINTERFACE;
+
+    if (riid == __uuidof(ID9MTPrewarmControl) && m_stateCache != nullptr && m_stateCache->offline()) {
+      D9MTPrewarmInfo info = { };
+      str::strlcpy(info.AppProfile, appProfileName(m_dxvkDevice->appProfile().id), sizeof(info.AppProfile));
+      info.KeySignature = m_stateCache->keySignature();
+      static_assert(sizeof(info.ShaderOptions) == sizeof(m_shaderOptions));
+      std::memcpy(info.ShaderOptions, &m_shaderOptions, sizeof(m_shaderOptions));
+      *ppvObject = ref(new D3D9PrewarmControl(this, m_stateCache, info));
+      return S_OK;
+    }
 
     if (logQueryInterfaceError(__uuidof(IDirect3DDevice9), riid)) {
       Logger::warn("D3D9DeviceEx::QueryInterface: Unknown interface query");

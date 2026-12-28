@@ -319,6 +319,9 @@ namespace dxvk::statecache {
     size_t readyCount() const { return m_ready.size(); }
     size_t indexedCount() const { return m_pending.size(); }
 
+    /// Entries that still need a shader nobody announced.
+    size_t waitingCount() const { return m_waiting; }
+
   private:
 
     struct Pending {
@@ -330,9 +333,27 @@ namespace dxvk::statecache {
     std::unordered_multimap<ShaderRef, uint32_t, ShaderRefHash> m_byShader;
     std::unordered_map<ShaderRef, bool, ShaderRefHash> m_announced;
     std::vector<uint32_t> m_ready;   // heap of indices into m_pending
+    size_t m_waiting = 0u;
 
     void pushReady(uint32_t idx);
 
+  };
+
+  enum class PrewarmPhase : uint32_t {
+    Open,        // shaders may still be announced; nothing is built yet
+    Running,
+    Done,        // every pipeline is accounted for
+    Cancelled,   // no build is running and none will start
+  };
+
+  /// An offline prewarm (docs/prewarm-host.md). In Done the four counts add up to `total`.
+  struct PrewarmProgress {
+    PrewarmPhase phase       = PrewarmPhase::Open;
+    uint32_t     total       = 0u;   // every pipeline eligible for the prewarm, ready or not
+    uint32_t     completed   = 0u;   // built, or the same as one that was
+    uint32_t     failed      = 0u;
+    uint32_t     skipped     = 0u;   // a shader of it doesn't compile
+    uint32_t     unavailable = 0u;   // a shader of it was never submitted; known once sealed
   };
 
   /**

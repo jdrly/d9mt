@@ -150,7 +150,7 @@ if [ "$USE_AUTO" = 1 ]; then
         AREA_DOCS=1 ;;
       scripts/*|.github/*|ci/*)
         AREA_SCRIPTS=1 ;;
-      driver/*|test/*)
+      driver/*|test/*|tools/*)
         AREA_DRIVER=1 ;;
       bridge/*)
         AREA_BRIDGE=1 ;;
