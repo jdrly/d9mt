@@ -6,8 +6,8 @@ launcher's tool, built with the ARM64EC driver and shipped beside its `d3d9.dll`
 `d9mtmetal.dll` ([building.md](building.md#arm64-wine)).
 
 It uses the driver itself: it loads that `d3d9.dll`, creates a device without a visible window and
-creates the shaders the recorded pipelines name. Their bytecode comes from the player's own files.
-The compiler, the caches and the keys are therefore the ones the game gets.
+creates the shaders the recorded pipelines name, and the game's other vertex shaders. Their bytecode
+comes from the player's own files. The compiler, the caches and the keys are therefore the ones the game gets.
 
 ## Running it
 
@@ -25,7 +25,8 @@ wine d9mt-prewarm.exe --progress --input <file> [--input <file>...]
   is reported and left out. It is opened read-only and never mapped or run. A directory or a
   reparse point is refused. Wine follows Unix symbolic links itself, before the program sees the
   file, so a launcher that must not follow one checks the path first.
-- `--min-resolve-pct <0-100>` (default 95): the share of the needed shaders the files must have.
+- `--min-resolve-pct <0-100>` (default 95): the share of the shaders the recorded
+  pipelines need that the files must have. Other vertex shaders don't count.
 - `--progress`: a line `PROGRESS <done> <total>` on stdout whenever the count of finished pipelines
   changes. `<total>` is every pipeline to build and doesn't change.
 
@@ -59,8 +60,16 @@ file in pieces and tries every byte offset for a version token (`vs_3_0`, `ps_3_
 instruction to instruction by their lengths up to the END token. Comments are stepped over whole, so
 an END value inside one ends nothing. A shader is at most 256 KiB. What it finds is hashed as the
 driver hashes a shader, the SHA-1 of the bytecode and the device's three shader option bytes, and
-kept only if a recorded pipeline names that hash. Nothing it reads is written anywhere. Compressed
-or encrypted files yield nothing, which ends in exit code 3.
+kept if a recorded pipeline names that hash.
+
+Every other `vs_3_0` that declares an output register is kept too, once each, up to 4096 of them and
+32 MiB: the game compiles a vertex shader when it creates it, whether or not a recorded pipeline
+names it. One the driver refuses is left out without an error, and none of them is in the
+`PROGRESS` and `RESULT` counts. Other pixel shaders are dropped, because their code depends on the
+vertex shader they are drawn with, which only a recorded pipeline names.
+
+Nothing it reads is written anywhere. Compressed or encrypted files yield nothing, which ends in exit
+code 3.
 
 ## The device's side
 
@@ -79,11 +88,12 @@ Before it reads the files, the program checks the device's app profile and that 
 signature is the device's: a seed is never converted. The shader option bytes are part of every hash, so a device with
 others finds no shader.
 
-At the end it compiles the vertex shaders no pipeline needed, as the game's own create calls would,
-and waits until no compile runs; after a cancel, those still queued are dropped. Then the bridge (`D9MT_flushCaches`) waits for the PSO archive it may still be writing, writes the rest of the PSO archive, checks every archive of the
+The vertex shaders no pipeline needs compile on the device's compile workers from the moment they
+are created, as after the game's own create calls. At the end the program helps with those still
+left and waits until no compile runs; after a cancel, those still queued are dropped. Then the bridge (`D9MT_flushCaches`) waits for the PSO archive it may still be writing, writes the rest of the PSO archive, checks every archive of the
 session against its `.sum`, and moves the AIR cache's write-ahead log into its database file.
 
 ## What it doesn't do
 
-The game also compiles vertex shaders that no recorded pipeline names. They aren't looked for here,
-so a first launch may still compile some in the background.
+A vertex shader that isn't `vs_3_0`, or that isn't in the files given, compiles when the game creates
+it. A pixel shader or a pipeline that wasn't recorded compiles when the game first needs it.

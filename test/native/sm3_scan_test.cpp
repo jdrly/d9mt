@@ -185,8 +185,58 @@ static void testDamaged() {
       noise.insert(noise.end(), t.begin(), t.begin() + (rng() % 50u ? 4 : 3));
     }
     noise.insert(noise.end(), good.begin(), good.end());
-    ShaderScanner scanner({ keyOf(good) }, Options);
+    ShaderScanner scanner({ keyOf(good) }, Options, MaxExtra);
     CHECK(scan(scanner, noise, 997u) == ScanStatus::Ok && scanner.missing() == 0u);
+  }
+}
+
+// Vertex shaders nobody asked for.
+static void testExtra() {
+  auto declaring = [] (uint32_t version, uint32_t id, uint32_t reg) {
+    Tokens t = shader(version, id);
+    t.insert(t.begin() + 1, { 0x0200001fu, 0x80000000u, reg });   // dcl_position
+    return bytesOf(t);
+  };
+  constexpr uint32_t o0 = 0xe00f0000u, v0 = 0x900f0000u;
+  auto vertex = [&] (uint32_t id) { return declaring(VertexShader30, id, o0); };
+  const Bytes wanted = vertex(1u), a = vertex(2u), b = vertex(3u), pixel = declaring(PixelShader30, 4u, o0),
+              wantedPixel = bytesOf(shader(PixelShader30, 5u));
+  Bytes file(3u, 0u);
+  // The wanted ones first and again later: the scan goes on, and a repeat is no extra shader.
+  for (const Bytes& x : { wanted, wantedPixel, a, pixel, wanted, b, a, bytesOf(shader(VertexShader30, 6u)),
+                          declaring(VertexShader30, 7u, v0) })   // the last two declare no output
+    file.insert(file.end(), x.begin(), x.end());
+
+  auto codes = [] (const std::vector<FoundShader>& shaders) {
+    std::vector<Bytes> out;
+    for (const FoundShader& s : shaders) out.push_back(bytesOf(s.code));
+    return out;
+  };
+  using Codes = std::vector<Bytes>;
+  const std::set<ShaderKey> keys = { keyOf(wanted), keyOf(wantedPixel) };
+
+  for (size_t step : { SIZE_MAX, size_t(7u) }) {
+    ShaderScanner scanner(keys, Options, MaxExtra);
+    CHECK(scan(scanner, file, step) == ScanStatus::Ok && scan(scanner, file, step) == ScanStatus::Ok);
+    CHECK(codes(scanner.found()) == Codes({ wanted, wantedPixel }) && codes(scanner.extra()) == Codes({ a, b }));
+  }
+
+  ShaderScanner off(keys, Options);
+  CHECK(scan(off, file) == ScanStatus::Ok && off.missing() == 0u && off.extra().empty());
+
+  // They don't count as resolved.
+  ShaderScanner unresolved({ keyOf(vertex(8u)) }, Options, MaxExtra);
+  CHECK(scan(unresolved, file) == ScanStatus::Ok && unresolved.extra().size() == 3u);
+  CHECK(unresolved.missing() == 1u && !enoughResolved(unresolved.found().size(), 1u, 95u));
+
+  // Full, by count or by bytes: what was asked for is still found.
+  Bytes last(a);
+  last.insert(last.end(), b.begin(), b.end());
+  last.insert(last.end(), wanted.begin(), wanted.end());
+  for (ExtraLimit limit : { ExtraLimit { 1u, SIZE_MAX }, ExtraLimit { SIZE_MAX, a.size() + b.size() - 1u } }) {
+    ShaderScanner full({ keyOf(wanted) }, Options, limit);
+    CHECK(scan(full, last) == ScanStatus::Ok);
+    CHECK(codes(full.found()) == Codes({ wanted }) && codes(full.extra()) == Codes({ a }));
   }
 }
 
@@ -213,6 +263,7 @@ int main() {
   testParse();
   testScan();
   testDamaged();
+  testExtra();
   testThreshold();
   testPathAndSeed();
   std::printf("sm3_scan_test: %s\n", g_failures ? "FAILED" : "OK");

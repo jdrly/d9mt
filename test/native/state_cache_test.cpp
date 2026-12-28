@@ -3983,6 +3983,8 @@ static void testOffline() {
     sc->neededShaders();
     Workload fresh(4u, 20u, 60u, 41u);
     fresh.announceAll(sc.ptr());
+    Rc<FakeShader> notReached = makeShader(MtlShaderStage::Vertex, 3000u);
+    sc->announce(notReached->stage, notReached->id, notReached.ptr());
     sc->seal();
     CHECK(waitFor([&] { return started.load(); }));
     CHECK(folder(dir) == before);   // no crash marker either
@@ -3994,6 +3996,7 @@ static void testOffline() {
     CHECK(p.completed && p.completed <= cfg.threads && p.completed < p.total);
     const MtlCacheFlush f = sc->flush();
     CHECK(held.dropped.load() && f.psoArchive && !f.airCache && sc->progress().completed == p.completed);
+    CHECK(!notReached->prewarmFunction(nullptr)->task->isDone());
     sc->shutdown();
   }
   CHECK(folder(dir) == before);
