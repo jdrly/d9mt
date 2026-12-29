@@ -13,7 +13,7 @@ RECORD = ('bindRenderTargets', 'resolveVisit', 'realizeVisit', 'foldClear', 'cle
           'flushPendingClears', 'materializePass', 'flushCmdChunk', 'closePass', 'markVertexHazards',
           'createPassEncoder', 'attApplyAfter', 'attSampled', 'shaderTextureSlots', 'drawSamplesImage',
           'passSampled', 'attBindSampled', 'attRead', 'attWrite', 'attOverwrite', 'attRestore',
-          'discardImage', 'bindTexture', 'prepareDirectEncode', 'noteClear', 'rejectInpassClear',
+          'discardImage', 'keepDepthStencil', 'bindTexture', 'prepareDirectEncode', 'noteClear', 'rejectInpassClear',
           'noteSampledClears', 'closeIfDrawingSamplesDs', 'clearDepthStencilInPass',
           'splitPassId', 'splitNoteClosed', 'splitCheck',
           'keepRectClear', 'dropRectClears', 'dsHolds', 'canHoldRectClears', 'holdRectClears', 'takeHeldClears',

@@ -937,6 +937,41 @@ static void testUnreadCopies() {
   }
 }
 
+// The depth-stencil is discarded while a pass that never used it is open.
+static void testDiscardUnusedDs() {
+  using attopt::Content;
+  for (AppProfileId id : { AppProfileId::Swtor, AppProfileId::Generic }) {
+    for (bool keep : { false, true }) {
+      Scene s(id);
+      s.endFrame();
+      auto* ds = static_cast<MtlTextureImpl*>(s.depth->view->image.ptr());
+      CHECK(ds->attDepth.content == Content::Defined && ds->attStencil.content != Content::Undefined);
+      const Content stencil = ds->attStencil.content;
+      s.draw(1u, false, false);
+      if (keep) {
+        s.ctx.discardImage(s.depth->view->image);
+        s.ctx.keepDepthStencil(s.depth->view->image);   // taken back before the pass ends
+      } else {
+        s.discard(s.depth);
+      }
+      s.endFrame();
+      const bool dropped = id == AppProfileId::Swtor;
+      CHECK(s.rs(rstats::DsDropped) == (dropped ? 1u : 0u));
+      CHECK(!g_encoders.back().info.depth.texture == dropped);
+      CHECK(ds->attDepth.content == (keep ? Content::Defined : Content::Undefined));
+      CHECK(ds->attStencil.content == (keep ? stencil : Content::Undefined));
+      if (!keep) {   // the next pass to use it has nothing to load
+        s.draw(1u, true, true);
+        s.endFrame();
+        CHECK(g_encoders.back().info.depth.load_action == WMTLoadActionDontCare);
+        CHECK(g_encoders.back().info.stencil.load_action == WMTLoadActionDontCare);
+      } else {
+        CHECK(!s.differences());
+      }
+    }
+  }
+}
+
 // generic and swg hold and drop nothing; nor does swtor without what the holds need.
 static void testGating() {
   for (uint32_t n = 0u; n < 5u; n++) {
@@ -1092,6 +1127,7 @@ int main(int argc, char** argv) {
   const uint64_t seed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1u;
   testHeldClears();
   testUnreadCopies();
+  testDiscardUnusedDs();
   testGating();
   CHECK(g_alive == 0u);
   uint32_t failed = 0u;

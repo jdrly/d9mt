@@ -2372,6 +2372,11 @@ namespace dxvk::backend {
 
   void MtlContextImpl::attApplyAfter() {
     AttTimer attTimer(unlikely(prof::g_profEnabled) ? &m_rs[rstats::AttNs] : nullptr);
+    // dropUnusedDepthAttachment left the depth-stencil out: no slot below carries its discard.
+    if (m_pass.discardDs && !m_pass.att[kAttDepth].used) {
+      auto* ds = static_cast<MtlTextureImpl*>(m_pass.targets.depthStencil->image.ptr());
+      ds->attDepth.content = ds->attStencil.content = attopt::Content::Undefined;
+    }
     for (uint32_t s = 0u; s < m_pass.att.size(); s++) {
       AttSlot& a = m_pass.att[s];
       if (!a.used)
