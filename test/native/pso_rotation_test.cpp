@@ -286,6 +286,14 @@ static void compilers() {
   CHECK(b.archives.size() == 5 && b.archived() == 18 && !pso_rotation_pending(&b.rotation) && !b.overlap);
 }
 
+static void flushEvery() {
+  CHECK(pso_rotation_flush_every(nullptr, 256, 4) == 1024);
+  CHECK(pso_rotation_flush_every("0", 256, 1) == 256 && pso_rotation_flush_every("-1", 256, 1) == 256);
+  CHECK(pso_rotation_flush_every("5", 256, 4) == 20);
+  for (const char* huge : { "1073741824", "2147483648", "4294967296", "99999999999999999999" })
+    CHECK(pso_rotation_flush_every(huge, 256, 4) >= 1u << 31);
+}
+
 static void stress(int Threads, unsigned compilerCount) {
   constexpr int Builds = 5000;
   Bridge b(16 * compilerCount, true, compilerCount);
@@ -308,6 +316,7 @@ int main() {
   synchronous();
   processExit();
   compilers();
+  flushEvery();
   stress(4, 1);
   stress(16, 4);
   printf("pso_rotation_test: ok\n");

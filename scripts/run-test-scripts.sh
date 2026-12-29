@@ -26,6 +26,7 @@ portable   test-query-getdata.sh
 portable   test-cmp-hot-code.sh
 portable   test-pso-key-hash.sh
 portable   test-fetch-deps.sh
+portable   test-no-fetch4.sh
 portable   test-present-ring.sh
 portable   test-perf-compare.py
 portable   test-arm64ec-parity.sh

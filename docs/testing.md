@@ -248,6 +248,11 @@ signed-zero case on the IR after `legalizeIr`, and
 `conditions_duplicate_operand_test` that a boolean op of two equal conditions
 stays that one condition (`patches/dxbc-spirv/0004`).
 
+`scripts/test-no-fetch4.sh` compiles the driver's own shader compiler (`DXVK_NATIVE=<dir>`, as
+`test-state-cache.sh`) and checks the app profile's `noFetch4`: no gather or size query is left in a
+pixel shader, its IR and so its AIR cache key differ from those without the field, and a vertex
+shader's are the same. Given SM3 files, it prints each one's IR hashes, to compare two commits.
+
 `staging_window_test` (in `run-native-tests.sh`) runs the driver's own staging throttle, staging
 allocator, buffer and texture uploads, buffer `Lock` and flush (`test/native/staging_window_extract.py`
 cuts them out) against a fake CS thread and GPU: a flush signals exactly the bytes whose commands it contains,

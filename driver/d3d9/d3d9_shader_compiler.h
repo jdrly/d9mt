@@ -8,12 +8,15 @@
 
 namespace dxvk {
 
+  /// noFetch4 is the app profile's. It isn't part of D3D9ShaderOptions, whose bytes are in the state
+  /// cache's shader identity: recorded pipelines stay valid, and the AIR cache keys on the IR.
   Rc<ID3D9MetalShaderBackend> createD3D9MetalShader(
     const std::string&        name,
           MtlShaderStage      stage,
     const D3D9ShaderOptions&  options,
     const D3D9ShaderAnalysis& analysis,
-    const void*               bytecode);
+    const void*               bytecode,
+          bool                noFetch4);
 
   /// D9MT_DEPTH_BIAS_VS=1 (opt-in; off by default): the constant depth bias
   /// in the vertex shader on float depth formats (#163). Read once per

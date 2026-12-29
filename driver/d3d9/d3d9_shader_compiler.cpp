@@ -48,8 +48,9 @@ namespace dxvk {
 
     D3D9ShaderLowerLegacyInputPass(
             dxbc_spv::ir::Builder&  builder,
-      const D3D9ShaderAnalysis&     analysis)
-    : m_builder(builder), m_analysis(analysis) { }
+      const D3D9ShaderAnalysis&     analysis,
+            bool                    noFetch4)
+    : m_builder(builder), m_analysis(analysis), m_noFetch4(noFetch4) { }
 
     void run() {
       using namespace dxbc_spv;
@@ -452,6 +453,7 @@ namespace dxvk {
 
     dxbc_spv::ir::Builder&    m_builder;
     const D3D9ShaderAnalysis& m_analysis;
+    bool                      m_noFetch4;
 
     dxbc_spv::ir::ShaderStage m_shaderStage = {};
     dxbc_spv::ir::SsaDef      m_entryPoint = {};
@@ -1253,7 +1255,7 @@ namespace dxvk {
           } break;
 
           case ir::LegacySamplerStateLayout::eUseGather: {
-            if (isVs) {
+            if (isVs || m_noFetch4) {
               resultOp.addOperand(m_builder.makeConstant(false));
             } else {
               resultOp.addOperand(m_builder.addBefore(ref, ir::Op::IEq(ir::ScalarType::eBool,
@@ -1388,9 +1390,10 @@ namespace dxvk {
             MtlShaderStage      stage,
       const D3D9ShaderOptions&  options,
       const D3D9ShaderAnalysis& analysis,
-      const void*               bytecode)
+      const void*               bytecode,
+            bool                noFetch4)
     : m_stage(stage), m_analysis(analysis), m_name(name) {
-      runPhaseA(options, bytecode);
+      runPhaseA(options, bytecode, noFetch4);
     }
 
     const std::vector<uint8_t>& serializedIr() const override {
@@ -1595,7 +1598,7 @@ namespace dxvk {
     std::vector<uint8_t> m_ir;
     bool                 m_depthBiasHook = false;
 
-    void runPhaseA(const D3D9ShaderOptions& options, const void* bytecode) {
+    void runPhaseA(const D3D9ShaderOptions& options, const void* bytecode, bool noFetch4) {
       using namespace dxbc_spv;
 
       bool isVs = m_stage == MtlShaderStage::Vertex;
@@ -1617,7 +1620,7 @@ namespace dxvk {
         return;
       }
 
-      D3D9ShaderLowerLegacyInputPass lowerLegacyPass(builder, m_analysis);
+      D3D9ShaderLowerLegacyInputPass lowerLegacyPass(builder, m_analysis, noFetch4);
 
       // Off, the VS's IR is the same as without the feature; on, the rewritten IR has its own
       // AIR cache entries (the cache keys on the IR), so the two forms never mix.
@@ -1666,9 +1669,10 @@ namespace dxvk {
           MtlShaderStage      stage,
     const D3D9ShaderOptions&  options,
     const D3D9ShaderAnalysis& analysis,
-    const void*               bytecode) {
+    const void*               bytecode,
+          bool                noFetch4) {
     Rc<D3D9AirShaderBackend> backend = new D3D9AirShaderBackend(
-      name, stage, options, analysis, bytecode);
+      name, stage, options, analysis, bytecode, noFetch4);
 
     if (!backend->valid())
       return nullptr;
