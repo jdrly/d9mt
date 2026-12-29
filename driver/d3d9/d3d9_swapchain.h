@@ -4,6 +4,7 @@
 #include "d3d9_device.h"
 #include "d3d9_format.h"
 #include "d3d9_frame_cap.h"
+#include "d3d9_present_pacing.h"
 #include "d3d9_screen.h"
 
 #include "../mtl/mtl_presenter.h"
@@ -175,7 +176,7 @@ namespace dxvk {
     struct PresentThrottle {
       uint32_t    fps    = 0u;       // 0 = no throttle
       const char* reason = nullptr;  // static string, for the log
-      bool        hidden = false;    // hidden for a second or longer: no poll before the deadline
+      bool        spinless = false;  // nobody sees the frame: no poll before the deadline
     };
 
     uint32_t                  m_bgFps = 0u;
@@ -191,6 +192,13 @@ namespace dxvk {
     framecap::Cadence         m_capCadence;
     uint64_t                  m_capUntilNs = 0u;
     LogLimiter                m_capLog = { 20u, std::chrono::seconds(10) };
+
+    // evenHandOut (d3d9_present_pacing.h): one refresh while this Present's return may be held (0 =
+    // not, which also restarts it), and the time Present() holds it to, outside the device lock.
+    pacing::HandOut           m_handOut;
+    uint64_t                  m_handOutRefreshNs = 0u;
+    uint64_t                  m_holdUntilNs = 0u;
+    double                    m_screenHz = 0.0;   // the window's screen's, at SCREEN-INFO's last read; 0 = unknown
 
     // D9MT_PROFILE (LogScreen): the SCREEN window; the last SCREEN-INFO line, the cap's
     // minimum duration (ms, 0 = none) and the swap interval of the last Present (with or without

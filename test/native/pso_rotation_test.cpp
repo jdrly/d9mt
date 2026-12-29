@@ -36,15 +36,18 @@ struct Serializer {
 
 struct Bridge {
   pso_rotation rotation = PSO_ROTATION_INIT;
-  std::unique_ptr<Serializer> pair[2] = { std::make_unique<Serializer>(), std::make_unique<Serializer>() };
+  std::unique_ptr<Serializer> pair[2][PSO_ROTATION_MAX_COMPILERS];
   std::vector<std::vector<int>> archives;   // the spare's owner only
   unsigned failed = 0;
   std::atomic<unsigned> writes = { 0 };
   std::atomic<bool> hold = { false }, fail = { false }, overlap = { false };
   std::thread thread;
 
-  explicit Bridge(unsigned every, bool start = true) {
+  explicit Bridge(unsigned every, bool start = true, unsigned compilers = 1) {
     rotation.flush_every = every;
+    rotation.compilers = compilers;
+    for (auto& generation : pair)
+      for (auto& p : generation) p = std::make_unique<Serializer>();
     if (start)
       thread = std::thread([this] {
         for (int g; (g = pso_rotation_next(&rotation)) >= 0; )
@@ -61,34 +64,41 @@ struct Bridge {
     }
   }
 
-  unsigned begin() {
-    const unsigned g = pso_rotation_lease(&rotation);
-    pair[g]->building++;
-    if (pair[g]->writing) overlap = true;
-    return g;
+  Serializer& at(pso_seat s) { return *pair[s.generation][s.compiler]; }
+
+  pso_seat begin() {
+    const pso_seat seat = pso_rotation_lease(&rotation);
+    at(seat).building++;
+    if (at(seat).writing) overlap = true;
+    return seat;
   }
 
-  void end(unsigned g, int id) {
-    { std::lock_guard<std::mutex> l(pair[g]->mutex); pair[g]->builds.push_back(id); }
-    if (pair[g]->writing) overlap = true;
-    pair[g]->building--;
-    pso_rotation_release(&rotation, g, true);
+  void end(pso_seat seat, int id) {
+    Serializer& s = at(seat);
+    { std::lock_guard<std::mutex> l(s.mutex); s.builds.push_back(id); }
+    if (s.writing) overlap = true;
+    s.building--;
+    pso_rotation_release(&rotation, seat, true);
   }
 
-  unsigned build(int id) { const unsigned g = begin(); end(g, id); return g; }
+  unsigned build(int id) { const pso_seat seat = begin(); end(seat, id); return seat.generation; }
 
+  // As pso_flush_generation and pso_renew_pairs do: only the compilers that built something.
   void write(unsigned g) {
-    Serializer& s = *pair[g];
-    s.writing = true;
-    if (s.building) overlap = true;
-    if (s.builds.empty()) { s.writing = false; return; }
-    writes++;
-    while (hold) sleepMs(1);
-    if (s.building) overlap = true;
-    if (fail) failed++;
-    else archives.push_back(s.builds);
-    s.writing = false;
-    pair[g] = std::make_unique<Serializer>();
+    for (unsigned c = 0; c < rotation.compilers; c++) {
+      Serializer& s = *pair[g][c];
+      s.writing = true;
+      if (s.building) overlap = true;
+      if (s.builds.size() != rotation.builds[g][c]) overlap = true;
+      if (s.builds.empty()) { s.writing = false; continue; }
+      writes++;
+      while (hold) sleepMs(1);
+      if (s.building) overlap = true;
+      if (fail) failed++;
+      else archives.push_back(s.builds);
+      s.writing = false;
+      pair[g][c] = std::make_unique<Serializer>();
+    }
   }
 
   void finish(unsigned g) { write(g); pso_rotation_finish(&rotation); }
@@ -139,10 +149,10 @@ static void slowWrite() {
 // A retired generation is written only after its last build, which is in the archive.
 static void drain() {
   Bridge b(4);
-  const unsigned slow = b.begin();
+  const pso_seat slow = b.begin();
   for (int i = 0; i < 4; i++) b.build(i);
   CHECK(b.locked([](auto& r) { return r.spare; }) == PSO_SPARE_QUEUED);
-  CHECK(b.build(4) != slow);
+  CHECK(b.build(4) != slow.generation);
   sleepMs(20);
   CHECK(!b.writes);
   b.end(slow, 5);
@@ -152,8 +162,8 @@ static void drain() {
 
   // Control: the mock sees a writer that doesn't wait.
   Bridge broken(4, false);
-  const unsigned g = broken.begin();
-  broken.write(g);
+  const pso_seat seat = broken.begin();
+  broken.write(seat.generation);
   CHECK(broken.overlap);
 }
 
@@ -181,7 +191,7 @@ static void synchronous() {
   for (int i = 0; i < 4; i++) b.build(i);
   until([&] { return b.writes == 1; });
   for (int i = 4; i < 10; i++) b.build(i);
-  const unsigned late = b.begin();
+  const pso_seat late = b.begin();
   std::thread flusher([&] { b.flush(); CHECK(b.archived() == 11); });
   until([&] { return b.locked([](auto& r) { return r.claims; }) == 1; });
   b.hold = false;
@@ -220,7 +230,7 @@ static void processExit() {
   }
   { // It ends while the flush is queued behind a build, and the thread still writes that one.
     Bridge b(4);
-    const unsigned slow = b.begin();
+    const pso_seat slow = b.begin();
     for (int i = 0; i < 4; i++) b.build(i);
     CHECK(elapsed([&] { CHECK(pso_rotation_claim_exit(&b.rotation, 10 * Second) == -1); }) < 5 * Second);
     b.end(slow, 4);
@@ -248,9 +258,37 @@ static void processExit() {
   }
 }
 
-static void stress() {
-  constexpr int Threads = 4, Builds = 5000;
-  Bridge b(16);
+// Several compilers: builds spread over them, and a generation is written only once none of them
+// builds, one archive for each that built something.
+static void compilers() {
+  Bridge b(16, true, 4);
+  std::vector<pso_seat> seats;
+  unsigned perCompiler[4] = { };
+  for (int i = 0; i < 16; i++) {
+    seats.push_back(b.begin());
+    CHECK(seats[i].generation == seats[0].generation);
+    perCompiler[seats[i].compiler]++;
+  }
+  for (unsigned n : perCompiler) CHECK(n == 4);
+  for (int i = 0; i < 15; i++) b.end(seats[i], i);
+  const pso_seat slow = b.begin();                  // 15 builds: not due yet
+  CHECK(slow.generation == seats[0].generation);
+  b.end(seats[15], 15);
+  CHECK(b.build(16) != slow.generation);            // due and retired, waiting for the slow one
+  sleepMs(20);
+  CHECK(!b.writes);
+  b.end(slow, 17);
+  until([&] { return b.writes == 4; });
+  b.idle();
+  CHECK(b.archives.size() == 4 && b.archived() == 17 && pso_rotation_pending(&b.rotation) == 1);
+
+  b.flush();   // one compiler built one pipeline: one more archive, none for the idle three
+  CHECK(b.archives.size() == 5 && b.archived() == 18 && !pso_rotation_pending(&b.rotation) && !b.overlap);
+}
+
+static void stress(int Threads, unsigned compilerCount) {
+  constexpr int Builds = 5000;
+  Bridge b(16 * compilerCount, true, compilerCount);
   std::vector<std::thread> threads;
   for (int t = 0; t < Threads; t++)
     threads.emplace_back([&, t] { for (int i = 0; i < Builds; i++) b.build(t * Builds + i); });
@@ -269,6 +307,8 @@ int main() {
   failure();
   synchronous();
   processExit();
-  stress();
+  compilers();
+  stress(4, 1);
+  stress(16, 4);
   printf("pso_rotation_test: ok\n");
 }

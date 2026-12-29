@@ -13,7 +13,12 @@
  * pso_rotation_finish. So a generation is never built on and written at once, a build never waits
  * for a write, and there is never a third generation: a flush that falls due during a write is
  * coalesced into the next one. The spare is also the writers' lock: whatever only a writer touches
- * (the archive's sequence number, the flush counters) needs no other. */
+ * (the archive's sequence number, the flush counters) needs no other.
+ *
+ * A generation has `compilers` compilers, each with a serializer of its own. A lease takes the one
+ * with the fewest builds running; the generation is retired, drained and written as a whole. */
+
+#define PSO_ROTATION_MAX_COMPILERS 4u
 
 enum pso_spare {
   PSO_SPARE_IDLE,
@@ -24,9 +29,10 @@ enum pso_spare {
 struct pso_rotation {
   pthread_mutex_t mutex;
   pthread_cond_t cond;
-  unsigned flush_every;
+  unsigned flush_every; /* builds of a generation, over all its compilers */
+  unsigned compilers;
   unsigned active;
-  unsigned users[2], builds[2];
+  unsigned users[2][PSO_ROTATION_MAX_COMPILERS], builds[2][PSO_ROTATION_MAX_COMPILERS];
   enum pso_spare spare;
   unsigned claims;    /* threads waiting in pso_rotation_claim: the next swap is theirs */
   bool closed;        /* the process exits: no flush falls due any more */
@@ -35,7 +41,20 @@ struct pso_rotation {
   uint64_t wait_ns;   /* writers' waits for a retired generation's last builds */
 };
 
-#define PSO_ROTATION_INIT { .mutex = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER }
+#define PSO_ROTATION_INIT { .mutex = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .compilers = 1u }
+
+struct pso_seat {
+  unsigned generation, compiler;
+};
+
+/* A generation's builds or users. The caller holds the mutex, or owns the retired generation. */
+static inline unsigned
+pso_rotation_sum(const unsigned counts[PSO_ROTATION_MAX_COMPILERS]) {
+  unsigned sum = 0u;
+  for (unsigned i = 0u; i < PSO_ROTATION_MAX_COMPILERS; i++)
+    sum += counts[i];
+  return sum;
+}
 
 static inline uint64_t
 pso_rotation_now(void) {
@@ -68,7 +87,8 @@ pso_rotation_retire(struct pso_rotation *r, enum pso_spare owner) {
 /* Caller holds the mutex. */
 static inline void
 pso_rotation_retire_due(struct pso_rotation *r) {
-  if (r->spare == PSO_SPARE_IDLE && !r->claims && !r->closed && r->builds[r->active] >= r->flush_every)
+  if (r->spare == PSO_SPARE_IDLE && !r->claims && !r->closed
+   && pso_rotation_sum(r->builds[r->active]) >= r->flush_every)
     pso_rotation_retire(r, PSO_SPARE_QUEUED);
 }
 
@@ -76,36 +96,42 @@ pso_rotation_retire_due(struct pso_rotation *r) {
 static inline unsigned
 pso_rotation_drain(struct pso_rotation *r) {
   const unsigned retired = !r->active;
-  if (r->users[retired]) {
+  if (pso_rotation_sum(r->users[retired])) {
     const uint64_t start = pso_rotation_now();
-    while (r->users[retired])
+    while (pso_rotation_sum(r->users[retired]))
       pthread_cond_wait(&r->cond, &r->mutex);
     r->wait_ns += pso_rotation_now() - start;
   }
   return retired;
 }
 
-/* The generation to build on, until pso_rotation_release. */
-static inline unsigned
+/* The generation and its compiler to build on, until pso_rotation_release. */
+static inline struct pso_seat
 pso_rotation_lease(struct pso_rotation *r) {
   pthread_mutex_lock(&r->mutex);
-  const unsigned generation = r->active;
-  r->users[generation]++;
+  struct pso_seat seat = { r->active, 0u };
+  unsigned *users = r->users[seat.generation];
+  for (unsigned i = 1u; i < r->compilers; i++) {
+    if (users[i] < users[seat.compiler])
+      seat.compiler = i;
+  }
+  users[seat.compiler]++;
   pthread_mutex_unlock(&r->mutex);
-  return generation;
+  return seat;
 }
 
 static inline void
-pso_rotation_release(struct pso_rotation *r, unsigned generation, bool built) {
+pso_rotation_release(struct pso_rotation *r, struct pso_seat seat, bool built) {
+  const unsigned generation = seat.generation;
   pthread_mutex_lock(&r->mutex);
   if (built) {
-    r->builds[generation]++;
+    r->builds[generation][seat.compiler]++;
     __atomic_fetch_add(&r->pending, 1u, __ATOMIC_RELAXED);
   }
-  if (!--r->users[generation] && generation != r->active)
+  if (!--r->users[generation][seat.compiler] && generation != r->active)
     pthread_cond_broadcast(&r->cond);
   if (built && generation == r->active) {
-    const bool due = r->builds[generation] == r->flush_every;
+    const bool due = pso_rotation_sum(r->builds[generation]) == r->flush_every;
     pso_rotation_retire_due(r);
     if (due && generation == r->active && !r->closed)
       __atomic_fetch_add(&r->coalesced, 1u, __ATOMIC_RELAXED);
@@ -155,8 +181,8 @@ pso_rotation_claim_exit(struct pso_rotation *r, uint64_t timeout_ns) {
         r->closed = true;
         pthread_cond_broadcast(&r->cond);
       }
-      const bool writing = r->spare == PSO_SPARE_QUEUED && !r->users[!r->active];
-      if (r->spare == PSO_SPARE_IDLE && !r->users[r->active])
+      const bool writing = r->spare == PSO_SPARE_QUEUED && !pso_rotation_sum(r->users[!r->active]);
+      if (r->spare == PSO_SPARE_IDLE && !pso_rotation_sum(r->users[r->active]))
         retired = (int)pso_rotation_retire(r, PSO_SPARE_CLAIMED);
       pthread_mutex_unlock(&r->mutex);
       if (!writing)
@@ -173,8 +199,9 @@ static inline void
 pso_rotation_finish(struct pso_rotation *r) {
   pthread_mutex_lock(&r->mutex);
   const unsigned retired = !r->active;
-  __atomic_fetch_sub(&r->pending, r->builds[retired], __ATOMIC_RELAXED);
-  r->builds[retired] = 0u;
+  __atomic_fetch_sub(&r->pending, pso_rotation_sum(r->builds[retired]), __ATOMIC_RELAXED);
+  for (unsigned i = 0u; i < PSO_ROTATION_MAX_COMPILERS; i++)
+    r->builds[retired][i] = 0u;
   r->spare = PSO_SPARE_IDLE;
   pso_rotation_retire_due(r);
   pthread_cond_broadcast(&r->cond);

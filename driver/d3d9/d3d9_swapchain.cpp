@@ -268,7 +268,7 @@ namespace dxvk {
     PresentThrottle throttle = { };
     HRESULT hr;
     high_resolution_clock::time_point until = { };
-    uint64_t capUntilNs = 0u;
+    uint64_t capUntilNs = 0u, holdUntilNs = 0u;
 
     if (unlikely(hitch::g_enabled))
       m_parent->PaceEntry();
@@ -278,16 +278,19 @@ namespace dxvk {
       { D3D9DeviceLock lock = m_parent->LockDevice();
         hr = PresentLocked(pSourceRect, pDestRect, hDestWindowOverride, dwFlags, throttle);
         until = UpdateBackgroundThrottle(throttle);
-        capUntilNs = std::exchange(m_capUntilNs, 0u);
+        capUntilNs  = std::exchange(m_capUntilNs, 0u);
+        holdUntilNs = std::exchange(m_holdUntilNs, 0u);
+        if (!std::exchange(m_handOutRefreshNs, 0u))
+          m_handOut.reset();
       }
 
       // Sleep without the device lock; the CS thread never needs it. (framecap's Sleeper is
       // one per thread: Present can run on several threads of a multithreaded device at once.)
-      if (until != high_resolution_clock::time_point() || capUntilNs) {
+      if (until != high_resolution_clock::time_point() || capUntilNs || holdUntilNs) {
         const bool bg = until != high_resolution_clock::time_point();
-        hitch::Scope ss(m_parent->Hitch(), bg ? hitch::BgSleep : hitch::CapSleep);
-        const uint64_t untilNs = bg ? clockNs(until) : capUntilNs;
-        if (bg && throttle.hidden)
+        hitch::Scope ss(m_parent->Hitch(), bg ? hitch::BgSleep : capUntilNs ? hitch::CapSleep : hitch::Latency);
+        const uint64_t untilNs = bg ? clockNs(until) : capUntilNs ? capUntilNs : holdUntilNs;
+        if (bg && throttle.spinless)
           framecap::sleepOnce(clockNs(), untilNs, framecap::systemSleep);
         else
           framecap::threadSleeper(frameCapEnv().spinNs).sleepUntil(clockNs(), untilNs, [] { return clockNs(); });
@@ -347,20 +350,14 @@ namespace dxvk {
           DWORD    dwFlags,
           PresentThrottle& Throttle) {
     // D9MT_BG_FPS: cap while the window is occluded / on another space
-    // (default 30, 0 = off); D9MT_BG_FPS_MINIMIZED: cap while minimized
+    // (default 30, with slowBackground 10, 0 = off); D9MT_BG_FPS_MINIMIZED: cap while minimized
     // (default 10, 0 = use D9MT_BG_FPS); D9MT_STALL_PACE=0: don't pace to the
     // display rate while presents are skipped transiently (no drawable, or
     // during the first second of being hidden).
     static const bool s_stallPace = env::getEnvVar("D9MT_STALL_PACE") != "0";
-    static const uint32_t s_bgFps = [] {
-      std::string v = env::getEnvVar("D9MT_BG_FPS");
-      return v.empty() ? 30u : uint32_t(std::strtoul(v.c_str(), nullptr, 10));
-    } ();
-    static const uint32_t s_minFps = [] {
-      std::string v = env::getEnvVar("D9MT_BG_FPS_MINIMIZED");
-      uint32_t n = v.empty() ? 10u : uint32_t(std::strtoul(v.c_str(), nullptr, 10));
-      return s_bgFps ? (n ? std::min(n, s_bgFps) : s_bgFps) : 0u;
-    } ();
+    const AppProfile& app = m_device->appProfile();
+    static const pacing::BackgroundFps s_bgFps = pacing::backgroundFps(
+      env::getEnvVar("D9MT_BG_FPS"), env::getEnvVar("D9MT_BG_FPS_MINIMIZED"), app.slowBackground);
 
     if (unlikely(m_parent->m_scene.active()) && this == m_parent->m_implicitSwapchain.ptr())
       m_parent->FinishSceneScale("present", true);
@@ -403,6 +400,7 @@ namespace dxvk {
       m_window = window;
       m_displayRefreshRateDirty = true;
       m_screenInfoCadence.restart();
+      m_handOut.reset();
     }
 
     if (!UpdateWindowCtx()) {
@@ -424,7 +422,7 @@ namespace dxvk {
 
     if (wsi::isMinimized(m_window)) {
       m_overlayBreak = true;
-      Throttle = { s_minFps, "window minimized" };
+      Throttle = { s_bgFps.minimized, "window minimized", app.slowBackground };
       return D3D_OK;
     }
 
@@ -445,7 +443,7 @@ namespace dxvk {
       if (s_stallPace && now - m_hiddenSince < std::chrono::seconds(1))
         Throttle = { displayFps, "window not visible (first second)" };
       else
-        Throttle = { s_bgFps, s_bgFps ? "window hidden" : nullptr, true };
+        Throttle = { s_bgFps.hidden, s_bgFps.hidden ? "window hidden" : nullptr, true };
     } else {
       m_hiddenSince = high_resolution_clock::time_point();
 
@@ -479,6 +477,9 @@ namespace dxvk {
       m_wctx->presenter->setRefreshRate(capped && m_capPlan.refreshes
         ? m_displayRefreshRate / double(m_capPlan.refreshes) : m_displayRefreshRate);
       UpdateTargetFrameRate(presentInterval);
+      m_handOutRefreshNs = pacing::handOutRefreshNs(app.evenHandOut, presentInterval, capped,
+        Throttle.fps || m_hiddenSince != high_resolution_clock::time_point(), m_targetFrameRate,
+        pacing::refreshHz(m_displayRefreshRate, m_screenHz));
       // SCREEN-INFO: every second under D9MT_PROFILE (LogScreen), otherwise at the cadence's
       // Presents (one decrement and compare per Present; d3d9_screen.h)
       const bool screenInfoDue = !m_screenEnabled && m_screenInfoCadence.due();
@@ -760,6 +761,7 @@ namespace dxvk {
 
     HRESULT hr = D3D_OK;
     m_screenInfoCadence.restart();
+    m_handOut.reset();
 
     this->NormalizePresentParameters(pPresentParams);
 
@@ -984,6 +986,7 @@ namespace dxvk {
   void D3D9SwapChainEx::LogScreenInfo(const Rc<MtlPresenter>& presenter, bool cadence) {
     // never blocks: the values AppKit published last (d3d9_screen.h, InfoCadence)
     const MtlScreenState st = presenter->screenState();
+    m_screenHz = st.windowValid ? st.screenMaxFps : 0.0;
     if (cadence && !m_screenInfoCadence.mayWrite(st.windowValid && st.screenMaxFps > 0.0))
       return;
     screen::Info info;
@@ -1170,7 +1173,10 @@ namespace dxvk {
     m_parent->FlushCsChunk(CsDispatch::Present);
 
     { hitch::Scope hs(m_parent->Hitch(), hitch::Latency);
+      const uint64_t entered = m_handOutRefreshNs ? clockNs() : 0u;
       SyncFrameLatency();
+      if (m_handOutRefreshNs)
+        m_holdUntilNs = m_handOut.next(entered, clockNs(), m_handOutRefreshNs);
     }
 
     m_parent->m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
@@ -1373,13 +1379,8 @@ namespace dxvk {
   }
 
   uint32_t D3D9SwapChainEx::GetActualFrameLatency() {
-    uint32_t maxFrameLatency = m_parent->GetFrameLatency();
-
-    if (m_frameLatencyCap)
-      maxFrameLatency = std::min(maxFrameLatency, m_frameLatencyCap);
-
-    maxFrameLatency = std::min(maxFrameLatency, m_presentParams.BackBufferCount + 1);
-    return maxFrameLatency;
+    return pacing::frameLatency(m_parent->GetFrameLatency(), m_frameLatencyCap, m_presentParams.BackBufferCount,
+      m_device->appProfile().lowHzLatencyOne, pacing::refreshHz(m_displayRefreshRate, m_screenHz));
   }
 
 

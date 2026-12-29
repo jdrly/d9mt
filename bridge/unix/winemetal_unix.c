@@ -50,29 +50,31 @@ struct pso_pair {
   id<MTL4Compiler> compiler;
   id<MTL4PipelineDataSetSerializer> serializer;
 };
-static struct pso_pair     g_pso_pair[2];  /* changed only by the generation's writer */
+static struct pso_pair     g_pso_pair[2][PSO_ROTATION_MAX_COMPILERS]; /* changed only by the generation's writer */
 static struct pso_rotation g_pso_rotation = PSO_ROTATION_INIT;
 static id<MTLDevice>       g_pso_device;   /* the pairs' device; nil while capture is off */
 
 struct pso_lease {
   id<MTL4Compiler> compiler;
-  int generation;
+  struct pso_seat seat;
+  bool captured;
 };
 
 static struct pso_lease
 pso_lease_compiler(id<MTL4Compiler> handle) {
-  struct pso_lease lease = { handle, -1 };
+  struct pso_lease lease = { .compiler = handle };
   if (g_pso_device && handle.device == g_pso_device) {
-    lease.generation = (int)pso_rotation_lease(&g_pso_rotation);
-    lease.compiler = g_pso_pair[lease.generation].compiler;
+    lease.captured = true;
+    lease.seat = pso_rotation_lease(&g_pso_rotation);
+    lease.compiler = g_pso_pair[lease.seat.generation][lease.seat.compiler].compiler;
   }
   return lease;
 }
 
 static void
 pso_release_compiler(struct pso_lease lease, bool built) {
-  if (lease.generation >= 0)
-    pso_rotation_release(&g_pso_rotation, (unsigned)lease.generation, built);
+  if (lease.captured)
+    pso_rotation_release(&g_pso_rotation, lease.seat, built);
 }
 
 /* Writes only what differs: even a same-value set of a window/layer property
@@ -1694,7 +1696,11 @@ _MTLDevice_newArgumentTable(void *obj) {
  *    generations, each a compiler with a serializer of its own
  *    (pso_rotation.h): every D9MT_PSO_FLUSH_EVERY new PSOs the builds move to
  *    the other one, and the flush thread writes the retired one once its last
- *    build has ended, then gives it a new pair. The compiler the driver
+ *    build has ended, then gives it a new pair. An offline prewarm has up to
+ *    four such pairs per generation (D9MT_setPsoCompilers), because one
+ *    compiler stops scaling near 8 builds at once; each pair writes a file of
+ *    its own, and a generation takes that many times more PSOs, so the files
+ *    don't get smaller. The compiler the driver
  *    holds has no serializer: it names the device and builds only while
  *    capture is off. The rest is written at exit, at DLL detach (only if
  *    uncontended: see _D9MT_processDetach);
@@ -1878,31 +1884,45 @@ pso_report_writer(const char *event, unsigned pending) {
 
 static enum exit_flush
 pso_flush_generation(unsigned generation) {
-  const unsigned builds = g_pso_rotation.builds[generation];
-  if (!builds)
-    return EXIT_SKIPPED;
-  const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-  const enum exit_flush result = pso_write_archive(g_pso_pair[generation].serializer);
-  g_pso_write_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
-  if (result == EXIT_COMPLETED) {
-    g_pso_flushed++;
-    g_pso_serialized += builds;
-  } else {
-    g_pso_failed++;
+  enum exit_flush result = EXIT_SKIPPED;
+  unsigned pending = pso_rotation_pending(&g_pso_rotation);
+  for (unsigned i = 0u; i < g_pso_rotation.compilers; i++) {
+    const unsigned builds = g_pso_rotation.builds[generation][i];
+    if (!builds)
+      continue;
+    const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    enum exit_flush written;
+    @autoreleasepool {
+      written = pso_write_archive(g_pso_pair[generation][i].serializer);
+    }
+    g_pso_write_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    if (written == EXIT_COMPLETED) {
+      g_pso_flushed++;
+      g_pso_serialized += builds;
+    } else {
+      g_pso_failed++;
+    }
+    if (result != EXIT_FAILED)
+      result = written;
+    pending -= builds;
+    if (g_pso_health)
+      pso_report_writer("flush", pending);
   }
-  if (g_pso_health)
-    pso_report_writer("flush", pso_rotation_pending(&g_pso_rotation) - builds);
   return result;
 }
 
 /* Keeps the old pair if Metal makes no new one: a written serializer is empty. */
 static void
-pso_renew_pair(unsigned generation) {
-  struct pso_pair fresh, old = g_pso_pair[generation];
-  const bool made = pso_new_pair(g_pso_device, &fresh);
-  if (made)
-    g_pso_pair[generation] = fresh;
-  pso_free_pair(made ? old : fresh);
+pso_renew_pairs(unsigned generation) {
+  for (unsigned i = 0u; i < g_pso_rotation.compilers; i++) {
+    if (!g_pso_rotation.builds[generation][i])
+      continue;
+    struct pso_pair fresh, old = g_pso_pair[generation][i];
+    const bool made = pso_new_pair(g_pso_device, &fresh);
+    if (made)
+      g_pso_pair[generation][i] = fresh;
+    pso_free_pair(made ? old : fresh);
+  }
 }
 
 static void *
@@ -1913,7 +1933,7 @@ pso_flush_thread(void *arg) {
   while ((generation = pso_rotation_next(&g_pso_rotation)) >= 0) {
     @autoreleasepool {
       pso_flush_generation((unsigned)generation);
-      pso_renew_pair((unsigned)generation);
+      pso_renew_pairs((unsigned)generation);
     }
     pso_rotation_finish(&g_pso_rotation);
   }
@@ -1970,7 +1990,8 @@ pso_archive_init(id<MTLDevice> device) {
   if (env && (!*env || !strcmp(env, "0")))
     return;
   const char *every = getenv("D9MT_PSO_FLUSH_EVERY");
-  g_pso_rotation.flush_every = every && atoi(every) > 0 ? (unsigned)atoi(every) : D9MT_PSO_FLUSH_DEFAULT;
+  g_pso_rotation.flush_every = (every && atoi(every) > 0 ? (unsigned)atoi(every) : D9MT_PSO_FLUSH_DEFAULT)
+                             * g_pso_rotation.compilers;
 
   NSString *base;
   if (env) {
@@ -2196,16 +2217,18 @@ pso_archive_init(id<MTLDevice> device) {
   /* the partition's lease (lease) stays open, and so held, for the life of the process (lookup and
    * capture) */
   pthread_t thread;
-  if (pso_new_pair(device, &g_pso_pair[0]) && pso_new_pair(device, &g_pso_pair[1])
-   && !pthread_create(&thread, NULL, pso_flush_thread, NULL)) {
+  bool made = true;
+  for (unsigned i = 0u; made && i < 2u * g_pso_rotation.compilers; i++)
+    made = pso_new_pair(device, &g_pso_pair[i % 2u][i / 2u]);
+  if (made && !pthread_create(&thread, NULL, pso_flush_thread, NULL)) {
     pthread_detach(thread);
     g_pso_dir = [dir retain];
     g_pso_dir_fd = dirfd;
     g_pso_session = [[NSString stringWithFormat:@"%010llu-%d", (unsigned long long)now, (int)getpid()] retain];
     g_pso_device = [device retain];
   } else {
-    pso_free_pair(g_pso_pair[0]);
-    pso_free_pair(g_pso_pair[1]);
+    for (unsigned i = 0u; i < 2u * g_pso_rotation.compilers; i++)
+      pso_free_pair(g_pso_pair[i % 2u][i / 2u]);
     close(dirfd);
   }
   if (g_pso_device || g_pso_health)
@@ -2215,18 +2238,29 @@ pso_archive_init(id<MTLDevice> device) {
           g_pso_rotation.flush_every, haveIdentity ? "" : " (no AIR identity: other partitions kept)");
 }
 
+static pthread_mutex_t g_pso_setup_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool            g_pso_setup_done;
+
 static void
 pso_archive_setup(id<MTLDevice> device) {
-  static pthread_mutex_t init_mutex = PTHREAD_MUTEX_INITIALIZER;
-  static bool initialized;
-  pthread_mutex_lock(&init_mutex);
-  if (!initialized) {
-    initialized = true;
+  pthread_mutex_lock(&g_pso_setup_mutex);
+  if (!g_pso_setup_done) {
+    g_pso_setup_done = true;
     @autoreleasepool {
       pso_archive_init(device);
     }
   }
-  pthread_mutex_unlock(&init_mutex);
+  pthread_mutex_unlock(&g_pso_setup_mutex);
+}
+
+static NTSTATUS
+_D9MT_setPsoCompilers(void *obj) {
+  const struct unixcall_pso_compilers *params = obj;
+  pthread_mutex_lock(&g_pso_setup_mutex);
+  if (!g_pso_setup_done && params->count >= 1u && params->count <= PSO_ROTATION_MAX_COMPILERS)
+    g_pso_rotation.compilers = (unsigned)params->count;
+  pthread_mutex_unlock(&g_pso_setup_mutex);
+  return STATUS_SUCCESS;
 }
 
 /* Writes the archive's rest and reads back every archive of this session: one that an earlier
@@ -2237,8 +2271,7 @@ pso_flush_verified(void) {
     return false;
   const unsigned generation = pso_rotation_claim(&g_pso_rotation);
   const enum exit_flush result = pso_flush_generation(generation);
-  if (result != EXIT_SKIPPED)
-    pso_renew_pair(generation);
+  pso_renew_pairs(generation);
   bool ok = result != EXIT_FAILED;
   for (unsigned seq = 0u; ok && seq < g_pso_seq; seq++)
     ok = pso_archive_valid(g_pso_dir_fd,
@@ -3535,7 +3568,8 @@ _removed_call(void *obj) {
   /* 220 */ POOLED(_MTLDevice_newOverlayPipeline) \
   /* 221 */ POOLED(_MetalDrawable_overlayScale) \
   /* 222 */ POOLED(_D9MT_flushCaches) \
-  /* 223 */ POOLED(_D9MT_powerState)
+  /* 223 */ POOLED(_D9MT_powerState) \
+  /* 224 */ RAW(_D9MT_setPsoCompilers)
 
 #define D9MT_POOLED(fn) \
   static NTSTATUS fn##_pooled(void *obj) { \

@@ -84,6 +84,12 @@ mode:
   (`driver/d3d9/d3d9_prewarm_control.h`). In a game it never does. The interface is private to the
   two binaries of one build, and any change gives it a new id.
 
+- It builds on one thread per logical core, 16 at most, at normal priority. In a game the prewarm
+  has 2 threads at the lowest priority.
+- Before it makes its compiler, the device asks the bridge (`D9MT_setPsoCompilers`) for one Metal
+  compiler per 4 of those threads, 4 at most, because one stops scaling near 8 builds at once. Each
+  records its pipelines and writes PSO archives of its own. A game has one.
+
 Before it reads the files, the program checks the device's app profile and that the seed's key
 signature is the device's: a seed is never converted. The shader option bytes are part of every hash, so a device with
 others finds no shader.

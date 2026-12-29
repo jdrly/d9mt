@@ -85,6 +85,15 @@ namespace dxvk {
     // that samples the copy gets it first; one that draws over the source without sampling it drops
     // the copy, once earlier copies to that image went unread (settleHeldCopy). swtor: on; swg/generic: off.
     bool skipUnreadCopy = false;
+    // With vsync and a full queue, a Present that would return early is held until one refresh after
+    // the last return (HandOut, d3d9_present_pacing.h). swtor: on; swg/generic: off.
+    bool evenHandOut = false;
+    // One frame in flight instead of two on a display of up to 75 Hz, unless d3d9.maxFrameLatency is
+    // set (frameLatency, d3d9_present_pacing.h). swtor: on; swg/generic: off.
+    bool lowHzLatencyOne = false;
+    // A hidden window runs at 10 fps instead of 30, and a minimized one sleeps once per frame, without
+    // a spin, as a hidden one does. swtor: on; swg/generic: off.
+    bool slowBackground = false;
   };
 
   // The fields' values of an app profile. Swg starts at Generic's defaults; a field changes there
@@ -109,6 +118,9 @@ namespace dxvk {
     p.lateDrawableBackpressure = swtor;
     p.deferRectClears     = swtor;
     p.skipUnreadCopy      = swtor;
+    p.evenHandOut         = swtor;
+    p.lowHzLatencyOne     = swtor;
+    p.slowBackground      = swtor;
     return p;
   }
 
@@ -193,6 +205,9 @@ namespace dxvk {
       { "lateDrawableBackpressure",  p.lateDrawableBackpressure },
       { "deferRectClears",           p.deferRectClears },
       { "skipUnreadCopy",            p.skipUnreadCopy },
+      { "evenHandOut",               p.evenHandOut },
+      { "lowHzLatencyOne",           p.lowHzLatencyOne },
+      { "slowBackground",            p.slowBackground },
     };
     std::string line = "d9mt: app profile fields:";
     const char* separator = " ";

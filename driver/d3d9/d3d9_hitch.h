@@ -39,7 +39,7 @@ namespace dxvk::hitch {
   // latencyWait): read a nested one as a breakdown, not as additive.
   enum Cat : uint32_t {
     Present = 0,  // whole Present call (incl. frame latency wait, background throttle and cap sleeps)
-    Latency,      // waiting for the CS thread / GPU to present frame N - maxLatency
+    Latency,      // waiting for the CS thread / GPU to present frame N - maxLatency, and the even hand-out's hold
     TexCreate,    // CreateTexture/VolumeTexture/CubeTexture + surfaces; bytes = mip chain size
     TexLock,      // texture LockRect/LockBox + UnlockRect/UnlockBox (incl. upload on unlock)
     TexUpload,    // staging copy + GPU upload (unlock, UpdateTexture/Surface, managed at draw); bytes
