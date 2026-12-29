@@ -285,6 +285,7 @@ namespace dxvk::backend {
       Rc<MtlTexture> resolveTo[4];
       Rc<MtlTexture> resolveDs;
       HeldCopy resolveDsCopy;
+      std::vector<int> rectClears;
     } m_pass, m_visit;
     struct StageBinding { uint32_t pushExtent = 0u, pushDirtyHi = 0u; uint64_t abGpuAddress = 0u; };
 
@@ -381,6 +382,7 @@ namespace dxvk::backend {
       const auto srcExtent = s->extent;
 #include "resolve_pass.inc"
     }
+#include "held_work_off.inc"
 #include "carry.inc"
     void armCanary() { g.canaryArms++; }
     void checkCanaries(uint64_t) { g.canaryChecks++; }

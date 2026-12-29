@@ -14,6 +14,8 @@ METHODS = (
     'drawSamplesImage',
     'closeIfDrawingSamplesDs',
     'clearDepthStencilInPass',
+    'rectClearPso',
+    'drawRectClear',
     'rejectInpassClear',
     'noteClear',
     'noteSampledClears',

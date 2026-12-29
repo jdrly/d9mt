@@ -189,6 +189,8 @@ values are logged at start: `d9mt: app profile fields: staticBuffersDirect on, i
 | `constUploadAlign16` | shader constant and spec data uploads packed at 16 bytes instead of 256 | off | on | off |
 | `dynamicVertexStride` | a per-vertex stream's stride goes to Metal with the buffer's bind instead of into the pipeline, so draws that differ only in it share one PSO ([`state-cache.md`](state-cache.md) §2) | off | on | off |
 | `lateDrawableBackpressure` | a frame whose drawable is late waits for a slow GPU: past the drawable timeout, to 150 ms at most, while submitted work is unfinished and the GPU completed some of it in the last 50 ms; a visible frame skipped all the same signals its frame latency only once no more than that many skipped frames (2 to 4) are unfinished | off | on | off |
+| `deferRectClears` | a part-surface depth/stencil clear on targets nothing has drawn to yet waits for the next draw into the image or the next reader of it, and is dropped when a later clear, a copy over the image or its release comes first (needs `inpassClear`) | off | on | off |
+| `skipUnreadCopy` | a whole-surface copy or resolve of the open pass's colour target waits for the next draw; one that draws over the source without sampling the copy drops it, once the last eight copies to that image went unread. Read after all, a dropped copy is made from the source's current contents and the field stays off for the session | off | on | off |
 | `psPrefetch` | a pixel shader's function is made at its creation, not at its first draw | on | off | on |
 | `psIrPrefetch` | a pixel shader's Phase A (SM3 to IR) runs at its creation | on | on | on |
 | `discardDepthAtPresent` | the implicit depth-stencil discarded at `EndScene` and Present, behind a guard | off | on | off |

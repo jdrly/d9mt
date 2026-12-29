@@ -76,6 +76,15 @@ namespace dxvk {
     // the frame latency are unfinished (MtlPresenter::boundSkippedFrames). Off, skipped frames pile up
     // on a GPU that is slower than the display. swtor: on; swg/generic: off.
     bool lateDrawableBackpressure = false;
+    // A part-surface depth/stencil clear on targets nothing has drawn to yet waits for the next draw
+    // into the image or the next reader of it, and is dropped when a later clear covers it first. A
+    // visit that only makes such clears then leaves the open pass open (keepPassOverClearVisit).
+    // Needs inpassClear. swtor: on; swg/generic: off.
+    bool deferRectClears = false;
+    // A whole-surface copy or resolve of the open pass's colour target waits for the next draw. A draw
+    // that samples the copy gets it first; one that draws over the source without sampling it drops
+    // the copy, once earlier copies to that image went unread (settleHeldCopy). swtor: on; swg/generic: off.
+    bool skipUnreadCopy = false;
   };
 
   // The fields' values of an app profile. Swg starts at Generic's defaults; a field changes there
@@ -98,6 +107,8 @@ namespace dxvk {
     p.constUploadAlign16  = swtor;
     p.dynamicVertexStride = swtor;
     p.lateDrawableBackpressure = swtor;
+    p.deferRectClears     = swtor;
+    p.skipUnreadCopy      = swtor;
     return p;
   }
 
@@ -180,6 +191,8 @@ namespace dxvk {
       { "foldDepthResolve",          p.foldDepthResolve },
       { "dynamicVertexStride",       p.dynamicVertexStride },
       { "lateDrawableBackpressure",  p.lateDrawableBackpressure },
+      { "deferRectClears",           p.deferRectClears },
+      { "skipUnreadCopy",            p.skipUnreadCopy },
     };
     std::string line = "d9mt: app profile fields:";
     const char* separator = " ";

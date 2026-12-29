@@ -75,7 +75,7 @@ def main():
     fold = ''.join(method(src, name) for name in (
         'bindRenderTargets', 'realizeVisit', 'foldClear', 'clearRenderTarget', 'flushPendingClears',
         'closePass', 'markVertexHazards', 'createPassEncoder', 'attApplyAfter', 'attSampled',
-        'shaderTextureSlots', 'passSampled',
+        'shaderTextureSlots', 'passSampled', 'attOverwrite',
         'attBindSampled', 'discardImage', 'bindTexture', 'prepareDirectEncode', 'noteClear', 'rejectInpassClear',
         'splitPassId', 'splitNoteClosed', 'splitCheck'))
     fold += method(src, 'prepareDraw', 'materializePass();', '\n    return true;')

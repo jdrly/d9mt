@@ -221,6 +221,7 @@ namespace dxvk::backend {
       uint8_t writtenMask = 0u, discardMask = 0u;
       uint32_t openCauses = 0u, clearsIn = 0u, clearsOut = 0u;
       rstats::CopySpan openCopies;
+      std::vector<int> rectClears;
     } m_pass, m_visit;
     struct VertexStream { MtlBufferSlice slice; uint32_t stride = 0u; };
     struct StageBindings {
@@ -343,6 +344,7 @@ namespace dxvk::backend {
         m_split.note(m_rs, origin);
     }
 
+#include "held_work_off.inc"
 #include "copy_split.inc"
   };
 

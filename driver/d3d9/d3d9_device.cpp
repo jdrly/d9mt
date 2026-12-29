@@ -8474,7 +8474,7 @@ namespace dxvk {
       constexpr bool vs = ShaderType == D3D9ShaderType::VertexShader;
       if constexpr (ConstantType == D3D9ConstantType::Bool) {
         const auto* bits = vs ? m_state.vsConsts->bConsts : m_state.psConsts->bConsts;
-        m_constCounts.noteBools(stage, bits, StartRegister, pConstantData, Count);
+        m_constCounts.noteWrite(stage, m_constCounts.noteBools(stage, bits, StartRegister, pConstantData, Count));
       } else if constexpr (ConstantType == D3D9ConstantType::Float) {
         const auto* old = vs ? m_state.vsConsts->fConsts : m_state.psConsts->fConsts;
         m_constCounts.noteVectors(stage, old + StartRegister, pConstantData, Count);
@@ -8483,7 +8483,8 @@ namespace dxvk {
         m_constCounts.noteVectors(stage, old + StartRegister, pConstantData, Count);
       }
       anyConstantDirty = update();
-      m_constCounts.noteWrite(stage, anyConstantDirty);
+      if constexpr (ConstantType != D3D9ConstantType::Bool)
+        m_constCounts.noteWrite(stage, anyConstantDirty);
     } else {
       anyConstantDirty = update();
     }
