@@ -656,7 +656,7 @@ namespace dxvk::backend {
             m_acqDoneCond.wait_for(lock, left);
           }
 
-          if (m_lateBackpressure)
+          if (!m_acqReady && m_lateBackpressure)
             waitWhileGpuBusy(lock, t0);
         }
 
