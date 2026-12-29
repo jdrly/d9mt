@@ -20,22 +20,24 @@ static uint32_t parse(const char* v, bool* ok = nullptr) {
   return r;
 }
 
-// Image kinds: (depth, sampleCount, resolveTarget)
-struct Kind { const char* name; bool depth; uint32_t samples; bool resolve; };
+// Image kinds: (depth, sampleCount, resolveTarget, sceneScaled)
+struct Kind { const char* name; bool depth; uint32_t samples; bool resolve; bool scaled; };
 static const Kind kKinds[] = {
-  { "1x colour",            false, 1u, false },
-  { "1x depth",             true,  1u, false },
-  { "4x colour",            false, 4u, false },
-  { "4x depth",             true,  4u, false },
-  { "colour resolve image", false, 1u, true  },
-  { "depth resolve image",  true,  1u, true  },
+  { "1x colour",            false, 1u, false, false },
+  { "1x depth",             true,  1u, false, false },
+  { "4x colour",            false, 4u, false, false },
+  { "4x depth",             true,  4u, false, false },
+  { "colour resolve image", false, 1u, true,  false },
+  { "depth resolve image",  true,  1u, true,  false },
+  { "scene-scaled colour",  false, 1u, false, true  },
+  { "scene-scaled depth",   true,  1u, false, true  },
 };
 
 // which of kKinds get PixelFormatView, as a bit per kind
 static uint32_t kinds(uint32_t pfv) {
   uint32_t r = 0u;
   for (uint32_t i = 0u; i < sizeof(kKinds) / sizeof(kKinds[0]); i++)
-    if (P::wants(pfv, false, kKinds[i].depth, kKinds[i].samples, kKinds[i].resolve))
+    if (P::wants(pfv, false, kKinds[i].depth, kKinds[i].samples, kKinds[i].resolve, kKinds[i].scaled))
       r |= 1u << i;
   return r;
 }
@@ -51,6 +53,8 @@ int main() {
   EXPECT(parse("msaa", &ok) == P::Msaa && ok);
   EXPECT(parse("resolve", &ok) == P::Resolve && ok);
   EXPECT(parse("ds", &ok) == P::Depth && ok);
+  EXPECT(parse("scale", &ok) == P::SceneScale && ok);
+  EXPECT(parse("msaa,resolve,scale", &ok) == P::effective(P::Default, true) && ok);
   EXPECT(parse("msaa,resolve", &ok) == (P::Msaa | P::Resolve) && ok);
   EXPECT(parse("resolve,ds") == (P::Resolve | P::MsaaDepth));
   EXPECT(parse("all", &ok) == P::Default && !ok);
@@ -58,22 +62,26 @@ int main() {
   EXPECT(parse("MSAA", &ok) == P::Default && !ok);
   EXPECT(parse("00", &ok) == P::Default && !ok);
 
-  // the GPU's default: MSAA and resolve images before Apple10, nothing on Apple10
-  EXPECT(P::effective(P::Default, true) == (P::Msaa | P::Resolve));
-  EXPECT(P::effective(P::Default, false) == 0u);
+  // the GPU's default: scene-scaled images everywhere, MSAA and resolve images before Apple10
+  EXPECT(P::effective(P::Default, true) == (P::Msaa | P::Resolve | P::SceneScale));
+  EXPECT(P::effective(P::Default, false) == P::SceneScale);
   // a setting holds on every GPU
   EXPECT(P::effective(0u, true) == 0u);
+  EXPECT(P::effective(0u, false) == 0u);
   EXPECT(P::effective(P::Msaa, false) == P::Msaa);
   EXPECT(P::effective(P::Every, false) == P::Every);
 
   // which images: bits per kKinds index
-  //   0 1x colour, 1 1x depth, 2 4x colour, 3 4x depth, 4 colour resolve, 5 depth resolve
-  EXPECT(kinds(0u) == 0u);                       // M5 default and D9MT_TEX_PFV=0
-  EXPECT(kinds(P::Msaa | P::Resolve) == 0x3cu);  // M1-M4 default: never a plain 1x image
+  //   0 1x colour, 1 1x depth, 2 4x colour, 3 4x depth, 4 colour resolve, 5 depth resolve,
+  //   6 scene-scaled colour, 7 scene-scaled depth
+  EXPECT(kinds(0u) == 0u);                                 // D9MT_TEX_PFV=0
+  EXPECT(kinds(P::effective(P::Default, false)) == 0xc0u); // M5 default: scene-scaled images only
+  EXPECT(kinds(P::effective(P::Default, true)) == 0xfcu);  // M1-M4 default: never a plain 1x image
+  EXPECT(kinds(P::Msaa | P::Resolve) == 0x3cu);
   EXPECT(kinds(P::Msaa) == 0x0cu);
   EXPECT(kinds(P::Resolve) == 0x30u);
   EXPECT(kinds(P::Depth) == 0x28u);
-  EXPECT(kinds(P::Every) == 0x3fu);
+  EXPECT(kinds(P::Every) == 0xffu);
   // block-compressed images always get it
   EXPECT(P::wants(0u, true, false, 1u, false));
 

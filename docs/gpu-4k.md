@@ -340,7 +340,7 @@ xcrun xctrace record --template ~/Desktop/d9mt-counters.tracetemplate --attach "
 
 ### 2. No `PixelFormatView` on non-block-compressed textures
 
-**Change:** `textureUsage()` sets the flag only for block-compressed formats (BC1–BC5), whose ColorFill uses RG32Uint / RGBA32Float views. GPUs before Apple10 (M1-M4) also keep it for multisampled images and the images their resolves write (`driver/mtl/mtl_pfv.h`).
+**Change:** `textureUsage()` sets the flag only for block-compressed formats (BC1–BC5), whose ColorFill uses RG32Uint / RGBA32Float views. GPUs before Apple10 (M1-M4) also keep it for multisampled images and the images their resolves write (`driver/mtl/mtl_pfv.h`). Every GPU keeps it for scene-scaled images (see [Scene scaling](#scene-scaling)).
 
 **Why it saves:** Apple GPUs keep private render targets and textures losslessly compressed in memory. Every load, store, sample and copy of them then moves fewer bytes.
 
@@ -519,6 +519,9 @@ BGRA8 backbuffer stays at that size. The driver gives full-size single-level
 render-target textures 2560×1440 backing and allocates a matching scene
 backbuffer and depth-stencil. D3D9 dimensions stay unchanged. Only the Metal
 viewport, scissor and transfer or clear rectangles use the backing dimensions.
+The scaled images get `PixelFormatView`, which turns their lossless compression off:
+with it on, the upscaled scene showed flat magenta 16×16 tiles on an M5 Max.
+`D9MT_TEX_PFV=0` turns it back on for a comparison.
 
 An initial clear of the backbuffer or auto depth-stencil also clears its scene
 counterpart. Binding a scaled target at slot zero starts the scene. The first

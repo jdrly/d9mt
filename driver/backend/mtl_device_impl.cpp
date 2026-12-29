@@ -79,7 +79,7 @@ namespace dxvk::backend {
       bool understood = true;
       const uint32_t setting = MtlPfvImages::parse(name, understood);
       if (!understood)
-        Logger::warn(str::format("D9MT: D9MT_TEX_PFV=", name, " not understood (1, 0, msaa, resolve, ds or a comma list): the default"));
+        Logger::warn(str::format("D9MT: D9MT_TEX_PFV=", name, " not understood (1, 0, msaa, resolve, ds, scale or a comma list): the default"));
       const bool beforeApple10 = !MTLDevice_supportsFamily(device, GpuFamilyApple10);
       const uint32_t set = MtlPfvImages::effective(setting, beforeApple10);
       const std::string mode = setting != MtlPfvImages::Default
@@ -99,7 +99,10 @@ namespace dxvk::backend {
         add(MtlPfvImages::MsaaDepth,    "MSAA depth-stencil");
         add(MtlPfvImages::ResolveColor, "colour resolve");
         add(MtlPfvImages::ResolveDepth, "depth-stencil resolve");
-        line = str::format("D9MT: PixelFormatView on block-compressed textures and ", what,
+        add(MtlPfvImages::SceneScale,   "scene-scaled");
+        // "only on block-compressed textures": log readers take it as compression on for the rest
+        line = str::format("D9MT: PixelFormatView ", set == MtlPfvImages::SceneScale ? "only " : "",
+          "on block-compressed textures and ", what,
           " images (", mode, "): no lossless compression on those");
       }
       return set;
@@ -123,10 +126,12 @@ namespace dxvk::backend {
       // with or without a swizzle, none of which needs the option
       // (MTLTextureUsage.pixelFormatView). Block-compressed formats keep it:
       // they are never losslessly compressed anyway (ColorFill no longer
-      // views them, #14). MSAA images and resolve images get it per pfvImages.
+      // views them, #14). MSAA, resolve and scene-scaled images get it per
+      // pfvImages.
       const uint32_t flags = lookupFormatInfo(info.format)->flags;
       const bool view = MtlPfvImages::wants(pfv, (flags & MtlFormatFlagCompressed) != 0u,
-        (flags & (MtlFormatFlagDepth | MtlFormatFlagStencil)) != 0u, info.sampleCount, info.resolveTarget);
+        (flags & (MtlFormatFlagDepth | MtlFormatFlagStencil)) != 0u, info.sampleCount, info.resolveTarget,
+        info.sceneScaled);
       if (view)
         result |= WMTTextureUsagePixelFormatView;
       return result;
