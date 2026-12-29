@@ -104,7 +104,7 @@ Local changes:
          command buffer + argument table + residency set + MTL4Compiler PSO +
          a real render pass encoding one draw, commit, and shared-event
          completion wait.
-      #5 unix calls 201..223:
+      #5 unix calls 201..224:
            201, 211, 213  present a drawable: at once, after a minimum duration,
                           tracked in a present stream
            212, 215       a view's visibility and present state
@@ -120,3 +120,4 @@ Local changes:
            220, 221       the overlay: its pipeline, the drawable's scale
            222            flush the PSO archive and the AIR cache's log
            223            the thermal state and Low Power Mode
+           224            how many compilers the PSO archives' builds share

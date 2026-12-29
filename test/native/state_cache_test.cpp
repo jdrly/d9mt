@@ -1176,12 +1176,19 @@ static void testResolveConfig() {
   CHECK(resolve(c, reason) && !c.shaderStore);
   unsetenv("D9MT_STATE_CACHE_SHADER_STORE");
 
-  // Offline prewarm: only exactly 1. It builds with every thread, whatever else is set.
+  // The offline prewarm's threads and Metal compilers, at most 4 threads to a compiler.
+  struct Pool { uint32_t cpus, threads, compilers; };
+  for (const Pool& p : { Pool { 0u, 4u, 1u }, Pool { 4u, 4u, 1u }, Pool { 8u, 8u, 2u }, Pool { 10u, 10u, 3u },
+                         Pool { 14u, 14u, 4u }, Pool { 16u, 16u, 4u }, Pool { 18u, 16u, 4u }, Pool { 32u, 16u, 4u } })
+    CHECK(offlinePrewarmThreads(p.cpus) == p.threads && offlineCompilers(p.threads) == p.compilers);
+
+  // Offline prewarm: only exactly 1. It builds with all of its threads, whatever else is set.
   CHECK(!c.offline);
   setenv("D9MT_STATE_CACHE_OFFLINE", "1", 1);
   setenv("D9MT_STATE_CACHE_THREADS", "0", 1);
   setenv("D9MT_STATE_CACHE_SHADER_STORE", "1", 1);
-  CHECK(resolve(c, reason) && c.offline && c.threads == 4u && c.eagerPrewarm && !c.shaderStore);
+  CHECK(resolve(c, reason) && c.offline && c.eagerPrewarm && !c.shaderStore);
+  CHECK(c.threads == offlinePrewarmThreads(c.cpus));
   setenv("D9MT_STATE_CACHE_OFFLINE", "0", 1);
   CHECK(resolve(c, reason) && !c.offline && c.threads == 0u && c.shaderStore);
   unsetenv("D9MT_STATE_CACHE_OFFLINE");
@@ -3871,7 +3878,7 @@ static std::map<std::string, std::vector<uint8_t>> folder(const std::string& dir
 }
 
 static MtlStateCacheConfig offlineConfig(const std::string& dir) {
-  MtlStateCacheConfig cfg = configFor(dir, 4u);
+  MtlStateCacheConfig cfg = configFor(dir, MaxOfflineThreads);
   cfg.offline = true;
   cfg.eagerPrewarm = true;
   return cfg;

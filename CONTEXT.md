@@ -176,7 +176,8 @@ in one partition per OS build, GPU, effective AIR identity and AIR target
 ([configuration](docs/configuration.md#environment-variables)).
 
 **PSO archive generation**
-One of the bridge's two pairs of a Metal compiler and the serializer that records its pipelines.
+One of the bridge's two pairs of a Metal compiler and the serializer that records its pipelines (an
+offline prewarm has up to four pairs in each).
 Builds use the active one while the other, retired one is written to a PSO archive.
 
 **Metal shader cache**
@@ -262,11 +263,16 @@ number of refreshes (`presentAfterMinimumDuration`); otherwise it is a plain tim
 _Avoid_: “FPS limiter” for d9mt's cap (SWTOR on Mac's *Frame Rate Limit* is the setting that
 turns it on); DXVK's `d3d9.maxFrameRate` is the **DXVK limiter**.
 
+**Even hand-out**
+On the `swtor` app profile, with vsync and a full queue, Present's early returns are held until about
+one refresh after the last one, so the game's clock steps as evenly as its frames appear on screen
+(`driver/d3d9/d3d9_present_pacing.h`).
+
 **Background throttle**
 `D9MT_BG_FPS` / `D9MT_BG_FPS_MINIMIZED`: while the window is hidden or minimized, d9mt skips the
-presents and Present sleeps to this rate (default 30 / 10 fps); for the first second after the
+presents and Present sleeps to this rate (default 30 / 10 fps, `swtor` 10 / 10); for the first second after the
 window disappears, or while there is no drawable, it paces to the display rate instead. Hidden for
-longer, it takes one system sleep per frame, without the sleeper's spin
+longer, or on `swtor` minimized, it takes one system sleep per frame, without the sleeper's spin
 (`driver/d3d9/d3d9_swapchain.cpp`; [configuration](docs/configuration.md#environment-variables)).
 
 **Sleeper**

@@ -264,6 +264,17 @@ namespace dxvk::statecache {
     return threads < 4u ? 1u : threads / 2u;
   }
 
+  /// Offline prewarm (docs/prewarm-host.md): no game runs, so it takes the whole Mac. cpus 0 = unknown.
+  constexpr uint32_t MaxOfflineThreads = 16u;
+  constexpr uint32_t offlinePrewarmThreads(uint32_t cpus) {
+    return !cpus ? 4u : cpus < MaxOfflineThreads ? cpus : MaxOfflineThreads;
+  }
+
+  /// Metal compilers for that many threads: one stops scaling near 8 builds at once.
+  constexpr uint32_t offlineCompilers(uint32_t threads) {
+    return (threads + 3u) / 4u;
+  }
+
   /// A shader a pipeline needs: stage (0 = VS, 1 = PS), origin, SHA-1.
   struct ShaderRef {
     uint8_t stage  = 0u;

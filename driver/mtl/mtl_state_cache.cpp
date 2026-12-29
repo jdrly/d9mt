@@ -715,7 +715,7 @@ namespace dxvk {
 
     if ((config.offline = getEnv("D9MT_STATE_CACHE_OFFLINE") == "1")) {
       // Nothing to yield to, and a session that never builds would never end.
-      config.threads      = MaxPrewarmThreads;
+      config.threads      = offlinePrewarmThreads(config.cpus);
       config.eagerPrewarm = true;
       config.shaderStore  = false;
     }
@@ -787,7 +787,7 @@ namespace dxvk {
 
   MtlStateCache::MtlStateCache(MtlStateCacheBackend* pBackend, const MtlStateCacheConfig& config)
   : m_backend(pBackend), m_config(config) {
-    m_config.threads = std::min(m_config.threads, MaxPrewarmThreads);
+    m_config.threads = std::min(m_config.threads, m_config.offline ? MaxOfflineThreads : MaxPrewarmThreads);
     m_storeOn.store(m_config.shaderStore && m_config.shaderOptions.size() <= MaxShaderOptionBytes);
 
     m_writer = dxvk::thread([this] { writerMain(); });
@@ -795,7 +795,8 @@ namespace dxvk {
 
     for (uint32_t i = 0u; i < m_config.threads; i++) {
       m_prewarmThreads.emplace_back([this, i] { prewarmMain(i); });
-      m_prewarmThreads.back().set_priority(ThreadPriority::Lowest);
+      if (!m_config.offline)
+        m_prewarmThreads.back().set_priority(ThreadPriority::Lowest);
     }
   }
 

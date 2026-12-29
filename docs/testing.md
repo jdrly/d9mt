@@ -218,7 +218,8 @@ on scratch caches, without Wine. Its header lists the cases and `OLD_BRIDGE`.
 (`bridge/tests/pso_health_test.c`). On a Mac, run `D9MT_PSO_HEALTH=1 scripts/test-compile-mt.sh`
 and compare the cold and warm [archive reports](configuration.md#pso-archive-diagnostics).
 It also runs `test/native/pso_rotation_test.cpp`, the swap between the two PSO archive
-generations (`bridge/unix/pso_rotation.h`), under ASan/UBSan and ThreadSanitizer.
+generations (`bridge/unix/pso_rotation.h`), with one compiler and with four, under ASan/UBSan and
+ThreadSanitizer.
 
 `scripts/test-pso-partition.sh` (after `scripts/build-bridge.sh`; no Wine) checks the
 PSO archives' partition, `os-<build>-<gpu>-c<identity>-t<T>`: which directory a start

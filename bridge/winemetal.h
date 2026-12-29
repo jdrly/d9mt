@@ -1094,6 +1094,9 @@ enum D9MTPower : uint32_t {
   D9MTPowerLowPowerMode = 0x100, /* macOS's Low Power Mode is on */
 };
 WINEMETAL_API uint32_t D9MT_powerState(void);
+/* Pipeline builds share `count` Metal compilers (1 to 4, 1 without this call) while they are captured
+ * for the PSO archives. Only before the process's first MTLDevice_newMTL4Compiler. */
+WINEMETAL_API void D9MT_setPsoCompilers(uint32_t count);
 WINEMETAL_API void MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count,
                                                 struct WMTOverlayTiming *timing);
 WINEMETAL_API void MTL4CommandQueue_commit(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count);

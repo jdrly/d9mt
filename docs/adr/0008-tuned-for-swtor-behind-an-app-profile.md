@@ -129,7 +129,15 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   went unread. The one risk is a game that then reads such a copy later: it gets the source's
   current contents, a warning is logged and copies are made at once for the rest of the session. It
   is off where a draw may be dropped while its shaders compile, since what a draw samples must be
-  known.
+  known;
+- `evenHandOut`: with a full queue at 120 Hz, drawables come back in pairs and Present returned
+  3.8 and 13.3 ms apart in turn while every frame was on screen for one refresh. The game moves the
+  world by that time. An early return is held until 0.98 of a refresh after the last one (`HandOut`,
+  `driver/d3d9/d3d9_present_pacing.h`), only while the frame latency wait shows that the queue is full;
+- `lowHzLatencyOne`: one frame in flight instead of two on a display of up to 75 Hz, which takes one
+  refresh (16.7 ms at 60 Hz) off the time from input to screen. `d3d9.maxFrameLatency` wins over it;
+- `slowBackground`: a hidden window runs at 10 fps, as a minimized one does, and neither spins at the
+  end of its sleep. `D9MT_BG_FPS` wins over it.
 
 ### Update as of 2026-12-23
 

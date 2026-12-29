@@ -124,7 +124,7 @@ namespace dxvk {
    *  - announce(): the thread creating shaders (D3D9 app thread)
    *  - record():   the render (CS) thread only; no allocation, no lock, no IO
    *  - one writer thread: load, record intake, merge and atomic writes
-   *  - prewarm threads (lowest priority): function and PSO builds; they
+   *  - prewarm threads (lowest priority, normal offline): function and PSO builds; they
    *    yield while urgent compiles are queued or the render thread waits
    *    (with eagerPrewarm on more than 8 cores, only part of them for the latter)
    */
@@ -363,8 +363,8 @@ namespace dxvk {
       std::atomic<bool>            boosted = { false };
       void*                        handle  = nullptr;   // Win32 thread handle
     };
-    static constexpr uint32_t MaxPrewarmThreads = 4u;
-    PrewarmSlot                   m_slots[MaxPrewarmThreads];
+    static constexpr uint32_t MaxPrewarmThreads = 4u;   // beside a game
+    PrewarmSlot                   m_slots[statecache::MaxOfflineThreads];
     uint32_t                      m_lastIntake = 0u;    // writer: records drained last time
 
     dxvk::thread              m_writer;

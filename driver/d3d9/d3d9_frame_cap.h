@@ -28,8 +28,8 @@
 // lateness made up by the later, shorter ones. The spin covers what the last piece recently
 // overslept, at least D9MT_FPS_CAP_SPIN_US (default 200 us), at most 4 ms. DXVK's limiter
 // (util_sleep.h) learns its spin the same way, from one sleep per wait. The background throttle
-// (D9MT_BG_FPS) sleeps as the cap does, but once the window has been hidden for a second it takes
-// one system sleep and no spin (sleepOnce): nobody sees that frame. A Sleeper is per thread
+// (D9MT_BG_FPS) sleeps as the cap does, but once the window has been hidden for a second, or is
+// minimized with slowBackground, it takes one system sleep and no spin (sleepOnce): nobody sees that frame. A Sleeper is per thread
 // (threadSleeper): Present may run on several threads of a multithreaded device at once, and it
 // sleeps outside the device lock.
 //

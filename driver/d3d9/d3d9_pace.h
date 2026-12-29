@@ -22,9 +22,9 @@
 //            on it; one that begins inside another thread's isn't counted, even after that
 //            one leaves. min / avg / max ms. From one calling thread: that thread's d9mt time
 //   wait     per frame, average: blocked time on this device from any thread, counted in d9mt
-//            or not (frame latency wait, the CS thread, the GPU, staging throttle, the hidden
-//            window's sleep, the D9MT_FPS_CAP sleep, the DXVK limiter's sleep but not its
-//            busy-wait), ms
+//            or not (frame latency wait and the even hand-out's hold, the CS thread, the GPU,
+//            staging throttle, the hidden window's sleep, the D9MT_FPS_CAP sleep, the DXVK
+//            limiter's sleep but not its busy-wait), ms
 //   game     per frame: the frame minus d9mt (the game's own work and waits): min / avg / max ms
 //   cpu      GetThreadTimes(GetCurrentThread()) on the Present thread (user + kernel), ms per
 //            second; on Wine for macOS that is the whole process's CPU time, every thread

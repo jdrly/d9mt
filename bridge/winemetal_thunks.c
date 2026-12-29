@@ -1099,3 +1099,9 @@ D9MT_powerState(void) {
   UNIX_CALL(223, &params);
   return (uint32_t)params.state;
 }
+
+WINEMETAL_API void
+D9MT_setPsoCompilers(uint32_t count) {
+  struct unixcall_pso_compilers params = { count };
+  UNIX_CALL(224, &params);
+}

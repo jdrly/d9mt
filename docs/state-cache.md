@@ -861,7 +861,7 @@ pipeline in the local PSO cache takes none.
 
 The cache lives in `d3d9.dll` alone. It uses only existing `winemetal` thunks and does its
 file IO through Win32, so it needs no bridge change and leaves the AIR cache valid. Only the
-[offline prewarm](prewarm-host.md) calls a thunk of its own, `D9MT_flushCaches`.
+[offline prewarm](prewarm-host.md) calls thunks of its own, `D9MT_setPsoCompilers` and `D9MT_flushCaches`.
 
 ## 9. Bridge follow-ups worth bundling into the next winemetal.so change
 

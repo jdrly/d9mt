@@ -197,6 +197,9 @@ namespace dxvk::backend {
       return;
     }
     m_queue = WmtQueue::adopt(MTLDevice_newMTL4CommandQueue(m_device.handle()));
+    // docs/prewarm-host.md; before the first compiler is made, which reads it
+    if (env::getEnvVar("D9MT_STATE_CACHE_OFFLINE") == "1")
+      D9MT_setPsoCompilers(statecache::offlineCompilers(statecache::offlinePrewarmThreads(dxvk::thread::hardware_concurrency())));
     m_compiler = WmtCompiler::adopt(MTLDevice_newMTL4Compiler(m_device.handle()));
 
     m_tracker = std::make_unique<SubmissionTracker>(m_device.handle());
