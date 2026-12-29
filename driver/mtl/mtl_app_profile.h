@@ -94,6 +94,10 @@ namespace dxvk {
     // A hidden window runs at 10 fps instead of 30, and a minimized one sleeps once per frame, without
     // a spin, as a hidden one does. swtor: on; swg/generic: off.
     bool slowBackground = false;
+    // Pixel shaders are compiled without Fetch4 (D3DSAMP_MIPMAPLODBIAS = 'GET4'), whose gather and
+    // size queries every texture read otherwise carries behind a run-time check. A game that sets
+    // GET4 then gets a plain sample. swtor: on; swg/generic: off.
+    bool noFetch4 = false;
   };
 
   // The fields' values of an app profile. Swg starts at Generic's defaults; a field changes there
@@ -121,6 +125,7 @@ namespace dxvk {
     p.evenHandOut         = swtor;
     p.lowHzLatencyOne     = swtor;
     p.slowBackground      = swtor;
+    p.noFetch4            = swtor;
     return p;
   }
 
@@ -208,6 +213,7 @@ namespace dxvk {
       { "evenHandOut",               p.evenHandOut },
       { "lowHzLatencyOne",           p.lowHzLatencyOne },
       { "slowBackground",            p.slowBackground },
+      { "noFetch4",                  p.noFetch4 },
     };
     std::string line = "d9mt: app profile fields:";
     const char* separator = " ";

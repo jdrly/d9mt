@@ -130,7 +130,9 @@ Shader identity, which is D3D9-side and stable:
 - **Programmable VS/PS**: `D3D9ShaderModuleKey` = stage + SHA-1(bytecode ‖
   `D3D9ShaderOptions`) (`D3D9DeviceEx::CreateShaderModule`, `d3d9_device.cpp`).
   - It survives d9mt updates unless `D3D9ShaderOptions` itself changes, which
-    would turn every recorded shader into a harmless miss.
+    would turn every recorded shader into a harmless miss. The app profile's
+    `noFetch4` changes the compiled function, not the identity: an entry holds
+    no compiled code, and the prewarm builds it from this session's functions.
 - **PS linkage**: a programmable PS is linked against the bound programmable VS
   (`D3D9DeviceEx::BindProgrammablePixelShaderLinkage`, `d3d9_device.cpp`), or used
   standalone under the fixed-function VS. Its library is

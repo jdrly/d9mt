@@ -194,6 +194,7 @@ values are logged at start: `d9mt: app profile fields: staticBuffersDirect on, i
 | `evenHandOut` | with vsync at every refresh and a full queue, a Present that would return early is held until 0.98 of a refresh after the last return, for 0.8 of a refresh at most. Not with a frame cap or limiter, a hidden window, no drawable, or a refresh rate that is unknown or differs from the window's screen ([`d3d9_present_pacing.h`](../driver/d3d9/d3d9_present_pacing.h)) | off | on | off |
 | `lowHzLatencyOne` | one frame in flight instead of two on a display of up to 75 Hz (known as for `evenHandOut`), unless `d3d9.maxFrameLatency` is set | off | on | off |
 | `slowBackground` | `D9MT_BG_FPS` defaults to 10, and a minimized window takes one system sleep per frame, without a spin | off | on | off |
+| `noFetch4` | pixel shaders are compiled without Fetch4 (`GET4` in `D3DSAMP_MIPMAPLODBIAS`), which otherwise adds a gather and two size queries behind a run-time check to every texture read; a game that sets `GET4` gets a plain sample | off | on | off |
 | `psPrefetch` | a pixel shader's function is made at its creation, not at its first draw | on | off | on |
 | `psIrPrefetch` | a pixel shader's Phase A (SM3 to IR) runs at its creation | on | on | on |
 | `discardDepthAtPresent` | the implicit depth-stencil discarded at `EndScene` and Present, behind a guard | off | on | off |

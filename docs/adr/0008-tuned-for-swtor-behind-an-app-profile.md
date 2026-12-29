@@ -137,7 +137,14 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
 - `lowHzLatencyOne`: one frame in flight instead of two on a display of up to 75 Hz, which takes one
   refresh (16.7 ms at 60 Hz) off the time from input to screen. `d3d9.maxFrameLatency` wins over it;
 - `slowBackground`: a hidden window runs at 10 fps, as a minimized one does, and neither spins at the
-  end of its sleep. `D9MT_BG_FPS` wins over it.
+  end of its sleep. `D9MT_BG_FPS` wins over it;
+- `noFetch4`: pixel shaders are compiled without Fetch4, which SWTOR never turns on (neither its exe
+  nor its renderer DLLs hold the `GET4` code). Every texture read carried a gather and two size queries
+  behind a run-time check, five texture calls instead of two. The field changes the IR, and the AIR
+  cache keys on it, so pixel shaders that sample a texture compile once more under `swtor` and no other
+  entry changes. It stays out of `D3D9ShaderOptions`, whose bytes are in the state cache's shader
+  identity ([`state-cache.md`](../state-cache.md) §2): recorded pipelines keep working and are built
+  from the new functions.
 
 ### Update as of 2026-12-23
 

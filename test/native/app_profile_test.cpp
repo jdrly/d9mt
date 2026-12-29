@@ -192,6 +192,7 @@ int main() {
     CHECK(r.evenHandOut == (r.id == S));
     CHECK(r.lowHzLatencyOne == (r.id == S));
     CHECK(r.slowBackground == (r.id == S));
+    CHECK(r.noFetch4 == (r.id == S));
   }
 
   // The fields' log line.
@@ -201,21 +202,21 @@ int main() {
            " dropUnusedDepthAttachment off, constUploadAlign16 off,"
            " frameFlushPacing off, sceneScale off, foldDepthResolve off, dynamicVertexStride off,"
            " lateDrawableBackpressure off, deferRectClears off, skipUnreadCopy off,"
-           " evenHandOut off, lowHzLatencyOne off, slowBackground off");
+           " evenHandOut off, lowHzLatencyOne off, slowBackground off, noFetch4 off");
   CHECK(appProfileFieldsLine(appProfileFor(G))
         == "d9mt: app profile fields: staticBuffersDirect off, inpassClear off, keepPassOverClearVisit off,"
            " psPrefetch on, psIrPrefetch on, flushCap off, discardDepthAtPresent off,"
            " dropUnusedDepthAttachment off, constUploadAlign16 off,"
            " frameFlushPacing off, sceneScale off, foldDepthResolve off, dynamicVertexStride off,"
            " lateDrawableBackpressure off, deferRectClears off, skipUnreadCopy off,"
-           " evenHandOut off, lowHzLatencyOne off, slowBackground off");
+           " evenHandOut off, lowHzLatencyOne off, slowBackground off, noFetch4 off");
   CHECK(appProfileFieldsLine(appProfileFor(S))
         == "d9mt: app profile fields: staticBuffersDirect on, inpassClear on, keepPassOverClearVisit on,"
            " psPrefetch off, psIrPrefetch on, flushCap on, discardDepthAtPresent on,"
            " dropUnusedDepthAttachment on, constUploadAlign16 on,"
            " frameFlushPacing on, sceneScale on, foldDepthResolve on, dynamicVertexStride on,"
            " lateDrawableBackpressure on, deferRectClears on, skipUnreadCopy on,"
-           " evenHandOut on, lowHzLatencyOne on, slowBackground on");
+           " evenHandOut on, lowHzLatencyOne on, slowBackground on, noFetch4 on");
 
   if (g_fail)
     return 1;

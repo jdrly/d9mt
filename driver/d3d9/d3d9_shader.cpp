@@ -235,7 +235,8 @@ namespace dxvk {
 
     const uint64_t t0 = compile_stats::g_enabled ? compile_stats::nowNs() : 0u;
 
-    m_backend = createD3D9MetalShader(m_name, m_stage, m_options, m_analysis, m_bytecode.data());
+    m_backend = createD3D9MetalShader(m_name, m_stage, m_options, m_analysis, m_bytecode.data(),
+      m_device->appProfile().noFetch4);
 
     if (compile_stats::g_enabled)
       compile_stats::g_phaseA.add(compile_stats::nowNs() - t0);

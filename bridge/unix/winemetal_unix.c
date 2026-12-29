@@ -1989,9 +1989,8 @@ pso_archive_init(id<MTLDevice> device) {
   const char *env = getenv("D9MT_PSO_ARCHIVE_DIR");
   if (env && (!*env || !strcmp(env, "0")))
     return;
-  const char *every = getenv("D9MT_PSO_FLUSH_EVERY");
-  g_pso_rotation.flush_every = (every && atoi(every) > 0 ? (unsigned)atoi(every) : D9MT_PSO_FLUSH_DEFAULT)
-                             * g_pso_rotation.compilers;
+  g_pso_rotation.flush_every = pso_rotation_flush_every(getenv("D9MT_PSO_FLUSH_EVERY"), D9MT_PSO_FLUSH_DEFAULT,
+                                                        g_pso_rotation.compilers);
 
   NSString *base;
   if (env) {

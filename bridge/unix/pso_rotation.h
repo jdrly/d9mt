@@ -1,8 +1,10 @@
 #pragma once
 
+#include <limits.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -42,6 +44,14 @@ struct pso_rotation {
 };
 
 #define PSO_ROTATION_INIT { .mutex = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .compilers = 1u }
+
+/* flush_every for D9MT_PSO_FLUSH_EVERY's value (NULL: unset), which counts per compiler. */
+static inline unsigned
+pso_rotation_flush_every(const char *value, unsigned fallback, unsigned compilers) {
+  const long n = value ? strtol(value, NULL, 10) : 0;
+  const unsigned long every = n > 0 ? (unsigned long)n : fallback, most = UINT_MAX / compilers;
+  return (unsigned)(every < most ? every : most) * compilers;
+}
 
 struct pso_seat {
   unsigned generation, compiler;
