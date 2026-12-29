@@ -28,8 +28,10 @@
 // lateness made up by the later, shorter ones. The spin covers what the last piece recently
 // overslept, at least D9MT_FPS_CAP_SPIN_US (default 200 us), at most 4 ms. DXVK's limiter
 // (util_sleep.h) learns its spin the same way, from one sleep per wait. The background throttle
-// (D9MT_BG_FPS) sleeps as the cap does. A Sleeper is per thread (threadSleeper): Present may run
-// on several threads of a multithreaded device at once, and it sleeps outside the device lock.
+// (D9MT_BG_FPS) sleeps as the cap does, but once the window has been hidden for a second it takes
+// one system sleep and no spin (sleepOnce): nobody sees that frame. A Sleeper is per thread
+// (threadSleeper): Present may run on several threads of a multithreaded device at once, and it
+// sleeps outside the device lock.
 //
 // Header-only, no dependency but util_oversleep.h (the sleep aside), so the plan and the cadence
 // can be unit-tested natively (test/native/frame_cap_test.cpp).
@@ -239,6 +241,14 @@ namespace dxvk::framecap {
 #else
     std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 #endif
+  }
+
+  // One system sleep to a deadline, never a poll. It may end late; the caller's next deadline doesn't
+  // move with it.
+  template<typename SleepNs>
+  void sleepOnce(uint64_t nowNs, uint64_t untilNs, SleepNs sleepNs) {
+    if (nowNs < untilNs)
+      sleepNs(untilNs - nowNs);
   }
 
   // Sleeps to a deadline: the system's sleep in halves, then a spin as long as the last piece

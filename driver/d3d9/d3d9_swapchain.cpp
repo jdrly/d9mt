@@ -286,8 +286,11 @@ namespace dxvk {
       if (until != high_resolution_clock::time_point() || capUntilNs) {
         const bool bg = until != high_resolution_clock::time_point();
         hitch::Scope ss(m_parent->Hitch(), bg ? hitch::BgSleep : hitch::CapSleep);
-        framecap::threadSleeper(frameCapEnv().spinNs).sleepUntil(clockNs(),
-          bg ? clockNs(until) : capUntilNs, [] { return clockNs(); });
+        const uint64_t untilNs = bg ? clockNs(until) : capUntilNs;
+        if (bg && throttle.hidden)
+          framecap::sleepOnce(clockNs(), untilNs, framecap::systemSleep);
+        else
+          framecap::threadSleeper(frameCapEnv().spinNs).sleepUntil(clockNs(), untilNs, [] { return clockNs(); });
       }
     }
 
@@ -442,7 +445,7 @@ namespace dxvk {
       if (s_stallPace && now - m_hiddenSince < std::chrono::seconds(1))
         Throttle = { displayFps, "window not visible (first second)" };
       else
-        Throttle = { s_bgFps, s_bgFps ? "window hidden" : nullptr };
+        Throttle = { s_bgFps, s_bgFps ? "window hidden" : nullptr, true };
     } else {
       m_hiddenSince = high_resolution_clock::time_point();
 
@@ -1052,6 +1055,7 @@ namespace dxvk {
       cParamsH      = uint32_t(m_presentParams.BackBufferHeight),
       cSignal       = m_wctx->frameLatencySignal,
       cMinDuration  = MinDuration,
+      cLatency      = GetActualFrameLatency(),
       cOverlay      = m_overlay,
       cBreak        = std::exchange(m_overlayBreak, false),
       cScreenBreak  = screenBreak
@@ -1088,6 +1092,10 @@ namespace dxvk {
         if (unlikely(cOverlay != nullptr))
           cOverlay->reset();
         ctx->flushCommandList(label, false, rstats::Cause::SubmitDrawable);
+        if (hidden)
+          cPresenter->endSkippedFrames();
+        else
+          cPresenter->boundSkippedFrames(cLatency);
         cSignal->signal(cFrameId);
       };
 
@@ -1153,6 +1161,7 @@ namespace dxvk {
       cDrawable.sync.trace = trace;
       cDrawable.sync.frameBreak = cBreak;
       ctx->synchronizeWsi(cDrawable.sync);
+      cPresenter->endSkippedFrames();
       Logger::debug("D3D9: frame presented");
 
       cSignal->signal(cFrameId);

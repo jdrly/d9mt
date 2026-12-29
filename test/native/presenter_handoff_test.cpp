@@ -2,14 +2,19 @@
 // and the app thread, and of the DELIVERY counts it keeps. The driver's own code runs here:
 // presenter_handoff_extract.py cuts recreate, acquireNextImage, takeDrawable and the acquirer out
 // of mtl_presenter_impl.cpp, and the CS thread's present task out of d3d9_swapchain.cpp. Only the
-// layer, the command context and the presented-time stream are fakes.
+// layer, the command context, the GPU's progress and the presented-time stream are fakes.
+// Every test runs under each app profile; the ones for a slow GPU say what lateDrawableBackpressure
+// changes.
 //   scripts/run-native-tests.sh (ThreadSanitizer)
+#include "../../driver/mtl/mtl_app_profile.h"
 #include "../../driver/mtl/mtl_presenter.h"
 #include "../../driver/mtl/mtl_metalfx.h"
 #include "../../driver/mtl/mtl_render_stats.h"
 #include "../../driver/util/util_exit_trace.h"
 #include "../../driver/util/util_log_limit.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -135,7 +140,57 @@ namespace dxvk {
   struct MtlTextureImpl : MtlTexture { int owned = 0; bool drawable = false; };
   struct MtlTextureViewImpl : MtlTextureView { };
 
+  // ---- the GPU ----
+
+  namespace prof { static std::atomic<uint64_t> g_allocatorWaits = { 0u }; }
+
+  // Runs what is submitted one after the other, each for its `work`. Stopped, it completes nothing,
+  // and waitFor ends as the driver's does when a test parks it: reported, then back to the caller
+  // (submission_abandon_test.cpp has the driver's own).
+  class SubmissionTracker {
+    using Clock = std::chrono::steady_clock;
+  public:
+    std::atomic<bool>     stopped = { false };
+    std::atomic<uint32_t> hangs   = { 0u };
+
+    uint64_t submit(std::chrono::milliseconds work) {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      const auto now = Clock::now();
+      m_done.push_back((m_done.empty() ? now : std::max(now, m_done.back())) + work);
+      return m_done.size();
+    }
+    uint64_t lastSubmittedSerial() { std::lock_guard<std::mutex> lock(m_mutex); return m_done.size(); }
+    uint64_t completedSerial() {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      return stopped ? 0u : uint64_t(std::upper_bound(m_done.begin(), m_done.end(), Clock::now()) - m_done.begin());
+    }
+    uint64_t unfinished() { const uint64_t done = completedSerial(); return lastSubmittedSerial() - done; }
+    void waitFor(uint64_t serial) {
+      if (stopped) {
+        hangs++;
+        return;
+      }
+      Clock::time_point done;
+      { std::lock_guard<std::mutex> lock(m_mutex);
+        done = m_done.at(serial - 1u);
+      }
+      std::this_thread::sleep_until(done);
+    }
+  private:
+    std::mutex                     m_mutex;
+    std::vector<Clock::time_point> m_done;
+  };
+
+  struct Backend {
+    SubmissionTracker tracker;
+    SubmissionTracker& submissions() { return tracker; }
+  };
+
   // ---- the presenter ----
+
+  static AppProfileId g_profile = AppProfileId::Generic;
+
+  #include "presenter_limits.inc"
 
   struct Presenter {
     using Clock = std::chrono::steady_clock;
@@ -152,7 +207,9 @@ namespace dxvk {
     std::atomic<bool> m_screenBreak = { false };
     std::unique_ptr<screen::PresentTrace> m_trace;
     std::unique_ptr<screen::Delivery>     m_delivery = std::make_unique<screen::Delivery>();
-    bool             visible = true;
+    std::atomic<bool> visible = { true };
+    Backend          backend;
+    Backend*         m_backend = &backend;
 
     #include "presenter_handoff.inc"
 
@@ -172,7 +229,10 @@ namespace dxvk {
     bool isVisible() { return visible; }
     void markScreenBreak() { m_screenBreak = true; }
 
-    explicit Presenter(int64_t timeoutUs) { m_acquireTimeoutUs = timeoutUs; }
+    explicit Presenter(int64_t timeoutUs) {
+      m_acquireTimeoutUs = timeoutUs;
+      m_lateBackpressure = appProfileFor(g_profile).lateDrawableBackpressure;
+    }
     ~Presenter() { stopAcquirer(); }
 
     bool parked() { std::lock_guard<dxvk::mutex> lock(m_acqMutex); return m_acqReady; }
@@ -194,14 +254,18 @@ namespace dxvk {
     std::vector<uint32_t> widths;
     std::vector<Record> records;       // of presents the stream hasn't handed out yet
     uint32_t skipFlushes = 0u;
+    SubmissionTracker* gpu = nullptr;
+    std::chrono::milliseconds work = 0ms;   // of each frame on the GPU
 
     void flushCommandList(const char*, bool deferrable, rstats::Cause origin) {
       CHECK(!deferrable && origin == rstats::Cause::SubmitDrawable);
       skipFlushes++;
+      gpu->submit(work);
     }
 
     void synchronizeWsi(MtlPresenterSync sync) {
       serial++;
+      gpu->submit(work);
       if (sync.screenBreak)
         records.push_back({ ++seq, -1.0, -1.0 });
       sync.delivery->presented(sync.screenBreak, sync.frameId, serial);
@@ -235,7 +299,15 @@ namespace dxvk {
   };
 
   struct Overlay { void reset() { } };
-  struct Signal { uint64_t value = 0u; void signal(uint64_t v) { CHECK(v == value + 1u); value = v; } };
+  struct Signal {
+    uint64_t value = 0u, mostUnfinished = 0u;   // the GPU's backlog when a signal was given, at most
+    SubmissionTracker* gpu = nullptr;
+    void signal(uint64_t v) {
+      CHECK(v == value + 1u);
+      value = v;
+      mostUnfinished = std::max(mostUnfinished, gpu->unfinished());
+    }
+  };
 
   template<typename... Args> static void DumpBackbufferIfRequested(Args&&...) { }
   template<typename... Args> static void traceFx(Args&&...) { }
@@ -249,7 +321,7 @@ namespace dxvk {
     Rc<MtlTextureView> srcView;          // the back buffer, and the part of it to present
     struct { int32_t left, top, right, bottom; } cSrcRect = { 0, 0, 100, 100 };
 
-    explicit Run(int64_t timeoutUs) : presenter(timeoutUs) { }
+    explicit Run(int64_t timeoutUs) : presenter(timeoutUs) { context.gpu = signal.gpu = &presenter.backend.tracker; }
 
     // The driver's present task for the next frame; true if it presented.
     bool frame() {
@@ -261,7 +333,7 @@ namespace dxvk {
       const Rc<MtlTexture> cSrcImage, cResolveImage;
       const Rc<MtlTextureView> cSrcView = srcView, cResolveView;
       const int cDevice = 0;
-      const uint32_t cParamsW = 100u, cParamsH = 100u;
+      const uint32_t cParamsW = 100u, cParamsH = 100u, cLatency = 2u;
       const bool cManaged = false, cBreak = false, cScreenBreak = false;
       const bool cFullFrame = !srcView || (!cSrcRect.left && !cSrcRect.top
         && uint32_t(cSrcRect.right) == srcView->image->extent.width
@@ -530,7 +602,146 @@ static void testRaces() {
   CHECK(layer::liveCount() == 0u);
 }
 
-int main() {
+// ---- a GPU slower than the display ----
+
+static bool backpressure() { return appProfileFor(g_profile).lateDrawableBackpressure; }
+
+// The shortest time, in ms, one skipped frame took in three tries: a busy machine only adds to it.
+template<typename Setup>
+static double skipMs(Setup setup) {
+  double best = 1e9;
+  for (int i = 0; i < 3; i++) {
+    layer::reset();
+    Run run(50000);
+    std::thread other = setup(run);
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!run.frame());
+    best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    if (other.joinable())
+      other.join();
+    layer::answer(true, 2u);                   // for the requests the destructor waits out
+  }
+  return best;
+}
+
+// The frame before takes 80 ms on the GPU, and its drawable comes back with it.
+static void testSlowGpu() {
+  for (int i = 0; i < 3; i++) {
+    layer::reset();
+    Run run(50000);
+    auto& gpu = run.presenter.backend.tracker;
+    const uint64_t before = gpu.submit(80ms);
+    std::thread display([&] { gpu.waitFor(before); layer::answer(true); });
+    const bool presented = run.frame();
+    display.join();
+    CHECK(run.presenter.isDrawableStalled() == !presented);
+    if (presented == backpressure())
+      return;
+  }
+  CHECK(!"the frame on the slow GPU");
+}
+
+// How long a frame without a drawable waits, by what the GPU does meanwhile.
+static void testWaitEnds() {
+  const auto nothing = [] (Run&) { return std::thread(); };
+  double ms = skipMs(nothing);                 // the GPU is done: the WindowServer's fault
+  std::printf("%s, no drawable: GPU idle %.0f ms", appProfileName(g_profile), ms);
+  CHECK(ms >= 50.0 && ms < 90.0);
+
+  ms = skipMs([] (Run& run) {                  // it works on
+    for (int i = 0; i < 40; i++)
+      run.presenter.backend.tracker.submit(10ms);
+    return std::thread();
+  });
+  std::printf(", busy %.0f ms", ms);
+  CHECK(backpressure() ? ms >= 150.0 && ms < 200.0 : ms >= 50.0 && ms < 90.0);
+
+  ms = skipMs([] (Run& run) {                  // it stopped
+    run.presenter.backend.tracker.submit(1ms);
+    run.presenter.backend.tracker.stopped = true;
+    return std::thread();
+  });
+  std::printf(", stopped %.0f ms", ms);
+  CHECK(backpressure() ? ms >= 100.0 && ms < 140.0 : ms >= 50.0 && ms < 90.0);
+
+  const auto busyAnd = [] (auto then) {
+    return [then] (Run& run) {
+      for (int i = 0; i < 40; i++)
+        run.presenter.backend.tracker.submit(10ms);
+      return std::thread([&run, then] { std::this_thread::sleep_for(70ms); then(run); });
+    };
+  };
+  ms = skipMs(busyAnd([] (Run& run) { run.presenter.visible = false; }));
+  std::printf(", hidden %.0f ms", ms);
+  CHECK(ms < 120.0);
+  ms = skipMs(busyAnd([] (Run& run) { run.presenter.resize(200u); }));
+  std::printf(", recreated %.0f ms\n", ms);
+  CHECK(ms < 120.0);
+}
+
+// No drawable at all, and a GPU that takes 20 ms for each frame: the skipped frames it still has to
+// render when each latency signal is given.
+static void testSkippedFramesBounded() {
+  layer::reset();
+  Run run(1000);
+  run.context.work = 20ms;
+  for (int i = 0; i < 12; i++)
+    CHECK(!run.frame());
+  const uint64_t most = run.signal.mostUnfinished;
+  std::printf("%s, skipped frames unfinished: %llu\n", appProfileName(g_profile), (unsigned long long)most);
+  CHECK(backpressure() ? most <= 2u : most >= 6u);
+  layer::answer(true);
+}
+
+// A presented frame, a hidden one and a recreate each start a new run: the next two skips wait for
+// nothing. A stopped GPU ends in the tracker's hang report, not in a wait here.
+static void testRunsAndHang() {
+  layer::reset();
+  Run run(1000);
+  auto& gpu = run.presenter.backend.tracker;
+  gpu.submit(0ms);
+  gpu.stopped = true;
+  auto skips = [&] (uint32_t n) { for (uint32_t i = 0u; i < n; i++) CHECK(!run.frame()); };
+  skips(2u);
+  CHECK(gpu.hangs == 0u);
+  run.presenter.visible = false;
+  skips(1u);
+  run.presenter.visible = true;
+  skips(2u);
+  CHECK(gpu.hangs == 0u);
+  run.presenter.resize(200u);
+  skips(2u);
+  CHECK(gpu.hangs == 0u);
+  layer::answer(true);
+  CHECK(run.presenter.waitParked() && run.frame());
+  skips(2u);
+  CHECK(gpu.hangs == 0u);
+  skips(1u);
+  CHECK(gpu.hangs == (backpressure() ? 1u : 0u));
+  layer::answer(true);
+}
+
+// A drawable that arrived during a stall stays parked while the window is hidden, and the first
+// frame after the return presents it.
+static void testReturnWithParked() {
+  layer::reset();
+  Run run(1000);
+  CHECK(!run.frame());
+  layer::answer(true);
+  CHECK(run.presenter.waitParked());
+  run.presenter.visible = false;
+  CHECK(!run.frame() && !run.frame());
+  run.presenter.visible = true;
+  CHECK(run.frame());
+  CHECK(layer::callCount() == 1u && !run.presenter.isDrawableStalled());
+}
+
+static void testAll() {
+  testSlowGpu();
+  testWaitEnds();
+  testSkippedFramesBounded();
+  testRunsAndHang();
+  testReturnWithParked();
   testStraddle();
   testEmpty();
   testRecreateWhileWaiting();
@@ -540,6 +751,14 @@ int main() {
   testSourceRect();
   testSuppressedLogs();
   testRaces();
+}
+
+int main() {
+  for (AppProfileId id : { AppProfileId::Generic, AppProfileId::Swg, AppProfileId::Swtor }) {
+    g_profile = id;
+    CHECK(backpressure() == (id == AppProfileId::Swtor));
+    testAll();
+  }
   std::printf("%s (%d failures)\n", g_fail ? "FAILED" : "ok", g_fail);
   return g_fail ? 1 : 0;
 }

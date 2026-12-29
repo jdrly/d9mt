@@ -71,6 +71,11 @@ namespace dxvk {
     // so draws that differ only in it share one PSO and one state cache entry (psoDynamicStride,
     // mtl_pso_key.h). swtor: on; swg/generic: off.
     bool dynamicVertexStride = false;
+    // A frame whose drawable is late waits for the GPU: on past the drawable timeout while the GPU
+    // works through what was submitted, and before its latency signal once as many skipped frames as
+    // the frame latency are unfinished (MtlPresenter::boundSkippedFrames). Off, skipped frames pile up
+    // on a GPU that is slower than the display. swtor: on; swg/generic: off.
+    bool lateDrawableBackpressure = false;
   };
 
   // The fields' values of an app profile. Swg starts at Generic's defaults; a field changes there
@@ -92,6 +97,7 @@ namespace dxvk {
     p.foldDepthResolve    = swtor;
     p.constUploadAlign16  = swtor;
     p.dynamicVertexStride = swtor;
+    p.lateDrawableBackpressure = swtor;
     return p;
   }
 
@@ -173,6 +179,7 @@ namespace dxvk {
       { "sceneScale",                p.sceneScale },
       { "foldDepthResolve",          p.foldDepthResolve },
       { "dynamicVertexStride",       p.dynamicVertexStride },
+      { "lateDrawableBackpressure",  p.lateDrawableBackpressure },
     };
     std::string line = "d9mt: app profile fields:";
     const char* separator = " ";

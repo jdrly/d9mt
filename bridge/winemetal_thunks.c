@@ -1092,3 +1092,10 @@ D9MT_flushCaches(void) {
   UNIX_CALL(222, &params);
   return (uint32_t)params.flushed;
 }
+
+WINEMETAL_API uint32_t
+D9MT_powerState(void) {
+  struct unixcall_power_state params = { 0 };
+  UNIX_CALL(223, &params);
+  return (uint32_t)params.state;
+}

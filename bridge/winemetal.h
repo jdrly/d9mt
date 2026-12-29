@@ -1089,6 +1089,11 @@ enum D9MTFlushed : uint32_t {
 };
 /* Blocks. Returns D9MTFlushed bits; one is missing when its cache is off or couldn't be written. */
 WINEMETAL_API uint32_t D9MT_flushCaches(void);
+enum D9MTPower : uint32_t {
+  D9MTPowerThermalMask = 0xff,   /* NSProcessInfoThermalState: 0 nominal, 1 fair, 2 serious, 3 critical */
+  D9MTPowerLowPowerMode = 0x100, /* macOS's Low Power Mode is on */
+};
+WINEMETAL_API uint32_t D9MT_powerState(void);
 WINEMETAL_API void MTL4CommandQueue_commitTimed(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count,
                                                 struct WMTOverlayTiming *timing);
 WINEMETAL_API void MTL4CommandQueue_commit(obj_handle_t queue, const obj_handle_t *cmdbufs, uint64_t count);
