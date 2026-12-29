@@ -1,5 +1,6 @@
 
-BasedOnStyle: InheritParentConfig
+BasedOnStyle: LLVM
+SortIncludes: false
 DisableFormat: false
 
 AlignConsecutiveBitFields: true

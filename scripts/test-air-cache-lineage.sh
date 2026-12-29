@@ -257,7 +257,7 @@ time.sleep(8)
 db.execute('ROLLBACK')
 EOF
   holder=$!
-  for i in $(seq 1 50); do [ -f "$WORK/busy.ready" ] && break; sleep 0.1; done
+  for _ in $(seq 1 50); do [ -f "$WORK/busy.ready" ] && break; sleep 0.1; done
   run busy "$SO" "$C/busy" host
   wait "$holder"
   dump "$C/busy/air-cache.sqlite3" > "$WORK/busy.rows"

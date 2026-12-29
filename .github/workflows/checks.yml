@@ -80,8 +80,7 @@ jobs:
           printf '%s\n' "docs_only=$docs_only" "perf_abba=$perf_abba" >> "$GITHUB_OUTPUT"
           echo "PR docs_only=$docs_only perf_abba=$perf_abba (${#files[@]} changed files)"
 
-      # No shellcheck over scripts/ yet: the tree has 17 warnings under `shellcheck -S warning`
-      # (0.11.0, 2026-11-12). actionlint runs shellcheck on the run blocks below.
+      # actionlint runs the image's shellcheck on the run blocks.
       - name: actionlint
         run: |
           v=1.7.12
@@ -91,6 +90,16 @@ jobs:
           echo "$sha  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c --quiet
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color .github/workflows/*.yml .depot/workflows/*.yml
+
+      - name: shellcheck
+        run: |
+          v=0.11.0
+          sha=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+          curl -fsSL -o "$RUNNER_TEMP/shellcheck.txz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v$v/shellcheck-v$v.linux.x86_64.tar.xz"
+          echo "$sha  $RUNNER_TEMP/shellcheck.txz" | sha256sum -c --quiet
+          tar -xJf "$RUNNER_TEMP/shellcheck.txz" -C "$RUNNER_TEMP" --strip-components 1 "shellcheck-v$v/shellcheck"
+          git ls-files -z '*.sh' | xargs -0 "$RUNNER_TEMP/shellcheck" -x -S warning
 
       - name: Environment switches
         run: python3 -I scripts/check-switches.py && python3 -I scripts/test-check-switches.py
@@ -654,6 +663,8 @@ jobs:
   # says whether the tests that need a GPU (and later the hash suite under Wine) could run here.
   # A part of the probe that crashes is reported with its exit status and doesn't fail the job.
   metal-probe-xcode-27:
+    needs: lint
+    if: needs.lint.outputs.docs_only != 'true'
     # The ruleset on main requires both probes' check names, so they don't follow the runner label.
     name: metal-probe (xcode-27)
     runs-on: xcode-27
@@ -698,8 +709,8 @@ jobs:
 
   # One check that stands for all of them, so a ruleset can require it alone. It always runs and
   # fails unless every job succeeded, with two exceptions: a docs-only pull request skips the jobs
-  # that build and test, and lint's own verdict says whether this is one; and only a run by hand
-  # starts the jobs on paid runners.
+  # that build, test and probe, and lint's own verdict says whether this is one; and only a run by
+  # hand starts the jobs on paid runners.
   gate:
     needs: [lint, linux-tests, driver-linux, build, metallib-load, metal-probe-xcode-27, metal-probe-macos-26]
     if: always()
@@ -714,7 +725,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
           jq -e '
             (.lint.result == "success" and .lint.outputs.docs_only == "true") as $docs
-            | (if $docs then ["linux-tests", "driver-linux", "build"] else [] end
+            | (if $docs then ["linux-tests", "driver-linux", "build", "metal-probe-xcode-27"] else [] end
                + if env.BY_HAND == "true" then [] else ["metallib-load", "metal-probe-macos-26"] end) as $skippable
             | length == 7 and all(to_entries[];
                 .value.result == "success"

@@ -344,10 +344,9 @@ and `metal-probe (macos-26)`: their NoMac VMs cost money, and every other run re
 skipped, which `main`'s ruleset accepts. A pull request keeps one run per branch; every commit on `main` gets a run of
 its own that a later push doesn't cancel. Its jobs:
 
-- `lint` runs actionlint over the workflows, Depot's included, `scripts/check-switches.py` and its
-  test, and classifies pull requests for docs-only changes (`*.md`, `docs/`, `LICENSE*`,
-  `THIRD_PARTY_NOTICES*`, `.gitignore`). `shellcheck` over `scripts/` isn't part of it yet: the tree
-  has 17 warnings under `shellcheck -S warning`.
+- `lint` runs actionlint over the workflows, Depot's included, `shellcheck -x -S warning` (0.11.0)
+  over every tracked `*.sh`, and `scripts/check-switches.py` and its test. It also classifies pull
+  requests for docs-only changes (`*.md`, `docs/`, `LICENSE*`, `THIRD_PARTY_NOTICES*`, `.gitignore`).
 - `linux-tests` runs on `ubuntu-24.04` everything that needs no Apple tool, no Wine and no GPU,
   with clang: `scripts/run-native-tests.sh`, then `scripts/run-test-scripts.sh portable` and
   `scripts/run-test-scripts.sh build-jobs` (`test-build-jobs.sh`).
@@ -409,8 +408,9 @@ its own that a later push doesn't cancel. Its jobs:
 - `metal-probe` prints what the runner's Metal device can do into the job summary, on
   `xcode-27` and, by hand only, on `nomac` (its check keeps the name `metal-probe (macos-26)`).
 - `gate` always runs and passes only when every other job succeeded, so a ruleset can require it
-  alone. A docs-only pull request skips `linux-tests`, `driver-linux` and `build`, and `gate` accepts
-  that skip when `lint` says the pull request is one. It accepts the two skipped NoMac jobs in
+  alone. A docs-only pull request skips `linux-tests`, `driver-linux`, `build` and
+  `metal-probe (xcode-27)`, and `gate` accepts that skip when `lint` says the pull request is one.
+  It accepts the two skipped NoMac jobs in
   every run that wasn't started by hand.
 
 The `arm64 builds` workflow (`.depot/workflows/arm64-builds.yml`) runs on Depot CI, by hand only,

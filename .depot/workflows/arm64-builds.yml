@@ -331,7 +331,7 @@ jobs:
 
   publish-arm64:
     needs: [arm64-pe, arm64-bridge]
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    if: inputs.publish == true && github.ref == 'refs/heads/main'
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
     permissions:

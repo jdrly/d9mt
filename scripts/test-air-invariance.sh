@@ -89,7 +89,7 @@ nvs=0
 for bin in "$V2"/air/tests/bin/*.bin; do
   name="$(basename "$bin" .bin)"
   tok=$(od -An -tx4 -N4 "$bin" | tr -d ' ')
-  stage=ps; case "$tok" in fffe*) stage=vs; nvs=$((nvs+1));; esac
+  stage='ps'; case "$tok" in fffe*) stage=vs; nvs=$((nvs+1));; esac
   ok=1; detail=""
   for os in 26 27; do
     for m in "${MODES[@]}"; do

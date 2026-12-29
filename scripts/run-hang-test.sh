@@ -24,7 +24,7 @@
 set -uo pipefail
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ENGINE:?set ENGINE to a Wine engine root (bin/wine, bin/wineserver)}"
-ARCH=x64 DLL= FRAMES=600 TIMEOUT=90 RUNS=3
+ARCH=x64 DLL='' FRAMES=600 TIMEOUT=90 RUNS=3
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
