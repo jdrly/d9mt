@@ -12,12 +12,17 @@ namespace dxvk {
   // flickering lines on an M4 (Apple9); D9MT_TEX_PFV=1 (every image) removed them. On GPUs
   // before Apple10 (M1-M4) those images get PixelFormatView by default. The M5 (Apple10) has
   // new compression hardware, shows nothing, and keeps compression.
+  //
+  // Scene-scaled images, which MetalFX upscales (D9MT_SCENE_SCALE), showed flat magenta 16x16
+  // tiles on an M5 Max; D9MT_TEX_PFV=1 removed them. They get PixelFormatView by default on
+  // every GPU.
   namespace MtlPfvImages {
     constexpr uint32_t MsaaColor    = 1u << 0;  // colour images with sampleCount > 1
     constexpr uint32_t MsaaDepth    = 1u << 1;  // depth-stencil images with sampleCount > 1
     constexpr uint32_t ResolveColor = 1u << 2;  // colour images only MSAA resolves write
     constexpr uint32_t ResolveDepth = 1u << 3;  // depth-stencil images only MSAA resolves write
     constexpr uint32_t Every        = 1u << 4;  // every image (D9MT_TEX_PFV=1)
+    constexpr uint32_t SceneScale   = 1u << 5;  // scene-scaled colour and depth-stencil images
     constexpr uint32_t Msaa         = MsaaColor | MsaaDepth;
     constexpr uint32_t Resolve      = ResolveColor | ResolveDepth;
     constexpr uint32_t Depth        = MsaaDepth | ResolveDepth;
@@ -27,7 +32,7 @@ namespace dxvk {
     //   unset or empty: Default
     //   a value starting with 1: Every (as before #18)
     //   0: none, on every GPU
-    //   msaa, resolve, ds, or a comma list of them: those sets, on every GPU
+    //   msaa, resolve, ds, scale, or a comma list of them: those sets, on every GPU
     // Anything else is Default with understood = false.
     inline uint32_t parse(const std::string& value, bool& understood) {
       understood = true;
@@ -49,6 +54,8 @@ namespace dxvk {
           set |= Resolve;
         else if (part == "ds")
           set |= Depth;
+        else if (part == "scale")
+          set |= SceneScale;
         else {
           understood = false;
           return Default;
@@ -62,13 +69,15 @@ namespace dxvk {
     inline uint32_t effective(uint32_t setting, bool beforeApple10) {
       if (setting != Default)
         return setting;
-      return beforeApple10 ? Msaa | Resolve : 0u;
+      return beforeApple10 ? Msaa | Resolve | SceneScale : SceneScale;
     }
 
     // Does an image get PixelFormatView?
     inline bool wants(uint32_t pfv, bool blockCompressed, bool depth,
-                      uint32_t sampleCount, bool resolveTarget) {
+                      uint32_t sampleCount, bool resolveTarget, bool sceneScaled = false) {
       if ((pfv & Every) || blockCompressed)
+        return true;
+      if (sceneScaled && (pfv & SceneScale))
         return true;
       if (sampleCount > 1u)
         return (pfv & (depth ? MsaaDepth : MsaaColor)) != 0u;

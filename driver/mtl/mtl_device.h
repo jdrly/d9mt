@@ -61,6 +61,8 @@ namespace dxvk {
     // Written only by MSAA resolves (a source's resolve image): D9MT_TEX_PFV's
     // resolve set (MtlPfvImages::Resolve*)
     bool          resolveTarget = false;
+    // Has the scene's scaled extent (D9MT_SCENE_SCALE): MtlPfvImages::SceneScale
+    bool          sceneScaled = false;
   };
 
   struct MtlSamplerKey {

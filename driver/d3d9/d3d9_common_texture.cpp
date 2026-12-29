@@ -365,6 +365,7 @@ namespace dxvk {
     imageInfo.sampleCount     = 1u;
     imageInfo.usage           = MtlUsage::None;
     imageInfo.cube            = ResourceType == D3DRTYPE_CUBETEXTURE;
+    imageInfo.sceneScaled     = m_desc.isSceneScaled();
 
     DecodeMultiSampleType(m_desc.MultiSample, m_desc.MultisampleQuality, &imageInfo.sampleCount);
 
