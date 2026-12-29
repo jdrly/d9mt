@@ -122,20 +122,24 @@ No Wine or GPU needed, from the repo root:
 
 ```bash
 scripts/run-native-tests.sh   # the host tests in test/native/; never starts Wine
-scripts/test-upload-copy.sh   # UploadPerDrawData's own clamp and copy, under ASan/UBSan
 scripts/test-query-getdata.sh # a TIMESTAMPFREQ query answers GetData with S_OK at once, under ASan/UBSan
-scripts/test-sampler-lod-bias.sh # the sampler LOD bias and createSampler's own fill, under ASan/UBSan
-scripts/test-wait-resource.sh # WaitForResource syncs the CS thread before it hands out a mapping, under ASan/UBSan
 scripts/test-arm64ec-parity.sh # the NEON paths of ARM64EC builds give the SSE paths' results
 ```
 
 `scripts/run-native-tests.sh` builds and runs every `test/native/*_test.cpp` that
 needs only the host's compiler (each source's first lines give its own command) and the
 tests that build themselves (`test/native/*.sh`, `test/native/*/run.sh`), and names the
-runner of each test it skips. Three of those, `lifetime_check_test`,
+runner of each test it skips. `--macos-only` leaves out what Linux covers just as well, see
+[CI](#ci). Three of the skipped tests, `lifetime_check_test`,
 `submission_retire_test` and `submission_tracker_test`, are mingw programs run by hand
 under Wine (the build line is in each source). A test in neither list fails the run,
 and so does any failing or unbuildable test (exit status 1).
+
+Five tests there compile the driver's own lines, cut out by `test/native/*_extract.py`, under ASan/UBSan:
+`upload_copy_test` (`UploadPerDrawData`'s clamp and copy), `wait_resource_test` (`WaitForResource` syncs the CS
+thread before it hands out a mapping), `sampler_lod_bias_test` (the LOD bias `createSampler` sends),
+`null_kind_test` (the null texture of an unbound slot) and `pass_barrier_test` (the producer barrier's stages).
+An extractor takes the source file as its argument, so a test can run on another commit's file.
 
 `sm3_scan_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the shader scanner of
 [`d9mt-prewarm.exe`](prewarm-host.md) on token streams it makes up: whole, cut, damaged and hidden in
@@ -165,7 +169,7 @@ them changes no answer; `commit_guard_test` runs every carry outcome for every o
 
 ## MetalFX present
 
-The commit guard in `scripts/test-residency.sh` tests switch parsing, slot reuse,
+`commit_guard_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) tests switch parsing, slot reuse,
 held submissions across resizes, allocation backoff and drawable routing. To run
 just the MetalFX cases with ASan and UBSan on Linux or macOS, use
 
@@ -262,12 +266,12 @@ that failure: who owns the host memory. `test/code_staging_window.c` is its coun
 on the GPU: dynamic vertex and index rings with managed uploads in between, past the window in every
 frame, each draw's pixel checked.
 
-`buffer_create_test` (in `run-native-tests.sh`, plain and under ASan/UBSan) runs the driver's own creation of
+`buffer_create_test` (in `run-native-tests.sh`, under ASan/UBSan) runs the driver's own creation of
 vertex and index buffers, from the factories down to the backend (`test/native/buffer_create_extract.py` cuts it
 out), and fails each allocation in turn: the create returns `D3DERR_OUTOFVIDEOMEMORY`, leaves nothing behind and
 doesn't stop a later Reset, and the next create works.
 
-`up_texmap_oom_test` (in `run-native-tests.sh`, plain and under ASan/UBSan) does the same for the UP buffer and a
+`up_texmap_oom_test` (in `run-native-tests.sh`, under ASan/UBSan) does the same for the UP buffer and a
 texture's map buffer (`test/native/up_texmap_oom_extract.py` cuts them out): a draw that gets no UP memory, for the
 first UP buffer, a rollover or an oversized one, returns `D3DERR_OUTOFVIDEOMEMORY`, draws nothing and leaves the UP
 buffer and the bindings alone, and a `Lock` or `GetRenderTargetData` that gets no map buffer, or whose data a 32-bit
@@ -315,11 +319,12 @@ ThreadSanitizer) against the built bridge.
 the Phase A runs and libraries the `COMPILE` lines count (only the drawn pixel shaders' with
 `psPrefetch` off), the program's colour checks, and that every profile draws the same frames. The program
 also runs in the hash suite like any other.
+`scripts/test-perf-abba.sh` checks the benchmark harness without Wine or a GPU. Run it by hand on a Mac
+after a change to `perf-abba.sh` or `perf-compare.py`: on a hosted runner its two "two callers" cases fail,
+because they depend on the caller's environment.
 `scripts/test-present-ring.sh` runs `present_ring_test` (the bridge's presented-time ring
 behind the `SCREEN` line, `bridge/unix/present_ring.h`) under ThreadSanitizer; its plain build
-runs in `scripts/run-native-tests.sh`. `scripts/run-apitrace.sh` and
-`scripts/dump-verify.sh` drive the D3D9 test programs in `test/` under a
-CrossOver bottle (`CX` and `BOTTLE` must be set).
+runs in `scripts/run-native-tests.sh`.
 
 ## Hang test
 
@@ -345,7 +350,7 @@ skipped, which `main`'s ruleset accepts. A pull request keeps one run per branch
 its own that a later push doesn't cancel. Its jobs:
 
 - `lint` runs actionlint over the workflows, Depot's included, `shellcheck -x -S warning` (0.11.0)
-  over every tracked `*.sh`, and `scripts/check-switches.py` and its test. It also classifies pull
+  over every tracked `*.sh`, and `scripts/check-switches.py`. It also classifies pull
   requests for docs-only changes (`*.md`, `docs/`, `LICENSE*`, `THIRD_PARTY_NOTICES*`, `.gitignore`).
 - `linux-tests` runs on `ubuntu-24.04` everything that needs no Apple tool, no Wine and no GPU,
   with clang: `scripts/run-native-tests.sh`, then `scripts/run-test-scripts.sh portable` and
@@ -364,7 +369,7 @@ its own that a later push doesn't cancel. Its jobs:
   - `test-arm64ec-parity.sh` builds the driver's SSE and NEON paths for x86_64 and arm64 (the latter
     runs under qemu) and requires the same results.
   - `scripts/run-test-scripts.sh` has a table that puts every `scripts/test-*` in one lane:
-    `portable`, `build-jobs`, `macos`, `wine`, `advisory` or `by-hand`. It fails when a script of
+    `portable`, `build-jobs`, `macos`, `wine` or `by-hand`. It fails when a script of
     the tree is in no lane or in two, so a new test script needs a line there.
   - `test-state-cache.sh`'s benchmark runs 20 rounds on a pull request and 200 elsewhere
     (`BENCH_ROUNDS`).
@@ -373,19 +378,22 @@ its own that a later push doesn't cancel. Its jobs:
   A third runner builds the ARM64EC `d3d9.dll`, `d9mtmetal.dll` and `d9mt-prewarm.exe` with
   llvm-mingw (pinned by SHA-256) and checks them with `scripts/check-arm64ec.py`. Nothing in CI runs an
   ARM64EC binary.
-  It runs beside the macOS builds, which stay the reference: Ubuntu's GCC is older than
-  Homebrew's.
+  `build` builds x64 again for the steps that use it; x86 is built only here. Ubuntu's GCC is older
+  than Homebrew's, which builds the releases.
 - `build` runs what needs macOS, on `xcode-27`, GitHub's macOS 27 image with Xcode 27. It restores
   `ccache` (`~/.cache/d9mt/ccache`, 500 MB cap; only a push to `main` saves it) and builds LLVM
   15.0.7 for x86_64 with `scripts/build-llvm-unixside.sh` (kept in the Actions cache, keyed by the
   recipe's hash), then `scripts/fetch-deps.sh`, `scripts/build-bridge.sh` with `SMOKE=0` and
-  `scripts/build-driver.sh` for x64 and x86, and fails if a build changes a tracked file or keeps
+  `scripts/build-driver.sh` for x64, and fails if a build changes a tracked file or keeps
   a metallib header that is older than its shader sources. Then it runs
-  `scripts/run-native-tests.sh` (all of it, because Apple's libc++ rejects code that Linux's
-  libstdc++ takes; `prof_clock_test` runs only here, for arm64 and x86_64: a tick is another
-  clock on each) and
+  `scripts/run-native-tests.sh --macos-only` and
   `scripts/run-test-scripts.sh macos`: `test-air-versions.sh`, `test-air-forms.sh`,
   `test-air-invariance.sh` and `test-air-cache-lineage.sh`, three at once.
+  - `--macos-only` runs the tests that compile an arm64 branch of the driver, those of the bridge's own
+    code, and `prof_clock_test`, which runs only here, for arm64 and x86_64 (a tick is another clock on
+    each). Apple's libc++ rejects some code that Linux's libstdc++ takes: here it compiles these tests,
+    and `ci/gpu/run.sh gpu-tests` compiles all of them on a Mac. llvm-mingw's libc++ compiles the
+    driver's own sources in `driver-linux`.
   - The two Wine scripts, `test-fatal-log.sh` and `test-cs-sync.sh`, run console programs with no
     window and no GPU. Their Wine is the engine the app installs (`cx-26.3.0-8` from
     `jdrly/wine-engine`, fetched with `gh release download` under the run's read-only token,
@@ -393,9 +401,6 @@ its own that a later push doesn't cancel. Its jobs:
   - `scripts/run-hash-tests.sh --build-only` builds every hash suite program and makes the
     runner's prefix; no program runs. `ci/gpu/run.sh probe` must end with exit status 3 there:
     the hosted runner has no Metal 4.
-  - `test-perf-abba.sh` runs on `main`, by hand, and on a pull request that changes it,
-    `perf-abba.sh` or `perf-compare.py`, as a step that doesn't block: its cases depend on the
-    caller's environment.
   - `test-build-deps.sh` with `BUILD=1` (five x64 driver builds) runs only in a run
     by hand with `full=true`.
 - `metallib-load` (by hand only) runs on `nomac`, an ephemeral NoMac VM with macOS 26 and Xcode 27. It takes the

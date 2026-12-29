@@ -1,6 +1,6 @@
 // #62: the null texture an unbound argument-table slot gets, and which slots a shader change
 // rewrites. The statements under test are the production ones, cut out of mtl_context_impl.h and
-// mtl_context_transfer.cpp by null_kind_extract.py (scripts/test-null-kind.sh).
+// mtl_context_transfer.cpp by null_kind_extract.py (scripts/run-native-tests.sh).
 #include <array>
 #include <cstdint>
 #include <cstdio>

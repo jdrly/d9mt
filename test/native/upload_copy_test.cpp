@@ -1,6 +1,6 @@
 // Unit test for one stream's clamp and copy in D3D9DeviceEx::UploadPerDrawData, under
 // AddressSanitizer and UndefinedBehaviorSanitizer. It compiles the driver's own statements:
-// scripts/test-upload-copy.sh cuts them out of d3d9_device.cpp (test/native/upload_copy_extract.py)
+// scripts/run-native-tests.sh cuts them out of d3d9_device.cpp (test/native/upload_copy_extract.py)
 // into the three .inc files included below, and runs them against a fake device:
 //  - the vertex buffer's CPU copy and the upload slice are heap allocations of exactly their size,
 //    so ASan reports any byte read or written past them;
@@ -12,7 +12,7 @@
 //  - zero strides, a first vertex at and past the end, packed and strided partial last vertices,
 //    and counts whose byte size wraps 32 bits.
 //
-//   scripts/test-upload-copy.sh [d3d9_device.cpp]
+//   scripts/run-native-tests.sh
 #include <algorithm>
 #include <array>
 #include <cstdint>

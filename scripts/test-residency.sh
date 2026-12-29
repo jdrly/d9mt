@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# test-residency.sh — pipeline states in the residency set (#63) and the commit path, five native
-# tests, each plain and with ASan/UBSan, the first two also with TSan:
+# test-residency.sh: pipeline states in the residency set (#63), four native tests, each plain and
+# with ASan/UBSan, the first two also with TSan:
 #  - test/native/residency_pso_test.cpp: the tracker (driver/backend/mtl_residency.cpp as is):
 #    commit before use, the removal committed before release, no leak, concurrent adds, and who owns
 #    a buffer's host memory when its allocation fails (hostAlloc and create/renameBuffer, cut out);
@@ -8,10 +8,6 @@
 #    with a stub compiler: every PSO built for a draw, an internal pipeline, the prewarm and a
 #    failed prewarm's replacement is in the set once done, and committed by the next submit. It
 #    watches bridge calls only, not the tracker's state;
-#  - test/native/commit_guard_test.cpp: the context's commit path (commitRecorded to submit, cut
-#    out of mtl_context_record.cpp by test/native/commit_guard_extract.py): after a residency
-#    commit that couldn't be made (process detach), no queue commit, serial, retirement, wait or
-#    canary check, for submit and commitPrefix. Plain and ASan/UBSan (no threads);
 #  - test/native/submission_abandon_test.cpp: SubmissionTracker::abandon (mtl_submission.cpp as
 #    is): waits unchanged (waitFor and the drain still wait for submitted serials); what is
 #    retired past the last submitted serial is leaked, the rest still runs. Plain and ASan/UBSan;
@@ -32,7 +28,7 @@ NATIVE="${DXVK_NATIVE:-$V2/DXVK-3.0-uptsream/include/native}"
   echo "[residency] no DXVK native headers at $NATIVE (set DXVK_NATIVE)" >&2; exit 2; }
 JOBS="${D9MT_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 [[ "$JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "FATAL: D9MT_JOBS must be a whole number from 1 to 999, not '$JOBS'" >&2; exit 1; }
-# The abandon, teardown and commit guard tests leak on purpose, as the driver does after a dropped
+# The abandon and teardown tests leak on purpose, as the driver does after a dropped
 # submit. Linux's ASan looks for leaks by default, macOS's doesn't.
 export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
 OUT="${RESIDENCY_OUT:-$V2/build/native-tests}"
@@ -96,14 +92,6 @@ if ! python3 -I "$V2/test/native/device_teardown_extract.py" "$SRC/driver/backen
   echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
 else
   plain_asan "$n" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp"
-fi
-
-# commit_guard_test: the driver's own commit path
-n=commit_guard_test
-if ! python3 -I "$V2/test/native/commit_guard_extract.py" "$SRC/driver/backend/mtl_context_record.cpp" "$OUT/$n.src" > "$OUT/$n.extract.log" 2>&1; then
-  echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
-else
-  plain_asan "$n" -I "$OUT/$n.src" -I "$V2/test/native" "$V2/test/native/commit_guard_test.cpp"
 fi
 wait
 for n in "${names[@]}"; do

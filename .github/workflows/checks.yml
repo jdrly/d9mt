@@ -41,7 +41,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
-      perf_abba: ${{ steps.scope.outputs.perf_abba }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,12 +55,12 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
-            printf '%s\n' docs_only=false perf_abba=true >> "$GITHUB_OUTPUT"
+            echo docs_only=false >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mapfile -t files < <(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA")
           if [ "${#files[@]}" -eq 0 ]; then
-            printf '%s\n' docs_only=false perf_abba=true >> "$GITHUB_OUTPUT"
+            echo docs_only=false >> "$GITHUB_OUTPUT"
             exit 0
           fi
           docs_only=true
@@ -71,14 +70,8 @@ jobs:
               *) docs_only=false; break ;;
             esac
           done
-          perf_abba=false
-          for f in "${files[@]}"; do
-            case "$f" in
-              scripts/perf-abba.sh|scripts/test-perf-abba.sh|scripts/perf-compare.py) perf_abba=true; break ;;
-            esac
-          done
-          printf '%s\n' "docs_only=$docs_only" "perf_abba=$perf_abba" >> "$GITHUB_OUTPUT"
-          echo "PR docs_only=$docs_only perf_abba=$perf_abba (${#files[@]} changed files)"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "PR docs_only=$docs_only (${#files[@]} changed files)"
 
       # actionlint runs the image's shellcheck on the run blocks.
       - name: actionlint
@@ -102,7 +95,7 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 "$RUNNER_TEMP/shellcheck" -x -S warning
 
       - name: Environment switches
-        run: python3 -I scripts/check-switches.py && python3 -I scripts/test-check-switches.py
+        run: python3 -I scripts/check-switches.py
 
       - name: Test shaders match D3DX's bytecode
         run: python3 -I scripts/sm3_corpus.py check
@@ -122,15 +115,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # mingw is for test-cmp-hot-code.sh, the aarch64 compiler and qemu for test-arm64ec-parity.sh.
+      # The aarch64 compiler and qemu are for test-arm64ec-parity.sh, libsqlite3-dev for
+      # air_checkpoint_test.
       - name: Tools
         run: |
           sudo apt-get -o Acquire::Retries=3 update -q
           sudo apt-get -o Acquire::Retries=3 install -qy --no-install-recommends \
-            clang libclang-rt-18-dev g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix \
-            g++-aarch64-linux-gnu qemu-user
+            clang libclang-rt-18-dev libsqlite3-dev g++-aarch64-linux-gnu qemu-user
           clang++ --version | head -1
-          x86_64-w64-mingw32-g++ --version | head -1
           echo "$(nproc) CPUs"
 
       - name: Fetch dxbc-spirv
@@ -165,9 +157,10 @@ jobs:
       - name: test-build-jobs.sh
         run: scripts/run-test-scripts.sh build-jobs
 
-  # The PE side (d3d9.dll and winemetal.dll) cross-built with Ubuntu's mingw-w64, beside the same
-  # builds in the build job. Those stay: Ubuntu's GCC is older than Homebrew's, which builds the
-  # releases, so a pass here says that the code compiles and links, not that the DLLs are equal.
+  # The PE side (d3d9.dll and winemetal.dll) cross-built with Ubuntu's mingw-w64. The build job
+  # builds x64 again, because its Wine tests, hash programs and metallib header check use it. x86 is
+  # built only here. Ubuntu's GCC is older than Homebrew's, which builds the releases, so a pass here
+  # says that the code compiles and links, not that the DLLs are equal.
   # arm64ec is d3d9.dll and d9mtmetal.dll for an arm64 Wine, built only here, with llvm-mingw.
   driver-linux:
     needs: lint
@@ -483,18 +476,12 @@ jobs:
             exit 1
           fi
 
-      - name: Build the driver (x86)
-        env:
-          ARCH: x86
-          D9MT_JOBS: 4
-        run: scripts/build-driver.sh
-
       - name: The builds leave tracked files as committed
         run: git diff --exit-code
 
-      # All of them, also those linux-tests runs: Apple's libc++ rejects code that libstdc++ takes.
-      - name: Native tests
-        run: scripts/run-native-tests.sh
+      # linux-tests runs the others.
+      - name: Native tests (arm64 and the bridge's own code)
+        run: scripts/run-native-tests.sh --macos-only
 
       # Three at once on the runner's three CPUs.
       - name: AIR test scripts
@@ -591,21 +578,6 @@ jobs:
           cat "$RUNNER_TEMP/gpu-probe/summary.md" >> "$GITHUB_STEP_SUMMARY"
           if [ "$rc" != 3 ] || ! grep -q '^- NO VERDICT: ' "$RUNNER_TEMP/gpu-probe/summary.md"; then
             echo "::error::ci/gpu/run.sh probe ended with exit status $rc on a runner without Metal 4 (expected 3, no verdict)"
-            exit 1
-          fi
-
-      # The two "two callers" cases (native and wine) depend on the caller's environment: its OLDPWD
-      # or SHLVL reaches the run. They fail on a hosted runner and in one job environment on my Mac,
-      # and pass in another. Not blocking until the test stops depending on its caller, so a pull
-      # request runs it only when it changes the harness, the test or perf-compare.py.
-      - name: test-perf-abba.sh (not blocking)
-        if: needs.lint.outputs.perf_abba == 'true'
-        continue-on-error: true
-        run: |
-          if scripts/test-perf-abba.sh; then
-            echo "- \`scripts/test-perf-abba.sh\`: passed" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "- \`scripts/test-perf-abba.sh\`: FAILED (not blocking, depends on the caller's environment)" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 

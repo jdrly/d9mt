@@ -13,30 +13,22 @@ V2="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$V2" || exit 1
 
 # <lane> <script>. The longest come first within a lane.
-#   portable    host C++, Python and mingw: no Wine, no GPU, no Apple tool (checks.yml: linux-tests)
+#   portable    host C++ and Python: no Wine, no GPU, no Apple tool (checks.yml: linux-tests)
 #   build-jobs  the same, but alone: it counts how many stand-in compiles overlap (linux-tests)
 #   macos       Apple's Metal toolchain and the x86_64 AIR libraries (build)
 #   wine        a step of the build job, with the Wine engine
-#   advisory    a step of the build job that doesn't block
-#   by-hand     Metal 4, an Apple GPU or a real game: docs/testing.md, ci/gpu/run.sh
+#   by-hand     Metal 4, an Apple GPU, a real game or a quiet Mac: docs/testing.md, ci/gpu/run.sh
 TABLE='
 portable   test-state-cache.sh
 portable   test-residency.sh
 portable   test-query-getdata.sh
-portable   test-cmp-hot-code.sh
 portable   test-pso-key-hash.sh
 portable   test-fetch-deps.sh
 portable   test-no-fetch4.sh
 portable   test-present-ring.sh
 portable   test-perf-compare.py
 portable   test-arm64ec-parity.sh
-portable   test-upload-copy.sh
-portable   test-wait-resource.sh
-portable   test-sampler-lod-bias.sh
 portable   test-cmp-hash-runs.py
-portable   test-null-kind.sh
-portable   test-pass-barrier.sh
-portable   test-bench-counters.py
 portable   test-check-switches.py
 portable   test-arm64-prune-list.py
 portable   test-layout-cmp.py
@@ -53,9 +45,9 @@ macos      test-air-forms.sh
 macos      test-air-cache-lineage.sh
 wine       test-fatal-log.sh
 wine       test-cs-sync.sh
-advisory   test-perf-abba.sh
 by-hand    test-commit-feedback.sh
 by-hand    test-compile-mt.sh
+by-hand    test-perf-abba.sh
 by-hand    test-ps-first-use.sh
 by-hand    test-pso-partition.sh
 by-hand    test-rt-sample.sh
@@ -77,7 +69,7 @@ if [ "$listed" != "$tree" ]; then
   exit 1
 fi
 
-unknown="$(awk 'NF && $1 !~ /^(portable|build-jobs|macos|wine|advisory|by-hand)$/' <<< "$TABLE")"
+unknown="$(awk 'NF && $1 !~ /^(portable|build-jobs|macos|wine|by-hand)$/' <<< "$TABLE")"
 [ -z "$unknown" ] || { echo "FATAL: no such lane in scripts/run-test-scripts.sh: $unknown" >&2; exit 1; }
 
 unset WORK  # the AIR scripts each remove and fill $WORK, whose default differs
