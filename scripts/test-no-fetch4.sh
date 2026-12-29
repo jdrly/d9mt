@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-no-fetch4.sh — the app profile's noFetch4 (test/native/no_fetch4_test.cpp) in the driver's own
+# test-no-fetch4.sh: the app profile's noFetch4 (test/native/no_fetch4_test.cpp) in the driver's own
 # shader compiler: no gather or size query left in a pixel shader, and other AIR cache keys. Needs
 # DXVK's native headers as scripts/test-state-cache.sh (DXVK_NATIVE=<dir>).
 #   scripts/test-no-fetch4.sh [sm3 files...]   # with files: prints their IR hashes, off and on
