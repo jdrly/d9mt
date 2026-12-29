@@ -970,7 +970,7 @@ namespace dxvk::backend {
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
     if (!d || !s)
       return;
-    if (m_skipUnreadCopy && wholeCopy(*d, dstSub, dstOff, *s, srcSub, srcOff, extent)) {
+    if (m_skipUnreadCopy && d != s && wholeCopy(*d, dstSub, dstOff, *s, srcSub, srcOff, extent)) {
       const bool held = holdCopy(dst, src);
       noteCopyOverwritten(d);
       if (held)

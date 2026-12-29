@@ -960,9 +960,9 @@ namespace dxvk::backend {
      || dst->info().format != src->info().format || dst->info().extent != src->info().extent
      || dst->info().sampleCount > 1u)
       return false;
-    // The second half of a resolve by way of a resolve image.
+    // The second half of a resolve by way of a resolve image, which nothing else reads.
     if (m_heldCopy.dst != nullptr) {
-      if (src != m_heldCopy.dst || m_heldCopy.via != nullptr || m_heldCopy.src->info().sampleCount <= 1u
+      if (src != m_heldCopy.dst || !static_cast<const MtlTextureImpl*>(src.ptr())->info.resolveTarget || m_heldCopy.via != nullptr || m_heldCopy.src->info().sampleCount <= 1u
        || dst == m_heldCopy.src)
         return false;
       m_heldCopy.via = std::exchange(m_heldCopy.dst, dst);
@@ -1009,6 +1009,8 @@ namespace dxvk::backend {
     waitForShaders();
     const ColorCopy& held = m_heldCopy;
     if (drawSamplesImage(held.dst.ptr()) || drawSamplesImage(held.via.ptr())) {
+      if (m_unread.copy.dst == held.dst)
+        m_unread.unread = 0u;
       flushHeldCopy();
       return;
     }

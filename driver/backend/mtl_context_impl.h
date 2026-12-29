@@ -314,7 +314,7 @@ namespace dxvk::backend {
      * the copy was needed. src is null if it was made. */
     struct UnreadCopy {
       ColorCopy copy;
-      uint32_t  unread  = 0u;      // copies to copy.dst in a row that nothing read
+      uint32_t  unread  = 0u;      // copies to copy.dst in a row that a draw settled and nothing read
       bool      waiting = false;
       bool      bound   = false;   // copy.dst may be bound for sampling (drawReads)
     };

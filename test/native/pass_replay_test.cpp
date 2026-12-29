@@ -275,7 +275,7 @@ namespace dxvk::backend {
   static uint32_t g_alive = 0u;   // images
   struct MtlTexture : RcObject {
     MtlTexture() { g_alive++; }
-    ~MtlTexture() { g_alive--; }
+    virtual ~MtlTexture() { g_alive--; }
     MtlImageInfo m_info;
     MtlFormat    format = MtlFormat::Invalid;
     MtlExtent3D  extent = { };
@@ -288,7 +288,7 @@ namespace dxvk::backend {
     MtlExtent3D mipLevelExtent(uint32_t) const { return m_info.extent; }
     void setTrackingSerial(uint64_t s) { serial = s; }
   };
-  using MtlTextureImpl = MtlTexture;
+  struct MtlTextureImpl : MtlTexture { struct { bool resolveTarget = false; } info; };
   struct MtlTextureView : RcObject {
     Rc<MtlTexture> image;
     struct { MtlFormat format = MtlFormat::Invalid; uint32_t baseMip = 0u, baseLayer = 0u, layerCount = 1u;
@@ -468,7 +468,7 @@ struct Front {
   Image* image(uint32_t w, uint32_t h, uint32_t samples, bool ds, bool sampledUse) {
     auto i = std::make_unique<Image>();
     const obj_handle_t id = obj_handle_t(images.size() + 1u);
-    Rc<MtlTexture> t = new MtlTexture();
+    Rc<MtlTexture> t = new MtlTextureImpl();
     t->texture.tex = id; t->owned.h = id;
     t->format = t->m_info.format = ds ? MtlFormat::Depth32Float_Stencil8 : MtlFormat::BGRA8Unorm;
     t->extent = t->m_info.extent = { w, h, 1u };
@@ -482,6 +482,11 @@ struct Front {
     g_mem[id] = i->truth;
     images.push_back(std::move(i));
     return images.back().get();
+  }
+  Image* resolveImage(uint32_t w, uint32_t h) {
+    Image* i = image(w, h, 1, false, true);
+    i->internal = static_cast<MtlTextureImpl*>(i->view->image.ptr())->info.resolveTarget = true;
+    return i;
   }
   void target(Image* c0, Image* ds, Image* c1 = nullptr) { cur = { { c0, c1 }, ds }; fbDirty = true; }
   void bindFb() {
@@ -674,7 +679,7 @@ struct Scene : Front {
   explicit Scene(AppProfileId id = AppProfileId::Swtor) : Front(id) {
     color = image(1280, 720, 4, false, true); depth = image(1280, 720, 4, true, false);
     atlasColor = image(2048, 1024, 1, false, true); atlas = image(2048, 1024, 1, true, true);
-    grab = image(1280, 720, 1, false, true); via = image(1280, 720, 1, false, true); via->internal = true;
+    grab = image(1280, 720, 1, false, true); via = resolveImage(1280, 720);
     other = image(1280, 720, 1, false, true);
     target(atlasColor, atlas); clear(true, true, true);
     target(color, depth); clear(true, true, true);
@@ -836,7 +841,14 @@ static void testUnreadCopies() {
       CHECK(s.rs(rstats::CopiesLate) == 0u && s.ctx.m_skipUnreadCopy);
       s.bind(s.other);
       grabFrame(s, via);
+      CHECK(s.rs(rstats::CopiesUnread) == 5u);
       CHECK(!g_warnings && !s.differences());
+    }
+    { // read every other frame: never eight in a row
+      Scene s;
+      for (uint32_t i = 0u; i < 40u; i++) { s.bind(s.other); grabFrame(s, via, i & 1u); }
+      CHECK(s.rs(rstats::CopiesUnread) == 0u);
+      CHECK(!s.differences());
     }
     for (uint32_t reader = 0u; reader < 4u; reader++) { // read later after all: the current picture, and no copy is dropped again
       Scene s;
@@ -888,10 +900,29 @@ static void testUnreadCopies() {
     s.draw(1u, true, false);
     CHECK(!s.differences() && s.rs(rstats::CopiesLate) <= 1u);
   }
+  { // a resolve into a game's texture that is copied on: both are the game's to read
+    Scene s;
+    for (uint32_t i = 0u; i < 12u; i++) {
+      s.scene();
+      s.stretch(s.other, s.color); s.stretch(s.grab, s.other);
+      s.bind(nullptr); s.draw(1u, true, false);
+      s.bind(s.other); s.draw(1u, true, false, true);
+      s.endFrame();
+    }
+    CHECK(!s.differences());
+  }
+  { // copied onto itself: that reads a dropped copy
+    Scene s;
+    for (uint32_t i = 0u; i < 9u; i++) grabFrame(s, false);
+    s.stretch(s.grab, s.grab);
+    CHECK(s.rs(rstats::CopiesLate) == 1u);
+    CHECK(!s.differences());
+  }
   { // one image dropped, then a copy to another: the first is still watched
     Scene s;
     for (uint32_t i = 0u; i < 9u; i++) grabFrame(s, false);
     CHECK(s.rs(rstats::CopiesUnread) == 1u);
+    s.scene();
     s.stretch(s.other, s.color); s.draw(1u, true, false);
     s.bind(s.grab); s.draw(1u, true, false, true);
     CHECK(s.rs(rstats::CopiesLate) == 1u);
@@ -946,7 +977,7 @@ static uint32_t fuzzOne(uint64_t seed, uint32_t ops, bool print, Totals& totals)
   Image* m1 = f.image(1280, 720, 1, false, true);  Image* grab = f.image(1280, 720, 1, false, true);
   Image* grab2 = f.image(1280, 720, 1, false, true);
   Image* m4 = f.image(1280, 720, 4, false, true);
-  Image* via = f.image(1280, 720, 1, false, true); via->internal = true;
+  Image* via = f.resolveImage(1280, 720);
   Image* sc = f.image(2048, 1024, 1, false, true); Image* sd = f.image(2048, 1024, 1, true, true);
   Image* s2 = f.image(2048, 1024, 1, true, true);  Image* small = f.image(32, 32, 1, false, true);
   // Contents defined first, as a game that clears what it uses.
@@ -1027,6 +1058,7 @@ static uint32_t fuzzOne(uint64_t seed, uint32_t ops, bool print, Totals& totals)
       case 14: case 15: case 16: { // a copy of the scene, then a draw or two
         Image* from = scene ? pick(4u) ? c1 : m1 : two && pick(3u) == 0u ? m4 : c4;
         f.stretch(pick(8u) ? grab : grab2, from, scene == 0u && pick(2u) ? via : nullptr);
+        if (pick(6u) == 0u) f.stretch(pick(4u) ? grab2 : grab, grab);
         for (uint32_t i = pick(3u); i--; ) f.draw(uint8_t(pick(4u)), true, false);
         if (grabReads > 1u ? pick(2u) : grabReads && pick(24u) == 0u) { f.bind(pick(4u) ? grab : grab2); f.draw(1u, true, false, true, false, Cells(), rect()); }
         break;
