@@ -2,10 +2,9 @@
 
 #include <windows.h>
 
-#include <cstdlib>
-
 #include "../util/config/config.h"
 #include "../util/log/log.h"
+#include "../util/util_d9mt_env.h"
 #include "../util/util_env.h"
 
 namespace dxvk {
@@ -54,7 +53,7 @@ namespace dxvk {
 
     // D9MT_MEMSTATS=1/true: every 256 frames; =N (>= 16): every N frames; 0/false: off.
     std::string stats = env::getEnvVar("D9MT_MEMSTATS");
-    uint32_t every = uint32_t(std::strtoul(stats.c_str(), nullptr, 10));
+    uint32_t every = env::parseUintClamped(stats, 0u);
     if (every)
       p.statsInterval = every >= 16u ? every : 256u;
     else if (int v = parseSwitch(stats); v >= 0 ? v : config.getOption<bool>("d9mt.memoryStats", false))

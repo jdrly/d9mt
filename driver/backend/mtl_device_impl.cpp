@@ -17,6 +17,7 @@
 #include "../mtl/mtl_pfv.h"
 #include "../util/log/log.h"
 #include "../util/util_exit_trace.h"
+#include "../util/util_d9mt_env.h"
 #include "../util/util_env.h"
 #include "../util/util_string.h"
 #include "../util/util_cheap_clock.h"
@@ -147,13 +148,11 @@ namespace dxvk::backend {
 
   }
 
-  // D9MT_COMPILE_THREADS=<n> overrides min(4, ncpu/2); 0 = no workers.
+  // D9MT_COMPILE_THREADS=<n> (at most 256) overrides min(4, ncpu/2); 0 = no workers.
   static uint32_t compileThreadCount() {
     std::string env = env::getEnvVar("D9MT_COMPILE_THREADS");
     uint32_t ncpu = dxvk::thread::hardware_concurrency();
-    uint32_t n = env.empty()
-      ? std::clamp(ncpu / 2u, 1u, 4u)
-      : uint32_t(std::strtoul(env.c_str(), nullptr, 10));
+    uint32_t n = env::parseUintClamped(env, std::clamp(ncpu / 2u, 1u, 4u), 256u);
     Logger::info(str::format("D9MT: compile workers: ", n, " (ncpu ", ncpu, ")"));
     return n;
   }

@@ -8,15 +8,15 @@
 // between two returns, so its motion is uneven at an even 120 fps on screen. A return that comes
 // early is held until one refresh after the last one.
 //
-// Header-only, no dependency but d3d9_frame_cap.h, so it can be unit-tested natively
+// Header-only, no dependency but d3d9_frame_cap.h and util_d9mt_env.h, so it can be unit-tested natively
 // (test/native/present_pacing_test.cpp).
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <string>
 
 #include "d3d9_frame_cap.h"
+#include "../util/util_d9mt_env.h"
 
 namespace dxvk::pacing {
 
@@ -94,14 +94,11 @@ namespace dxvk::pacing {
     uint32_t minimized = 0u;
   };
 
-  // hiddenEnv: D9MT_BG_FPS, minimizedEnv: D9MT_BG_FPS_MINIMIZED, empty = the default.
+  // hiddenEnv: D9MT_BG_FPS, minimizedEnv: D9MT_BG_FPS_MINIMIZED, empty or no number = the default.
   inline BackgroundFps backgroundFps(const std::string& hiddenEnv, const std::string& minimizedEnv, bool slowHidden) {
-    auto rate = [] (const std::string& v, uint32_t preset) {
-      return v.empty() ? preset : uint32_t(std::strtoul(v.c_str(), nullptr, 10));
-    };
     BackgroundFps fps;
-    fps.hidden = rate(hiddenEnv, slowHidden ? 10u : 30u);
-    const uint32_t minimized = rate(minimizedEnv, 10u);
+    fps.hidden = env::parseUintClamped(hiddenEnv, slowHidden ? 10u : 30u);
+    const uint32_t minimized = env::parseUintClamped(minimizedEnv, 10u);
     fps.minimized = minimized ? std::min(minimized, fps.hidden) : fps.hidden;
     return fps;
   }
