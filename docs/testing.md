@@ -142,6 +142,11 @@ and so does any failing or unbuildable test (exit status 1).
 other data. `air_checkpoint_test` checks the flush of the AIR cache's log. Nothing in CI runs the
 program itself, which needs Wine and a GPU.
 
+`pass_replay_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan and TSan) runs the driver's own
+pass, clear, copy and resolve code on a memory model of Metal and compares what every draw samples, and
+every image, with an immediate-mode reference: fixed cases of `deferRectClears` and `skipUnreadCopy`,
+then random sequences on every app profile. `pass_replay_test <sequences> <first seed>` runs more.
+
 `copy_split_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the driver's own draws, buffer
 copies and pass ends against a fake encoder, with `D9MT_PROFILE` off and on: which copies are encoded before the
 open pass, in which order, and the `COPY` line. In random sequences each draw must read what it read in the

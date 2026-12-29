@@ -221,8 +221,18 @@ namespace dxvk::backend {
       MtlSize              extent = { };
     };
 
+    // A part-surface depth/stencil clear not drawn yet (deferRectClears).
+    struct RectClear {
+      WMTViewport    vp;
+      WMTScissorRect sc;
+      uint32_t       stencil;
+      float          depth;
+      bool           clearDepth, clearStencil;
+    };
+
     struct PendingPass {
       MtlRenderTargets targets;
+      std::vector<RectClear> rectClears;   // after the full clears above, before the pass's first draw
       bool active = false;
       bool pending = false;
       std::array<bool, 4> clearColor = { };
@@ -281,6 +291,35 @@ namespace dxvk::backend {
     bool               m_visitPending  = false;
     uint32_t           m_visitFeedback = 0u;
     uint32_t           m_passFeedbackLoop = 0u;
+
+    /* deferRectClears: the part-surface clears of a depth-stencil whose pass or visit drew nothing.
+     * Memory doesn't hold them yet. They become the first draws of the next pass on that view, or a
+     * pass of their own before a draw that samples the image or any other reader (attRead). */
+    static constexpr size_t kMaxRectClears = 32u;
+    Rc<MtlTextureView>     m_heldView;
+    std::vector<RectClear> m_heldClears;
+    bool                   m_heldBound = false;   // m_heldView's image may be bound for sampling (drawReads)
+
+    // A whole-surface colour copy between images of one size and format. via: the resolve image an
+    // MSAA source goes through on its way to dst, or null.
+    struct ColorCopy {
+      Rc<MtlTexture> dst, src, via;
+    };
+    /* skipUnreadCopy: a copy of the open pass's colour target, not made yet. Held only while that pass
+     * stays open and nothing has drawn over the source since: the next draw settles it
+     * (settleHeldCopy), and whatever ends the pass makes it first (closePass). */
+    ColorCopy          m_heldCopy;
+    bool               m_makingCopy = false;   // inside makeCopy
+    /* The last settled copy, until something reads or overwrites its destination: that tells whether
+     * the copy was needed. src is null if it was made. */
+    struct UnreadCopy {
+      ColorCopy copy;
+      uint32_t  unread  = 0u;      // copies to copy.dst in a row that a draw settled and nothing read
+      bool      waiting = false;
+      bool      bound   = false;   // copy.dst may be bound for sampling (drawReads)
+    };
+    static constexpr uint32_t kUnreadCopies = 8u;
+    UnreadCopy         m_unread;
 
     CmdChunk           m_cmdChunk;
 
@@ -482,7 +521,7 @@ namespace dxvk::backend {
     // own depth-stencil drawn inside it. False: not eligible, nothing recorded.
     bool clearDepthStencilInPass(const Rc<MtlTextureView>& view, const WMTViewport& vp,
                                  const WMTScissorRect& sc, bool clearDepth, bool clearStencil,
-                                 obj_handle_t dsso, uint32_t stencilRef, float depth);
+                                 uint32_t stencilRef, float depth);
     bool rejectInpassClear(rstats::InpassReject why);
     uint32_t noteClear(const MtlTextureView* view, bool ds, bool rect);   // D9MT_PROFILE: counts and returns its shape
     void noteSampledClears();
@@ -501,6 +540,8 @@ namespace dxvk::backend {
     // Attachment load/store optimization (mtl_attachment_opt.h). Off with
     // D9MT_NO_ATTACHMENT_OPT=1 / d9mt.attachmentOpt = False.
     bool         m_attOpt = false;
+    bool         m_deferRectClears = false;    // the app profile's deferRectClears, with inpassClear and the attachment optimization
+    bool         m_skipUnreadCopy = false;     // the app profile's skipUnreadCopy; off for good after a late read (readUnreadCopy)
     bool         m_inpassClear = false;   // the app profile's inpassClear
     bool         m_keepPassOverVisit = false;  // the app profile's keepPassOverClearVisit, with the attachment optimization
     bool         m_foldDepthResolve = false;   // the app profile's foldDepthResolve, with the attachment optimization
@@ -519,7 +560,7 @@ namespace dxvk::backend {
     void         realizeVisit();
     bool         drawSamplesImage(const MtlTexture* img) const;
     __attribute__((noinline, cold)) void closeIfDrawingSamplesDs();
-    static bool  foldClear(PendingPass& p, const Rc<MtlTextureView>& view, MtlAspectMask clear,
+    bool         foldClear(PendingPass& p, const Rc<MtlTextureView>& view, MtlAspectMask clear,
                            const MtlClearValue& value);
     uint32_t     m_visitCauses = 0u;   // D9MT_PROFILE: the clears folded into the visit (m_split's once it is realized)
     void         attApplyAfter();
@@ -536,6 +577,28 @@ namespace dxvk::backend {
                          MtlAspectMask aspects = MtlAspectColor | MtlAspectDepth | MtlAspectStencil);
     void         attWrite(const MtlTexture* img, rstore::Reason why);
     void         attOverwrite(const MtlTexture* img);
+    void         keepRectClear(std::vector<RectClear>& list, const RectClear& c);
+    void         dropRectClears(std::vector<RectClear>& list, bool depth, bool stencil);
+    bool         dsHolds(const PendingPass& p, uint32_t slot, float depth, uint32_t stencil) const;
+    bool         canHoldRectClears(const PendingPass& p) const;
+    void         holdRectClears(PendingPass& p);
+    void         takeHeldClears();
+    void         flushHeldClears();
+    void         dropHeldClears();
+    void         splitRectClears();
+    void         drawPendingRectClears();
+    void         drawRectClear(const RectClear& c, obj_handle_t pso);
+    obj_handle_t rectClearPso(const MtlRenderTargets& targets);
+    obj_handle_t rectClearState(bool clearDepth, bool clearStencil);
+    bool         drawReads(const MtlTexture* img, bool& bound) const;
+    bool         holdCopy(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src);
+    void         makeCopy(const ColorCopy& c);
+    void         flushHeldCopy();
+    void         settleHeldCopy();
+    void         waitForShaders();
+    void         noteCopyOverwritten(const MtlTexture* img);
+    void         readUnreadCopy();
+    void         dropReleased();
     bool         chunkHasNoWork() const;
 
     // D9MT_PROFILE: render-thread totals, published at endFrame (mtl_render_stats.h).

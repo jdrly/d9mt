@@ -402,13 +402,18 @@ namespace dxvk::stats {
           changedBytes[stage] += sizeof(T);
     }
 
+    // Whether any value changed: the update of BOOLs itself reports every write as a change.
     template<typename T>
-    void noteBools(uint32_t stage, const uint32_t* bits, uint32_t start, const T* values, uint32_t count) {
+    bool noteBools(uint32_t stage, const uint32_t* bits, uint32_t start, const T* values, uint32_t count) {
+      bool any = false;
       for (uint32_t i = 0; i < count; i++) {
         const uint32_t reg = start + i;
-        if (((bits[reg / 32u] >> (reg % 32u)) & 1u) != bool(values[i]))
+        if (((bits[reg / 32u] >> (reg % 32u)) & 1u) != bool(values[i])) {
           changedBytes[stage] += sizeof(T);
+          any = true;
+        }
       }
+      return any;
     }
 
     uint64_t copiedBytes(uint32_t stage) const {
@@ -816,11 +821,14 @@ namespace dxvk::stats {
       constexpr double MiB = 1.0 / double(1u << 20);
       std::snprintf(buf, sizeof(buf),
         " | splitMiBSubmit=%.1f splitMiBXfer=%.1f splitMiBClear=%.1f splitMiBOther=%.1f"
-        " | clrOpen=%.1f clrPending=%.1f clrViewFull=%.1f clrRect=%.1f clrRectDs=%.1f clrRectDsIn=%.1f visitKept=%.1f dsDrop=%.1f",
+        " | clrOpen=%.1f clrPending=%.1f clrViewFull=%.1f clrRect=%.1f clrRectDs=%.1f clrRectDsIn=%.1f visitKept=%.1f dsDrop=%.1f"
+        " clrHeld=%.1f clrHeldRun=%.1f clrHeldDrop=%.1f copyUnread=%.1f copyLate=%llu",
         double(d[rstats::SplitBytesSubmit]) / rf * MiB, double(d[rstats::SplitBytesXfer]) / rf * MiB,
         double(d[rstats::SplitBytesClear]) / rf * MiB, double(d[rstats::SplitBytesOther]) / rf * MiB,
         pf(rstats::ClearsOpen), pf(rstats::ClearsPending), pf(rstats::ClearsViewFull),
-        pf(rstats::ClearsRect), pf(rstats::ClearsRectDs), pf(rstats::ClearsRectDsIn), pf(rstats::VisitsKept), pf(rstats::DsDropped));
+        pf(rstats::ClearsRect), pf(rstats::ClearsRectDs), pf(rstats::ClearsRectDsIn), pf(rstats::VisitsKept), pf(rstats::DsDropped),
+        pf(rstats::ClearsHeld), pf(rstats::ClearsHeldRun), pf(rstats::ClearsHeldDropped), pf(rstats::CopiesUnread),
+        (unsigned long long)d[rstats::CopiesLate]);
       lines.elig += buf;
 
       // Lock waits: the window's totals, not per frame (a few in a second are worth seeing).

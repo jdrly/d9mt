@@ -268,6 +268,9 @@ python3 -I test/native/commit_guard_extract.py driver/backend/mtl_context_record
 host commit_guard_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/commit_guard_test.src" test/native/commit_guard_test.cpp
 python3 -I test/native/inpass_clear_extract.py driver/backend/mtl_context_record.cpp "$OUT/inpass_clear_test.src" || exit 1
 host inpass_clear_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/inpass_clear_test.src" test/native/inpass_clear_test.cpp
+python3 -I test/native/pass_replay_extract.py driver/backend "$OUT/pass_replay_test.src" || exit 1
+host pass_replay_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/pass_replay_test.src" test/native/pass_replay_test.cpp
+host pass_replay_test_tsan -g -O1 -fsanitize=thread -I "$OUT/pass_replay_test.src" test/native/pass_replay_test.cpp
 python3 -I test/native/copy_split_extract.py driver/backend "$OUT/copy_split_test.src" || exit 1
 host copy_split_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/copy_split_test.src" test/native/copy_split_test.cpp
 python3 -I test/native/staging_window_extract.py driver "$OUT/staging_window_test.src" || exit 1

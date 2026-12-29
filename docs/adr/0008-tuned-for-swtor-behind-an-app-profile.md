@@ -117,7 +117,19 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   ([`state-cache.md`](../state-cache.md) §2);
 - `lateDrawableBackpressure`: a frame whose drawable is late waits for a slow GPU instead of being
   skipped at once, and visible frames skipped all the same can't pile up on it
-  (`waitWhileGpuBusy` and `boundSkippedFrames`, `driver/backend/mtl_presenter_impl.cpp`).
+  (`waitWhileGpuBusy` and `boundSkippedFrames`, `driver/backend/mtl_presenter_impl.cpp`);
+- `deferRectClears`: a part-surface depth/stencil clear on targets nothing has drawn to yet is held
+  (`holdRectClears`) until a draw into the image, whose pass then starts with it, or until something
+  reads the image. A clear that is covered, overwritten, discarded or released first is never drawn,
+  so a visit that only clears a part of a shadow map no longer costs a pass and a reload of the
+  scene. Contents are the same either way;
+- `skipUnreadCopy`: a whole-surface copy or resolve of the open pass's colour target is held until
+  the next draw (`settleHeldCopy`). A draw that samples the copy gets it first. One that draws over
+  the source without sampling it drops the copy, but only once the last eight copies to that image
+  went unread. The one risk is a game that then reads such a copy later: it gets the source's
+  current contents, a warning is logged and copies are made at once for the rest of the session. It
+  is off where a draw may be dropped while its shaders compile, since what a draw samples must be
+  known.
 
 ### Update as of 2026-12-23
 

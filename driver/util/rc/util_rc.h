@@ -18,6 +18,10 @@ namespace dxvk {
       return --m_refCount;
     }
 
+    uint32_t refCount() const {
+      return m_refCount.load();
+    }
+
   private:
 
     std::atomic<uint32_t> m_refCount = { 0u };

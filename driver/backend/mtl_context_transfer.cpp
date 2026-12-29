@@ -951,12 +951,31 @@ namespace dxvk::backend {
     endEncoder(enc, uint64_t(WMTStageBlit | WMTStageDispatch));
   }
 
+  namespace {
+    // Whether a copy covers all of its only destination subresource, with all of the source.
+    bool wholeCopy(const MtlTexture& dst, const MtlSubresourceLayers& dstSub, const MtlOrigin& dstOff,
+                   const MtlTexture& src, const MtlSubresourceLayers& srcSub, const MtlOrigin& srcOff,
+                   const MtlSize& extent) {
+      const MtlImageInfo& d = dst.info();
+      return d.type == MtlImageType::e2D && d.mipLevels == 1u && d.numLayers == 1u
+        && !dstSub.mipLevel && !dstSub.baseLayer && !srcSub.mipLevel && !srcSub.baseLayer
+        && dstOff == MtlOrigin() && srcOff == MtlOrigin()
+        && extent.width == d.extent.width && extent.height == d.extent.height && d.extent == src.info().extent;
+    }
+  }
+
   void MtlContextImpl::copyTexture(const Rc<MtlTexture>& dst, MtlSubresourceLayers dstSub, MtlOrigin dstOff,
                                    const Rc<MtlTexture>& src, MtlSubresourceLayers srcSub, MtlOrigin srcOff, MtlSize extent) {
     auto* d = static_cast<MtlTextureImpl*>(dst.ptr());
     auto* s = static_cast<MtlTextureImpl*>(src.ptr());
     if (!d || !s)
       return;
+    if (m_skipUnreadCopy && d != s && wholeCopy(*d, dstSub, dstOff, *s, srcSub, srcOff, extent)) {
+      const bool held = holdCopy(dst, src);
+      noteCopyOverwritten(d);
+      if (held)
+        return;
+    }
     // The source is written when the open pass ends: the copy follows it (closePass), so the
     // colour resolve still finds the pass open.
     if (unlikely(m_pass.resolveDs != nullptr) && m_pass.active && src == m_pass.resolveDs
@@ -1326,7 +1345,7 @@ namespace dxvk::backend {
 
     d->setTrackingSerial(m_currentSerial);
     s->setTrackingSerial(m_currentSerial);
-    d->attColor.content = d->attDepth.content = d->attStencil.content = attopt::Content::Defined;
+    attOverwrite(d);
     m_pass.resolveDs       = dst;
     m_pass.resolveDsFilter = depthFilter;
     if (unlikely(prof::g_profEnabled)) {
@@ -1395,6 +1414,19 @@ namespace dxvk::backend {
         Logger::warn("MtlContextImpl::resolveTexture: partial region resolved as full subresource");
       }
     }
+
+    if (m_skipUnreadCopy && !region.present
+     && wholeCopy(*d, region.dstSubresource, region.dstOffset, *s, region.srcSubresource, region.srcOffset, region.extent)) {
+      const bool held = holdCopy(dst, src);
+      noteCopyOverwritten(d);
+      if (held)
+        return;
+    }
+    // Before the resolve folds into the open pass, which asks neither closePass nor attRead first.
+    if (unlikely(m_heldCopy.dst != nullptr))
+      flushHeldCopy();
+    if (unlikely(m_unread.waiting) && m_unread.copy.dst == dst)
+      readUnreadCopy();
 
     // The pass rendering the source is still open and has no encoder yet:
     // resolve with its store action instead of loading every sample again
@@ -1618,6 +1650,7 @@ namespace dxvk::backend {
         closePass(rstats::Cause::ClearView);
       }
       flushPendingClears();
+      noteCopyOverwritten(view->image.ptr());
       if (unlikely(prof::g_profEnabled))
         m_rs[rstats::ClearsViewFull]++;
       PendingPass saved = std::move(m_pass);
@@ -1730,22 +1763,9 @@ namespace dxvk::backend {
       shape = noteClear(view.ptr(), true, true);
     }
 
-    MtlDepthStencilState ds = {};
-    ds.depthTest      = true;
-    ds.depthCompareOp = MtlCompareFunction::Always;
-    ds.depthWrite     = clearDepth;
-    ds.stencilEnable  = clearStencil;
-    if (clearStencil) {
-      MtlStencilState s = {};
-      s.compareOp = MtlCompareFunction::Always;
-      s.failOp = s.depthFailOp = s.passOp = MtlStencilOperation::Replace;
-      ds.front = ds.back = s;
-    }
-    obj_handle_t dsso = m_device->getDepthStencilState(ds);
-
     const FillRect rect = fillRect(offset.x, offset.y, x1, y1);
 
-    if (m_inpassClear && clearDepthStencilInPass(view, rect.vp, rect.sc, clearDepth, clearStencil, dsso,
+    if (m_inpassClear && clearDepthStencilInPass(view, rect.vp, rect.sc, clearDepth, clearStencil,
                                                  value.stencil, value.depth)) {
       if (unlikely(prof::g_profEnabled))
         m_rs[rstats::ClearsInpass + shape / rstats::ShapeSampled]++;
@@ -1799,12 +1819,27 @@ namespace dxvk::backend {
     const uint32_t stencilRef = value.stencil;
     obj_handle_t enc = newRenderEncoder(m_cmdbuf.handle(), &info);
     MTL4RenderCommandEncoder_setRenderPipelineState(enc, pso);
-    MTL4RenderCommandEncoder_setDepthStencilState(enc, dsso);
+    MTL4RenderCommandEncoder_setDepthStencilState(enc, rectClearState(clearDepth, clearStencil));
     if (clearStencil)
       MTL4RenderCommandEncoder_setStencilReferenceValue(enc, stencilRef);
     drawFillRect(enc, rect, table);
     endEncoder(enc, uint64_t(WMTStageFragment));
     m_dirty = DirtyEverything;
+  }
+
+  obj_handle_t MtlContextImpl::rectClearState(bool clearDepth, bool clearStencil) {
+    MtlDepthStencilState ds = {};
+    ds.depthTest      = true;
+    ds.depthCompareOp = MtlCompareFunction::Always;
+    ds.depthWrite     = clearDepth;
+    ds.stencilEnable  = clearStencil;
+    if (clearStencil) {
+      MtlStencilState s = {};
+      s.compareOp = MtlCompareFunction::Always;
+      s.failOp = s.depthFailOp = s.passOp = MtlStencilOperation::Replace;
+      ds.front = ds.back = s;
+    }
+    return m_device->getDepthStencilState(ds);
   }
 
   obj_handle_t MtlContextImpl::selectBlitArgTable() {

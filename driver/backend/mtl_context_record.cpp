@@ -24,6 +24,8 @@
 namespace dxvk::backend {
 
   namespace {
+    bool attImageEligible(const MtlTexture* img);    // below, with the attachment helpers
+    bool attViewEligible(const MtlTextureView* v);
     WMTPrimitiveType wmtPrimitive(MtlPrimitiveTopology t) {
       switch (t) {
         case MtlPrimitiveTopology::PointList:     return WMTPrimitiveTypePoint;
@@ -71,6 +73,9 @@ namespace dxvk::backend {
     m_keepPassOverVisit = m_device->appProfile().keepPassOverClearVisit && m_attOpt;
     m_dropUnusedDs = m_device->appProfile().dropUnusedDepthAttachment && m_attOpt;
     m_foldDepthResolve = m_device->appProfile().foldDepthResolve && m_attOpt;
+    m_deferRectClears = m_device->appProfile().deferRectClears && m_inpassClear && m_attOpt;
+    // Not where a draw may be dropped while its shaders compile: what a draw samples has to be known.
+    m_skipUnreadCopy = m_device->appProfile().skipUnreadCopy && m_attOpt && !m_asyncSkip && !m_waitBudget.enabled();
     m_dynamicStride = m_device->appProfile().dynamicVertexStride;
 
     const char* earlyCommit = std::getenv("D9MT_EARLY_COMMIT");
@@ -166,6 +171,7 @@ namespace dxvk::backend {
     }
     // after G1's completing submit: what is left is a command buffer that is never submitted
     lifetime::beginTeardown();
+    m_heldCopy = ColorCopy();
     realizeVisit();
     if (m_pass.active)
       closePass();
@@ -642,6 +648,7 @@ namespace dxvk::backend {
     m_frameBoundaryFlush = true;
     m_frameEnding = true;
     m_attFrame++;
+    dropReleased();
 
     uint64_t completed = m_device->submissions().completedSerial();
     {
@@ -845,6 +852,8 @@ namespace dxvk::backend {
     bool anyClear = m_visit.clearDepth || m_visit.clearStencil;
     for (bool c : m_visit.clearColor)
       anyClear = anyClear || c;
+    if (!canHoldRectClears(m_visit))
+      return false;
     if (anyClear) {
       PendingPass open = std::move(m_pass);
       m_pass = std::move(m_visit);
@@ -864,12 +873,13 @@ namespace dxvk::backend {
         if (v != nullptr && v->image != nullptr)
           static_cast<MtlTextureImpl*>(v->image.ptr())->attVisitEpoch = open.epoch;
       }
-      m_pass = std::move(open);
+      m_visit = std::exchange(m_pass, std::move(open));   // its part clears are held below
       if (unlikely(prof::g_profEnabled)) {
         m_rs[rstats::ClearPasses]++;     // counted as flushPendingClears counts the skipped pass
         m_rs[rstats::ClearsPending]++;
       }
     }
+    holdRectClears(m_visit);
     if (unlikely(prof::g_profEnabled))
       m_rs[rstats::VisitsKept]++;
     m_visit = PendingPass();
@@ -923,6 +933,146 @@ namespace dxvk::backend {
     return false;
   }
 
+  // drawSamplesImage for an image that may stay bound for many draws. bound: cleared once no slot
+  // holds it, for the caller to skip the next draws; attBindSampled sets it again.
+  bool MtlContextImpl::drawReads(const MtlTexture* img, bool& bound) const {
+    bound = false;
+    for (const auto& b : m_bindings) {
+      for (const auto& t : b.textures)
+        bound = bound || (t != nullptr && t->image.ptr() == img);
+    }
+    return bound && drawSamplesImage(img);
+  }
+
+  // The next draw waits for its shaders anyway (resolvePso); their textures are only known then.
+  void MtlContextImpl::waitForShaders() {
+    for (const Rc<MtlShaderFunction>* fn : { &m_vs, &m_fs }) {
+      if (*fn != nullptr && unlikely(!(*fn)->ready()))
+        compile_stats::waitOnRenderThread((*fn)->task.ptr());
+    }
+  }
+
+  /* Puts off a copy or resolve of the open pass's colour target into another image. All of both, of
+   * one size and format, so nothing but the two images describes it. False: not such a copy. */
+  bool MtlContextImpl::holdCopy(const Rc<MtlTexture>& dst, const Rc<MtlTexture>& src) {
+    if (!m_skipUnreadCopy || m_makingCopy || m_visitPending || !m_pass.active || m_pass.resolveDs != nullptr
+     || dst == src || !attImageEligible(dst.ptr()) || !attImageEligible(src.ptr())
+     || dst->info().format != src->info().format || dst->info().extent != src->info().extent
+     || dst->info().sampleCount > 1u)
+      return false;
+    // The second half of a resolve by way of a resolve image, which nothing else reads.
+    if (m_heldCopy.dst != nullptr) {
+      if (src != m_heldCopy.dst || !static_cast<const MtlTextureImpl*>(src.ptr())->info.resolveTarget || m_heldCopy.via != nullptr || m_heldCopy.src->info().sampleCount <= 1u
+       || dst == m_heldCopy.src)
+        return false;
+      m_heldCopy.via = std::exchange(m_heldCopy.dst, dst);
+      return true;
+    }
+    bool target = false;
+    for (const auto& c : m_pass.targets.color) {
+      if (c == nullptr)
+        continue;
+      if (c->image == dst)
+        return false;
+      target = target || c->image == src;
+    }
+    if (!target)
+      return false;
+    m_heldCopy = { dst, src, nullptr };
+    return true;
+  }
+
+  void MtlContextImpl::makeCopy(const ColorCopy& c) {
+    m_makingCopy = true;
+    const MtlExtent3D extent = c.src->info().extent;
+    if (c.src->info().sampleCount > 1u) {
+      MtlResolveRegion region;
+      region.extent = extent;
+      resolveTexture(c.via != nullptr ? c.via : c.dst, c.src, region, c.src->info().format, MtlResolveMode::Average);
+      if (c.via != nullptr)
+        copyTexture(c.dst, { }, { }, c.via, { }, { }, extent);
+    } else {
+      copyTexture(c.dst, { }, { }, c.src, { }, { }, extent);
+    }
+    m_makingCopy = false;
+  }
+
+  void MtlContextImpl::flushHeldCopy() {
+    makeCopy(std::exchange(m_heldCopy, ColorCopy()));
+  }
+
+  void MtlContextImpl::settleHeldCopy() {
+    /* The next draw decides. Sampling the copy, it gets the copy first. Not writing the source, it
+     * leaves the copy to a later draw. Drawing over the source, it is the last chance to make the
+     * copy: the copy is dropped if the last kUnreadCopies to this image went unread, and otherwise
+     * made, and watched as a dropped one is. */
+    waitForShaders();
+    const ColorCopy& held = m_heldCopy;
+    if (drawSamplesImage(held.dst.ptr()) || drawSamplesImage(held.via.ptr())) {
+      if (m_unread.copy.dst == held.dst)
+        m_unread.unread = 0u;
+      flushHeldCopy();
+      return;
+    }
+    bool writes = false;
+    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
+      const Rc<MtlTextureView>& c = m_pass.targets.color[i];
+      writes = writes || (c != nullptr && c->image == held.src && (m_blend[i].writeMask & 0xFu));
+    }
+    if (!writes)
+      return;
+    // One dropped copy at a time: a late read of another would go unseen.
+    if (m_unread.waiting && m_unread.copy.src != nullptr) {
+      flushHeldCopy();
+      return;
+    }
+    if (m_unread.copy.dst != held.dst) {
+      m_unread = UnreadCopy();
+      m_unread.copy.dst = held.dst;
+    }
+    if (m_unread.unread >= kUnreadCopies) {
+      m_unread.copy = std::exchange(m_heldCopy, ColorCopy());
+      if (unlikely(prof::g_profEnabled))
+        m_rs[rstats::CopiesUnread]++;
+    } else {
+      flushHeldCopy();
+    }
+    m_unread.waiting = true;
+    m_unread.bound   = true;
+  }
+
+  // All of img gets new contents: if it is the watched copy's destination, nothing read that copy.
+  void MtlContextImpl::noteCopyOverwritten(const MtlTexture* img) {
+    if (likely(!m_unread.waiting) || m_unread.copy.dst.ptr() != img)
+      return;
+    m_unread.waiting  = false;
+    m_unread.copy.src = m_unread.copy.via = nullptr;
+    m_unread.unread++;
+  }
+
+  // Something is about to read the watched copy's destination.
+  void MtlContextImpl::readUnreadCopy() {
+    m_unread.waiting = false;
+    m_unread.unread  = 0u;
+    if (m_unread.copy.src == nullptr)
+      return;
+    // The source has been drawn over since: the copy gets what it holds now, this once.
+    Logger::warn("D9MT: skipUnreadCopy: a dropped copy was read after all; copies are made at once from now on");
+    m_skipUnreadCopy = false;
+    if (unlikely(prof::g_profEnabled))
+      m_rs[rstats::CopiesLate]++;
+    makeCopy(std::exchange(m_unread, UnreadCopy()).copy);
+  }
+
+  // What was put off for an image the game has released: nobody can read it, and it mustn't keep
+  // the image's memory.
+  void MtlContextImpl::dropReleased() {
+    if (m_heldView != nullptr && m_heldView->refCount() == 1u && m_heldView->image->refCount() == 1u)
+      dropHeldClears();
+    if (m_unread.copy.dst != nullptr && m_unread.copy.dst->refCount() == 1u)
+      m_unread = UnreadCopy();
+  }
+
   void MtlContextImpl::closeIfDrawingSamplesDs() {
     const MtlTexture* dsImg = m_pass.targets.depthStencil != nullptr
       ? m_pass.targets.depthStencil->image.ptr() : nullptr;
@@ -947,6 +1097,7 @@ namespace dxvk::backend {
     if (sameAttachment(p.targets.depthStencil, view)) {
       if (clear & MtlAspectDepth)   { p.clearDepth = true;   p.depthClear = value.depth; }
       if (clear & MtlAspectStencil) { p.clearStencil = true; p.stencilClear = value.stencil; }
+      dropRectClears(p.rectClears, clear & MtlAspectDepth, clear & MtlAspectStencil);
       return true;
     }
     return false;
@@ -960,6 +1111,11 @@ namespace dxvk::backend {
         (void*)(view ? view->image.ptr() : nullptr),
         " rgba=", value.color.r, ",", value.color.g, ",", value.color.b));
     const rstats::Cause cause = clear & MtlAspectColor ? rstats::Cause::ClearColor : rstats::Cause::ClearDs;
+    // Before the pass learns that the clear overwrites the copy's source (discardMask).
+    if (unlikely(m_heldCopy.dst != nullptr))
+      flushHeldCopy();
+    if ((clear & MtlAspectColor) && view != nullptr)
+      noteCopyOverwritten(view->image.ptr());
     // A clear of a visit's targets folds into the visit, as into any pending pass; a clear of
     // anything else realizes it first.
     if (unlikely(m_visitPending)) {
@@ -1047,7 +1203,7 @@ namespace dxvk::backend {
 
   bool MtlContextImpl::clearDepthStencilInPass(const Rc<MtlTextureView>& view, const WMTViewport& vp,
                                                const WMTScissorRect& sc, bool clearDepth, bool clearStencil,
-                                               obj_handle_t dsso, uint32_t stencilRef, float depth) {
+                                               uint32_t stencilRef, float depth) {
     /* A depth/stencil clear clipped to a small viewport, before or between draws of one pass
      * (e.g. a stencil mask cleared mid-pass, or sequential sub-rect clears of a shadow atlas).
      * Ending or skipping the pass for it stores and reloads every attachment and adds a pass of
@@ -1089,22 +1245,30 @@ namespace dxvk::backend {
         return rejectInpassClear(Reject::Sampled);
     }
 
-    RenderPsoKey key = {};
-    key.vsCookie = uint64_t(m_depthClearVs->library);
-    key.fsCookie = 0u;
-    uint8_t colorCount = 0u;
-    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
-      const Rc<MtlTextureView>& c = target.targets.color[i];
-      if (c == nullptr)
-        continue;
-      key.colors[i].pixelFormat = uint32_t(c->key.format);
-      key.colors[i].writeMask   = 0u;
-      colorCount = uint8_t(i + 1u);
+    if (m_deferRectClears) {
+      // An aspect that already holds the value everywhere needs no clear: a shadow atlas's stencil,
+      // which nothing but clears to 0 ever writes, stays a known clear and is neither loaded nor stored.
+      clearDepth   = clearDepth   && !dsHolds(target, kAttDepth, depth, stencilRef);
+      clearStencil = clearStencil && !dsHolds(target, kAttStencil, depth, stencilRef);
+      if (!clearDepth && !clearStencil) {
+        if (unlikely(prof::g_profEnabled))
+          m_rs[rstats::ClearsRectDsIn]++;
+        return true;
+      }
+
+      // No draw on these targets yet: the clear waits for one (materializePass, resolveVisit).
+      if (!target.active && attViewEligible(view.ptr()) && target.rectClears.size() < kMaxRectClears) {
+        if (unlikely(prof::g_profEnabled)) {
+          m_rs[rstats::ClearsRectDsIn]++;
+          m_rs[rstats::ClearsHeld]++;
+        }
+        keepRectClear(realize ? m_visit.rectClears : m_pass.rectClears,
+          { vp, sc, stencilRef, depth, clearDepth, clearStencil });
+        return true;
+      }
     }
-    key.colorCount  = colorCount;
-    key.sampleCount = uint8_t(std::max(view->image->info().sampleCount, 1u));
-    obj_handle_t pso = m_psoCache.getSync(
-      key, m_depthClearVs->library, 0u, m_depthClearVs->entryName, nullptr);
+
+    const obj_handle_t pso = rectClearPso(target.targets);
     if (!pso)
       return rejectInpassClear(Reject::Pipeline);
 
@@ -1117,9 +1281,6 @@ namespace dxvk::backend {
       flushCmdChunk();
     }
 
-    m_pass.dsUsed = true;   // the clear's draw writes the depth-stencil
-    if (shaderRead)
-      m_pass.dsClearedInPass = true;
     if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::ClearsRectDsIn]++;
       m_pass.clearsIn++;
@@ -1127,9 +1288,181 @@ namespace dxvk::backend {
     static std::atomic<bool> s_logged = { false };   // devices record on threads of their own
     if (unlikely(!s_logged.load(std::memory_order_relaxed)) && !s_logged.exchange(true))
       Logger::info("D9MT: inpassClear: a depth/stencil clear drawn inside its pass");
+
+    drawRectClear({ vp, sc, stencilRef, depth, clearDepth, clearStencil }, pso);
+    return true;
+  }
+
+  void MtlContextImpl::keepRectClear(std::vector<RectClear>& list, const RectClear& c) {
+    // What the new clear covers needn't be drawn any more.
+    for (RectClear& o : list) {
+      if (c.sc.x <= o.sc.x && c.sc.y <= o.sc.y && c.sc.x + c.sc.width >= o.sc.x + o.sc.width
+       && c.sc.y + c.sc.height >= o.sc.y + o.sc.height) {
+        o.clearDepth   = o.clearDepth   && !c.clearDepth;
+        o.clearStencil = o.clearStencil && !c.clearStencil;
+      }
+    }
+    dropRectClears(list, false, false);
+    list.push_back(c);
+  }
+
+  void MtlContextImpl::dropRectClears(std::vector<RectClear>& list, bool depth, bool stencil) {
+    for (RectClear& o : list) {
+      o.clearDepth   = o.clearDepth   && !depth;
+      o.clearStencil = o.clearStencil && !stencil;
+    }
+    const auto end = std::remove_if(list.begin(), list.end(),
+      [] (const RectClear& o) { return !o.clearDepth && !o.clearStencil; });
+    if (unlikely(prof::g_profEnabled))
+      m_rs[rstats::ClearsHeldDropped] += uint64_t(list.end() - end);
+    list.erase(end, list.end());
+  }
+
+  bool MtlContextImpl::dsHolds(const PendingPass& p, uint32_t slot, float depth, uint32_t stencil) const {
+    /* Whether all of p's depth (or stencil) is known to hold the value: from a full clear folded
+     * into p or recorded in the image's state, with no draw and no part-surface clear since. */
+    const bool isDepth = slot == kAttDepth;
+    const Rc<MtlTextureView>& v = p.targets.depthStencil;
+    if (!attViewEligible(v.ptr()) || (p.active && ((p.writtenMask >> slot) & 1u)))
+      return false;
+    auto touches = [isDepth] (const std::vector<RectClear>& list) {
+      for (const RectClear& c : list) {
+        if (isDepth ? c.clearDepth : c.clearStencil)
+          return true;
+      }
+      return false;
+    };
+    if (touches(p.rectClears))
+      return false;
+    if (isDepth ? p.clearDepth : p.clearStencil)
+      return isDepth ? p.depthClear == depth : p.stencilClear == stencil;
+    if (m_heldView != nullptr && m_heldView->image == v->image && touches(m_heldClears))
+      return false;
+    const auto* img = static_cast<const MtlTextureImpl*>(v->image.ptr());
+    const attopt::AspectState& st = isDepth ? img->attDepth : img->attStencil;
+    return (st.content == attopt::Content::Lazy || st.content == attopt::Content::Cleared)
+        && (isDepth ? st.value.c[0] == depth : st.value.stencil == stencil);
+  }
+
+  // Whether p, which drew nothing, can leave its part-surface clears behind instead of drawing them:
+  // not beside another image's, and not more than kMaxRectClears that don't cover one another.
+  bool MtlContextImpl::canHoldRectClears(const PendingPass& p) const {
+    return p.rectClears.empty() || m_heldView == nullptr
+      || (m_heldView->image == p.targets.depthStencil->image
+       && m_heldClears.size() + p.rectClears.size() <= kMaxRectClears);
+  }
+
+  void MtlContextImpl::holdRectClears(PendingPass& p) {
+    const Rc<MtlTextureView>& ds = p.targets.depthStencil;
+    if (m_heldView != nullptr && ds != nullptr && m_heldView->image == ds->image)
+      dropRectClears(m_heldClears, p.clearDepth, p.clearStencil);   // p's full clears came later
+    m_heldBound = m_heldBound || !p.rectClears.empty();
+    for (const RectClear& c : p.rectClears) {
+      m_heldView = ds;
+      keepRectClear(m_heldClears, c);
+    }
+    p.rectClears.clear();
+    if (m_heldClears.empty())
+      m_heldView = nullptr;
+  }
+
+  void MtlContextImpl::takeHeldClears() {
+    // The pass about to start attaches the held image: its clears come first.
+    const Rc<MtlTextureView>& ds = m_pass.targets.depthStencil;
+    if (ds == nullptr || ds->image != m_heldView->image)
+      return;
+    dropRectClears(m_heldClears, m_pass.clearDepth, m_pass.clearStencil);   // the pass's full clears came later
+    std::vector<RectClear> list = std::exchange(m_heldClears, { });
+    m_heldView = nullptr;
+    for (const RectClear& c : m_pass.rectClears)
+      keepRectClear(list, c);
+    m_pass.rectClears = std::move(list);
+  }
+
+  void MtlContextImpl::flushHeldClears() {
+    // The open pass's draws so far read what memory holds now, before these clears.
+    if (m_pass.active) {
+      prof::bump(prof::CntPassCloseClear);
+      closePass(rstats::Cause::ClearRectDs);
+    }
+    PendingPass saved = std::move(m_pass);
+    m_pass = PendingPass();
+    m_pass.targets.depthStencil = std::exchange(m_heldView, nullptr);
+    m_pass.rectClears = std::exchange(m_heldClears, { });
+    m_pass.pending = true;
+    materializePass();
+    closePass();
+    m_pass = std::move(saved);
+  }
+
+  // The held clears' image was overwritten, discarded or released.
+  void MtlContextImpl::dropHeldClears() {
+    dropRectClears(m_heldClears, true, true);
+    m_heldView = nullptr;
+  }
+
+  /* There is no pipeline for the clears in a pass on these colour formats: a pass on the depth-stencil
+   * alone draws them, after the full clears. Its pipeline was there when the clears were held
+   * (clearDepthStencilRect). */
+  void MtlContextImpl::splitRectClears() {
+    PendingPass saved = std::exchange(m_pass, PendingPass());
+    bool anyColor = false;
+    for (const auto& c : saved.targets.color)
+      anyColor = anyColor || c != nullptr;
+    if (anyColor) {
+      m_pass.targets.depthStencil = saved.targets.depthStencil;
+      m_pass.clearDepth   = std::exchange(saved.clearDepth, false);
+      m_pass.clearStencil = std::exchange(saved.clearStencil, false);
+      m_pass.depthClear   = saved.depthClear;
+      m_pass.stencilClear = saved.stencilClear;
+      m_pass.rectClears   = std::exchange(saved.rectClears, { });
+      m_pass.pending      = true;
+      materializePass();
+      closePass();
+    }
+    m_pass = std::move(saved);
+  }
+
+  // The first draws of the pass that has just started.
+  void MtlContextImpl::drawPendingRectClears() {
+    const std::vector<RectClear> list = std::exchange(m_pass.rectClears, { });
+    const obj_handle_t pso = rectClearPso(m_pass.targets);
+    if (unlikely(!pso))
+      return;
+    for (const RectClear& c : list)
+      drawRectClear(c, pso);
+    if (unlikely(prof::g_profEnabled))
+      m_rs[rstats::ClearsHeldRun] += list.size();
+  }
+
+  // The clear's pipeline for a pass on these targets: their colour formats with nothing written.
+  obj_handle_t MtlContextImpl::rectClearPso(const MtlRenderTargets& targets) {
+    RenderPsoKey key = {};
+    key.vsCookie = uint64_t(m_depthClearVs->library);
+    key.fsCookie = 0u;
+    uint8_t colorCount = 0u;
+    for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets; i++) {
+      const Rc<MtlTextureView>& t = targets.color[i];
+      if (t == nullptr)
+        continue;
+      key.colors[i].pixelFormat = uint32_t(t->key.format);
+      key.colors[i].writeMask   = 0u;
+      colorCount = uint8_t(i + 1u);
+    }
+    key.colorCount  = colorCount;
+    key.sampleCount = uint8_t(std::max(targets.depthStencil->image->info().sampleCount, 1u));
+    return m_psoCache.getSync(
+      key, m_depthClearVs->library, 0u, m_depthClearVs->entryName, nullptr);
+  }
+
+  void MtlContextImpl::drawRectClear(const RectClear& c, obj_handle_t pso) {
+    const Rc<MtlTextureView>& view = m_pass.targets.depthStencil;
+    m_pass.dsUsed = true;   // the clear's draw writes the depth-stencil
+    if ((view->image->info().usage & MtlTextureUsageShaderRead) != 0u)
+      m_pass.dsClearedInPass = true;
     view->image->setTrackingSerial(m_currentSerial);
 
-    const float params[8] = { 0.f, 0.f, 0.f, 0.f, depth, 0.f, 0.f, 0.f };
+    const float params[8] = { 0.f, 0.f, 0.f, 0.f, c.depth, 0.f, 0.f, 0.f };
     RingSlice rs = m_device->uploadRing().allocate(sizeof(params), 256u);
     std::memcpy(rs.cpuPtr, params, sizeof(params));
     obj_handle_t table = selectBlitArgTable();
@@ -1138,15 +1471,15 @@ namespace dxvk::backend {
     auto* p = m_cmdChunk.append<wmtcmd_mtl4_setpso>(uint16_t(WMTMtl4RenderCommandSetPSO));
     p->pso = pso;
     auto* d = m_cmdChunk.append<wmtcmd_mtl4_setdsso>(uint16_t(WMTMtl4RenderCommandSetDepthStencilState));
-    d->dsso = dsso;
-    if (clearStencil) {
+    d->dsso = rectClearState(c.clearDepth, c.clearStencil);
+    if (c.clearStencil) {
       auto* r = m_cmdChunk.append<wmtcmd_mtl4_setstencilref>(uint16_t(WMTMtl4RenderCommandSetStencilReferenceValue));
-      r->reference = stencilRef;
+      r->reference = c.stencil;
     }
     auto* v = m_cmdChunk.append<wmtcmd_mtl4_setviewport>(uint16_t(WMTMtl4RenderCommandSetViewport));
-    v->viewport = vp;
+    v->viewport = c.vp;
     auto* s = m_cmdChunk.append<wmtcmd_mtl4_setscissorrect>(uint16_t(WMTMtl4RenderCommandSetScissorRect));
-    s->rect = sc;
+    s->rect = c.sc;
     // The rest of the state a separate pass starts with: no culling, no depth bias, clip, filled.
     auto* cu = m_cmdChunk.append<wmtcmd_mtl4_setcullmode>(uint16_t(WMTMtl4RenderCommandSetCullMode));
     cu->mode = uint64_t(WMTCullModeNone);
@@ -1180,8 +1513,7 @@ namespace dxvk::backend {
     m_dirty |= DirtyPso | DirtyViewport | DirtyDepthStencil | DirtyStencilRef
              | DirtyDepthBias | DirtyRasterizer | DirtyBlendColor;
     if (m_attOpt)
-      m_pass.writtenMask |= uint8_t((clearDepth ? 1u << kAttDepth : 0u) | (clearStencil ? 1u << kAttStencil : 0u));
-    return true;
+      m_pass.writtenMask |= uint8_t((c.clearDepth ? 1u << kAttDepth : 0u) | (c.clearStencil ? 1u << kAttStencil : 0u));
   }
 
   void MtlContextImpl::flushPendingClears() {
@@ -1190,8 +1522,10 @@ namespace dxvk::backend {
     bool any = m_pass.clearDepth || m_pass.clearStencil;
     for (bool c : m_pass.clearColor)
       any = any || c;
-    if (!any)
+    if (!any && canHoldRectClears(m_pass)) {
+      holdRectClears(m_pass);
       return;
+    }
     prof::bump(prof::CntPassCloseClear);
     if (unlikely(prof::g_profEnabled)) {
       m_rs[rstats::ClearPasses]++;
@@ -1204,6 +1538,21 @@ namespace dxvk::backend {
   void MtlContextImpl::materializePass() {
     if (m_pass.active)
       return;
+    if (unlikely(m_heldView != nullptr))
+      takeHeldClears();
+    if (unlikely(m_unread.waiting)) {
+      // Drawing over a part of the copy's destination keeps the rest of it.
+      for (uint32_t i = 0u; i < MtlRenderTargets::MaxColorTargets && m_unread.waiting; i++) {
+        const Rc<MtlTextureView>& v = m_pass.targets.color[i];
+        if (v != nullptr && v->image == m_unread.copy.dst) {
+          PendingPass saved = std::exchange(m_pass, PendingPass());
+          readUnreadCopy();
+          m_pass = std::move(saved);
+        }
+      }
+    }
+    if (unlikely(!m_pass.rectClears.empty()) && !rectClearPso(m_pass.targets))
+      splitRectClears();
 
     m_pass.dsSampled       = false;
     m_pass.dsClearedInPass = false;
@@ -1233,6 +1582,9 @@ namespace dxvk::backend {
       m_argTablesBound = false;
       m_lastEncodedPso = nullptr;
       m_dynValid       = false;
+      // Before the queries count: a query active across the pass mustn't see the clears.
+      if (unlikely(!m_pass.rectClears.empty()))
+        drawPendingRectClears();
       armVisibility();
       return;
     }
@@ -1405,6 +1757,11 @@ namespace dxvk::backend {
   void MtlContextImpl::closePass(rstats::Cause cause) {
     if (!m_pass.active)
       return;
+    if (unlikely(m_heldCopy.dst != nullptr)) {
+      flushHeldCopy();   // ends the pass, as any copy does
+      if (!m_pass.active)
+        return;
+    }
 
     if (m_attOpt) {
       const bool encoded = m_pass.encoder != 0 || createPassEncoder(false);
@@ -1826,7 +2183,10 @@ namespace dxvk::backend {
       a.in.written       = ((m_pass.writtenMask >> s) & 1u) != 0u;
       a.in.discardAfter  = ((m_pass.discardMask >> s) & 1u) != 0u || (s >= kAttDepth && m_pass.discardDs);
       // The bindings scan only matters when a store could be skipped.
-      a.in.sampled = eligible && full && optOn && !a.in.written && attSampled(img);
+      // D3D9 never samples the stencil of a depth-stencil texture (attBindSampled); deferRectClears
+      // keeps a shadow map's stencil out of memory by it.
+      a.in.sampled = eligible && full && optOn && !a.in.written
+        && !(m_deferRectClears && s == kAttStencil) && attSampled(img);
       a.in.readHint = attopt::readRecently(st, m_attFrame);
       a.d = attopt::decide(a.in);
       if (a.d.restoreFirst && dryRun) {
@@ -2093,6 +2453,9 @@ namespace dxvk::backend {
     auto* t = static_cast<MtlTextureImpl*>(view->image.ptr());
     // A bind while no pass is open counts for the pass that opens next.
     t->attSampledEpoch = m_pass.active ? m_pass.epoch : m_attEpoch + 1u;
+    // Bound to sample: only a draw that does needs held clears or a dropped copy (prepareDraw).
+    m_heldBound    = m_heldBound    || (m_heldView != nullptr && m_heldView->image.ptr() == t);
+    m_unread.bound = m_unread.bound || m_unread.copy.dst.ptr() == t;
     // Sampling reads the view's aspects only: D3D9 samples the depth of a
     // depth-stencil texture (shadow maps, INTZ), never its stencil, so a
     // stencil cleared but never stored stays Lazy instead of being re-cleared.
@@ -2104,6 +2467,12 @@ namespace dxvk::backend {
     auto* t = static_cast<MtlTextureImpl*>(const_cast<MtlTexture*>(img));
     if (t == nullptr)
       return;
+    if (why != rstore::Reason::Sample) {
+      if (unlikely(m_heldView != nullptr) && m_heldView->image.ptr() == img)
+        flushHeldClears();
+      if (unlikely(m_unread.waiting) && m_unread.copy.dst.ptr() == img)
+        readUnreadCopy();
+    }
     using attopt::Content;
     auto known = [] (const attopt::AspectState& st) {
       return st.content == Content::Lazy || st.content == Content::Cleared;
@@ -2138,6 +2507,9 @@ namespace dxvk::backend {
   void MtlContextImpl::attOverwrite(const MtlTexture* img) {
     if (img == nullptr)
       return;
+    if (unlikely(m_heldView != nullptr) && m_heldView->image.ptr() == img)
+      dropHeldClears();
+    noteCopyOverwritten(img);
     auto* t = static_cast<MtlTextureImpl*>(const_cast<MtlTexture*>(img));
     attopt::noteOverwrite(t->attColor);
     attopt::noteOverwrite(t->attDepth);
@@ -2251,6 +2623,8 @@ namespace dxvk::backend {
       m_pass.discardDs = true;
       return;
     }
+    if (unlikely(m_heldView != nullptr) && m_heldView->image == image)
+      dropHeldClears();
     t->attColor.content = t->attDepth.content = t->attStencil.content = attopt::Content::Undefined;
   }
 
@@ -2628,6 +3002,15 @@ namespace dxvk::backend {
       closePass(rstats::Cause::FoldedResolve);
       if (unlikely(prof::g_profEnabled))
         m_split.note(m_rs, rstats::Cause::FoldedResolve);
+    }
+    if (unlikely(m_heldCopy.dst != nullptr))
+      settleHeldCopy();
+    if (unlikely(m_heldView != nullptr) && m_heldBound && drawReads(m_heldView->image.ptr(), m_heldBound))
+      flushHeldClears();
+    if (unlikely(m_unread.waiting) && m_unread.bound) {
+      waitForShaders();
+      if (drawReads(m_unread.copy.dst.ptr(), m_unread.bound))
+        readUnreadCopy();
     }
     prof::Scope profScope(prof::PrepareDraw);
     if (unlikely(!m_pass.active))

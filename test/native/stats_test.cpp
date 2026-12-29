@@ -376,6 +376,18 @@ static void testPackAndCarryLines() {
   CHECK(fields == 15u + 14u * 10u + 11u * 11u);
 }
 
+// SetShaderConstantB as the device counts it: only a value that changes is a change.
+static void testBoolWrites() {
+  stats::ConstCounts cc;
+  uint32_t bits = 0u;
+  for (int value : { 1, 2, 0, 0 }) {   // true, another true, false, false again
+    cc.noteWrite(1u, cc.noteBools(1u, &bits, 3u, &value, 1u));
+    bits = value ? bits | (1u << 3u) : bits & ~(1u << 3u);
+  }
+  CHECK(cc.writes[1] == 4u && cc.changed[1] == 2u && cc.changedBytes[1] == 8u);
+  CHECK(!cc.writes[0] && !cc.changed[0] && !cc.changedBytes[0]);
+}
+
 static void checkLines(const stats::Window::Lines& lines) {
   std::printf("%s\n%s\n", lines.stats.c_str(), lines.elig.c_str());
   CHECK(lines.stats.size() + hitch::stampSuffix("23:59:59.999").size() < 960);
@@ -427,6 +439,7 @@ int main(int, char** argv) {
   testFlushVerdicts();
   testHintLine();
   testPackAndCarryLines();
+  testBoolWrites();
   constexpr uint64_t ms = 1000000u;
   stats::Window w;
   uint64_t t = 5000u * ms;
@@ -469,6 +482,11 @@ int main(int, char** argv) {
   rs.v[rstats::ClearsRectDsIn] = 60u * 2u;
   rs.v[rstats::VisitsKept]     = 60u * 4u;
   rs.v[rstats::DsDropped]      = 60u * 1u;
+  rs.v[rstats::ClearsHeld]        = 60u * 5u;
+  rs.v[rstats::ClearsHeldRun]     = 60u * 2u;
+  rs.v[rstats::ClearsHeldDropped] = 60u * 3u;
+  rs.v[rstats::CopiesUnread]      = 60u;
+  rs.v[rstats::CopiesLate]        = 1u;
   stats::CompileTotals ct;
   ct.shaders = 3u; ct.psos = 2u; ct.waits = 1u; ct.waitsNs = 12500000u;
   stats::Extra extra;
@@ -553,7 +571,8 @@ int main(int, char** argv) {
   CHECK(lines.elig == "ELIG t=1 | drawCalls=0 streamCalls=0 streamBinds=0 offsetOnly=0 offsetToDraw=0 chunkRetry=1416"
     " changedVsB=0 copiedVsB=422912 changedPsB=0 copiedPsB=15104 drawArgs=0 abBuild=0 abAvoidVs=0 abAvoidPs=0 newPairs=0"
     " | splitMiBSubmit=315.0 splitMiBXfer=0.0 splitMiBClear=105.0 splitMiBOther=0.0"
-    " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0");
+    " | clrOpen=2.0 clrPending=1.0 clrViewFull=0.0 clrRect=0.5 clrRectDs=3.0 clrRectDsIn=2.0 visitKept=4.0 dsDrop=1.0"
+    " clrHeld=5.0 clrHeldRun=2.0 clrHeldDrop=3.0 copyUnread=1.0 copyLate=1");
 
   // The next window reports deltas only, and a negative saving (restores).
   for (int i = 0; i < 63; i++) {
@@ -575,7 +594,7 @@ int main(int, char** argv) {
   cc.noteVectors(1, data, data, 2);
   const uint32_t bits[] = { 0x80000000, 0 };
   const int values[] = { 2, 1 };
-  cc.noteBools(1, bits, 31, values, 2);
+  CHECK(cc.noteBools(1, bits, 31, values, 2));
   cc.noteUpload(0, 48, 256);
   cc.noteUpload(1, 32, 32);
   extra.frontend.drawCalls = 3;
@@ -589,7 +608,8 @@ int main(int, char** argv) {
   CHECK(lines.elig == "ELIG t=2 | drawCalls=3 streamCalls=1 streamBinds=1 offsetOnly=1 offsetToDraw=1 chunkRetry=0"
     " changedVsB=8 copiedVsB=48 changedPsB=4 copiedPsB=32 drawArgs=2 abBuild=3 abAvoidVs=0 abAvoidPs=2 newPairs=4"
     " | splitMiBSubmit=0.0 splitMiBXfer=0.0 splitMiBClear=0.0 splitMiBOther=1.0"
-    " | clrOpen=0.0 clrPending=0.0 clrViewFull=0.0 clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0");
+    " | clrOpen=0.0 clrPending=0.0 clrViewFull=0.0 clrRect=0.0 clrRectDs=0.0 clrRectDsIn=0.0 visitKept=0.0 dsDrop=0.0"
+    " clrHeld=0.0 clrHeldRun=0.0 clrHeldDrop=0.0 copyUnread=0.0 copyLate=0");
   checkLines(lines);
   // The flush fields are this window's only: 63 Presents, nothing carried over.
   CHECK(has(line, " | flushChunk=0.0/0.0 flushRt=0.0/0.0 "));

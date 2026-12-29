@@ -227,6 +227,12 @@ namespace dxvk::rstats {
     ClearsRectDsIn,  //   ... of them drawn inside the open pass, which goes on (#129, inpassClear)
     VisitsKept,      // passes kept open across a visit to other targets that only cleared them (keepPassOverClearVisit)
     DsDropped,       // passes that left their unused depth-stencil out (dropUnusedDepthAttachment)
+    // deferRectClears: ClearsHeld = ClearsHeldRun + ClearsHeldDropped + those still held
+    ClearsHeld,        // part-surface depth/stencil clears that waited for a draw or a reader
+    ClearsHeldRun,     //   ... drawn after all
+    ClearsHeldDropped, //   ... covered by a later clear, overwritten, discarded or released first
+    CopiesUnread,      // whole-surface colour copies dropped because nothing read them (skipUnreadCopy)
+    CopiesLate,        // dropped copies read after all, made from the source as it was then: 0 or 1 a session
     DrawArgs,
     AbBuild,
     AbAvoidVs,

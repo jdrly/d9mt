@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -180,6 +181,15 @@ namespace dxvk::backend {
     static constexpr uint32_t kFfTextureStages = 8u;
     static constexpr size_t kCmdChunkFlushBytes = 4096u;
 
+    // deferRectClears is off here: pass_replay_test.cpp has its cases.
+    struct RectClear { WMTViewport vp; WMTScissorRect sc; uint32_t stencil; float depth; bool clearDepth, clearStencil; };
+    static constexpr size_t kMaxRectClears = 32u;
+    bool m_deferRectClears = false;
+    template<typename... T> bool dsHolds(const T&...) { std::abort(); }
+    bool attViewEligible(const MtlTextureView*) { std::abort(); }
+    void keepRectClear(std::vector<RectClear>&, const RectClear&) { std::abort(); }
+    obj_handle_t rectClearState(bool, bool) { return 0x10u; }
+
     struct PendingPass {
       MtlRenderTargets targets;
       Rc<MtlTexture> resolveDs;
@@ -190,6 +200,7 @@ namespace dxvk::backend {
       bool dsClearedInPass = false;
       uint8_t writtenMask = 0u;
       uint32_t clearsIn = 0u, clearsOut = 0u;
+      std::vector<RectClear> rectClears;
     };
 
     struct StageBindings {
@@ -288,7 +299,7 @@ int main() {
     ctx.m_pass.active = true;
     ctx.m_pass.targets.depthStencil = dsView;
     ctx.m_argTablesBound = true;
-    CHECK(ctx.clearDepthStencilInPass(dsView, makeVp(), makeSc(), true, true, 0x10u, 5u, 0.25f));
+    CHECK(ctx.clearDepthStencilInPass(dsView, makeVp(), makeSc(), true, true, 5u, 0.25f));
     CHECK(ctx.materializeCalls == 0u);
     CHECK(ctx.m_pass.dsUsed);
     CHECK(!ctx.m_pass.dsClearedInPass);
@@ -305,7 +316,7 @@ int main() {
     auto d16View = makeView(d16, 250u);
     ctx.m_pass.active = true;
     ctx.m_pass.targets.depthStencil = d16View;
-    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 1.0f));
     CHECK(ctx.m_pass.dsUsed);
     CHECK(ctx.m_pass.dsClearedInPass);
     CHECK(ctx.m_pass.writtenMask == (1u << 4u));
@@ -319,7 +330,7 @@ int main() {
     ctx.m_pass.active = true;
     ctx.m_pass.dsSampled = true;
     ctx.m_pass.targets.depthStencil = intzRw;
-    CHECK(!ctx.clearDepthStencilInPass(intzRw, makeVp(), makeSc(), true, false, 0x10u, 0u, 0.25f));
+    CHECK(!ctx.clearDepthStencilInPass(intzRw, makeVp(), makeSc(), true, false, 0u, 0.25f));
     CHECK(ctx.m_cmdChunk.types.empty());
     CHECK(ctx.m_psoCache.calls == 0u);
   }
@@ -332,7 +343,7 @@ int main() {
     auto intzRw = makeView(intz, 255u);
     ctx.m_pass.active = true;
     ctx.m_pass.targets.depthStencil = intzRo;
-    CHECK(!ctx.clearDepthStencilInPass(intzRw, makeVp(), makeSc(), true, false, 0x10u, 0u, 0.25f));
+    CHECK(!ctx.clearDepthStencilInPass(intzRw, makeVp(), makeSc(), true, false, 0u, 0.25f));
     CHECK(ctx.m_cmdChunk.types.empty());
     CHECK(ctx.m_psoCache.calls == 0u);
   }
@@ -346,15 +357,15 @@ int main() {
     ctx.m_pass.targets.depthStencil = d16View;
 
     ctx.m_passFeedbackLoop = 1u;
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 1.0f));
     ctx.m_passFeedbackLoop = 0u;
 
     ctx.m_activeOcclusion.push_back(1);
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 1.0f));
     ctx.m_activeOcclusion.clear();
 
     ctx.m_pass.resolveDs = makeTex(0u);
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 1.0f));
     ctx.m_pass.resolveDs = nullptr;
     CHECK(ctx.m_psoCache.calls == 0u);
   }
@@ -368,7 +379,7 @@ int main() {
     ctx.m_pass.active = false;
     ctx.m_pass.targets.depthStencil = d16View;
 
-    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 0.8f));
+    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 0.8f));
     CHECK(ctx.materializeCalls == 1u);
     CHECK(ctx.m_pass.active);
     CHECK(!ctx.m_pass.pending);
@@ -378,7 +389,7 @@ int main() {
     CHECK(ctx.m_psoCache.lastKey.colorCount == 0u);
     CHECK(ctx.bindArgTableCalls == 0u); // arg tables not yet bound on newly materialized pass
 
-    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 0.9f));
+    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 0.9f));
     CHECK(ctx.materializeCalls == 1u); // still the same active pass
     CHECK(ctx.m_rs[rstats::ClearsRectDsIn] == 2u);
   }
@@ -391,7 +402,7 @@ int main() {
     ctx.m_pass.pending = true;
     ctx.m_pass.targets.depthStencil = d16View;
     ctx.m_psoCache.nextPso = 0u;
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 1.0f));
     CHECK(ctx.materializeCalls == 0u);
     CHECK(ctx.m_pass.pending && !ctx.m_pass.active);
   }
@@ -409,7 +420,7 @@ int main() {
     ctx.m_visit.targets.depthStencil = d16View;
     ctx.m_visitFeedback = 0u;
 
-    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 0.8f));
+    CHECK(ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 0.8f));
     CHECK(ctx.realizeCalls == 1u);
     CHECK(ctx.materializeCalls == 1u);
     CHECK(!ctx.m_visitPending);
@@ -427,12 +438,12 @@ int main() {
     ctx.m_visit.pending = true;
     ctx.m_visit.targets.depthStencil = d16View;
     ctx.m_visitFeedback = 1u;
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 0.8f));
+    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 0.8f));
     CHECK(ctx.realizeCalls == 0u);
 
     ctx.m_visitFeedback = 0u;
     ctx.m_psoCache.nextPso = 0u;
-    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0x10u, 0u, 0.8f));
+    CHECK(!ctx.clearDepthStencilInPass(d16View, makeVp(), makeSc(), true, false, 0u, 0.8f));
     CHECK(ctx.realizeCalls == 0u);
   }
 
@@ -518,7 +529,7 @@ int main() {
           case Reject::Sampled:       ctx.m_pass.dsSampled = true; break;
           default:                    ctx.m_psoCache.nextPso = 0u; break;
         }
-        CHECK(!ctx.clearDepthStencilInPass(view, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+        CHECK(!ctx.clearDepthStencilInPass(view, makeVp(), makeSc(), true, false, 0u, 1.0f));
         for (uint32_t i = 0u; i < rstats::Count; i++)
           CHECK(ctx.m_rs[i] == (on && i == rstats::InpassRejects + why ? 1u : 0u));
       }
@@ -534,7 +545,7 @@ int main() {
     ctx.m_pass.active = true;
     ctx.m_pass.targets.depthStencil = view;
     for (int i = 0; i < 2; i++)
-      CHECK(ctx.clearDepthStencilInPass(view, makeVp(), makeSc(), true, false, 0x10u, 0u, 1.0f));
+      CHECK(ctx.clearDepthStencilInPass(view, makeVp(), makeSc(), true, false, 0u, 1.0f));
     ctx.m_pass.clearsOut = 1u;
     ctx.noteSampledClears();   // a draw that doesn't sample it
     CHECK(ctx.m_rs[rstats::ClearsInSampled] == 0u && ctx.m_pass.clearsIn == 2u);

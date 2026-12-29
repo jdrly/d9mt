@@ -143,6 +143,7 @@ namespace foldtest {
       bool     discardDs = false;
       uint32_t openCauses = 0u;
       rstats::CopySpan openCopies;
+      std::vector<int> rectClears;
     };
 
     PendingPass m_pass, m_visit;
@@ -213,6 +214,7 @@ namespace foldtest {
       rules.sampled.clear();
     }
 
+#include "held_work_off.inc"
 #include "fold.inc"
 
     bool writesStencil = true;
@@ -367,7 +369,7 @@ namespace foldtest {
         case OtherTargets:  c.bindRenderTargets(s.targets(Scene::Other, 0u), 0u); break;
         case ClearDs:       c.clearRenderTarget(s.views[Scene::Ds], MtlAspectDepth, MtlClearValue(), 0u); break;
         case ClearInPass:
-          FOLD_CHECK(!c.clearDepthStencilInPass(s.views[Scene::Ds], WMTViewport(), WMTScissorRect(), true, false, 0u, 0u, 1.f));
+          FOLD_CHECK(!c.clearDepthStencilInPass(s.views[Scene::Ds], WMTViewport(), WMTScissorRect(), true, false, 0u, 1.f));
           c.closePass();
           break;
         case SecondResolve: s.resolveDs(); break;
