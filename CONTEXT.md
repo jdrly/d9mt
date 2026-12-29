@@ -265,7 +265,8 @@ turns it on); DXVK's `d3d9.maxFrameRate` is the **DXVK limiter**.
 **Background throttle**
 `D9MT_BG_FPS` / `D9MT_BG_FPS_MINIMIZED`: while the window is hidden or minimized, d9mt skips the
 presents and Present sleeps to this rate (default 30 / 10 fps); for the first second after the
-window disappears, or while there is no drawable, it paces to the display rate instead
+window disappears, or while there is no drawable, it paces to the display rate instead. Hidden for
+longer, it takes one system sleep per frame, without the sleeper's spin
 (`driver/d3d9/d3d9_swapchain.cpp`; [configuration](docs/configuration.md#environment-variables)).
 
 **Sleeper**

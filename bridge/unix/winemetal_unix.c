@@ -2278,6 +2278,15 @@ _D9MT_flushCaches(void *obj) {
   return STATUS_SUCCESS;
 }
 
+static NTSTATUS
+_D9MT_powerState(void *obj) {
+  struct unixcall_power_state *params = obj;
+  NSProcessInfo *info = NSProcessInfo.processInfo;
+  params->state = ((uint64_t)info.thermalState & D9MTPowerThermalMask)
+                | (info.lowPowerModeEnabled ? D9MTPowerLowPowerMode : 0);
+  return STATUS_SUCCESS;
+}
+
 /* The exit flush (#191, #164): bridge/main.c calls it at DLL_PROCESS_DETACH of the process's
  * exit. In Wine's ExitProcess that comes after the process's other Windows threads were
  * terminated and before its last one ends; about 0.5 s after that, wineserver kills the process
@@ -3525,7 +3534,8 @@ _removed_call(void *obj) {
   /* 219 */ RAW(_D9MT_exitTrace) \
   /* 220 */ POOLED(_MTLDevice_newOverlayPipeline) \
   /* 221 */ POOLED(_MetalDrawable_overlayScale) \
-  /* 222 */ POOLED(_D9MT_flushCaches)
+  /* 222 */ POOLED(_D9MT_flushCaches) \
+  /* 223 */ POOLED(_D9MT_powerState)
 
 #define D9MT_POOLED(fn) \
   static NTSTATUS fn##_pooled(void *obj) { \

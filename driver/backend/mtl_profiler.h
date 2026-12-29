@@ -21,6 +21,10 @@ namespace dxvk::backend::prof {
     g_eventReads.fetch_add(1u, std::memory_order_relaxed);
   }
 
+  // beginRecording's waits for a command allocator since the process started (the presenter's
+  // PRESENT-RETURN and slow-acquire lines, read on other threads than CntAllocWait's).
+  inline std::atomic<uint64_t> g_allocatorWaits = { 0u };
+
   // SubmissionTracker::waitFor() calls that started on a serial not submitted yet, and how
   // long they waited (G1's hazard: a carry holding back a submit someone waits on; also the
   // older WaitForResource race, which ends when the CS thread submits). Any thread.

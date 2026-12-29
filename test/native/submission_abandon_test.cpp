@@ -7,6 +7,8 @@
 //    by retireAfter and retireBatch, before and after the drain, and by the drain itself;
 //  - what is retired at or below it still runs, in the drain and after it.
 // Before abandon(), the same tracker runs a due retirement (the control). No D9MT-GPU-HUNG.
+// Last, a tracker whose GPU stops: waitFor reports it once and ends the process, which a wait for
+// skipped frames (MtlPresenter::boundSkippedFrames) relies on.
 //   scripts/test-residency.sh (DXVK's native headers; plain and ASan/UBSan)
 #include "mtl_submission.h"
 
@@ -188,6 +190,17 @@ int main() {
 
   CHECK(g_terminations.load() == 0u);
   delete t;
+
+  g_signaled = 0u;
+  SubmissionTracker::s_sliceMs = 20u;
+  auto* stopped = new SubmissionTracker(0xde5u);
+  const uint64_t never = stopped->onSubmit(0x9u);
+  CHECK(!stopped->gpuHung());
+  stopped->waitFor(never);
+  CHECK(stopped->gpuHung() && g_terminations.load() == 1u);
+  stopped->waitFor(never);                  // parks (here: returns) without a second report
+  CHECK(g_terminations.load() == 1u);
+  delete stopped;
 
   std::printf("%s\n", g_fail ? "FAIL" : "ok");
   std::fflush(stdout);

@@ -13,6 +13,7 @@
 #include "../util/util_string.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <atomic>
 #include <chrono>
@@ -32,6 +33,11 @@ namespace dxvk::backend {
     constexpr int64_t kSlowAcquireLogMs = 50;
     // A geometry change the main thread hasn't applied yet is re-sent after this.
     constexpr int64_t kGeometryResendMs = 500;
+    // lateDrawableBackpressure: the longest a frame waits for its drawable while the GPU works, how
+    // long the GPU may go without completing a submission meanwhile, and how often that is checked.
+    constexpr std::chrono::milliseconds kBusyWaitCap   = std::chrono::milliseconds(150);
+    constexpr std::chrono::milliseconds kBusyWaitStuck = std::chrono::milliseconds(50);
+    constexpr std::chrono::milliseconds kBusyWaitSlice = std::chrono::milliseconds(4);
     constexpr uint64_t kVisUnknown      = ~0ull;
 
     int64_t msSince(Clock::time_point t0, Clock::time_point t1) {
@@ -57,6 +63,7 @@ namespace dxvk::backend {
     : m_device(device), m_desc(desc) {
       m_backend   = static_cast<MtlDeviceImpl*>(device.ptr());
       m_wmtDevice = m_backend ? m_backend->wmtDevice() : 0u;
+      m_lateBackpressure = m_backend && m_backend->appProfile().lateDrawableBackpressure;
 
       obj_handle_t layer = 0u;
       m_view  = CreateMetalViewFromHWND(desc.hwnd, m_wmtDevice, &layer);
@@ -103,6 +110,7 @@ namespace dxvk::backend {
       { std::lock_guard<dxvk::mutex> lock(m_descMutex);
         m_desc = desc;
       }
+      m_recreates.fetch_add(1u);
       // A parked drawable has the old size/format.
       const bool dropped = dropParkedDrawable();
       applyProps("recreate", m_managedHost);
@@ -298,12 +306,12 @@ namespace dxvk::backend {
             " activeSpace=", (vis & WMT_VISIBILITY_ON_ACTIVE_SPACE) != 0u,
             " miniaturized=", (vis & WMT_VISIBILITY_MINIATURIZED) != 0u, ")",
             dropped ? str::format(" [", dropped, " earlier lines suppressed]") : std::string()));
+          if (m_delivery != nullptr && !onScreen(prev) && onScreen(vis))
+            logReturn();
         }
       }
 
-      return (vis & WMT_VISIBILITY_VISIBLE)
-          && (vis & WMT_VISIBILITY_ON_ACTIVE_SPACE)
-          && !(vis & WMT_VISIBILITY_MINIATURIZED);
+      return onScreen(vis);
     }
 
     void setRefreshRate(double hz) override {
@@ -368,6 +376,24 @@ namespace dxvk::backend {
       return m_stalledFlag.load(std::memory_order_relaxed);
     }
 
+    void boundSkippedFrames(uint32_t latency) override {
+      if (!m_lateBackpressure)
+        return;
+      const uint32_t recreates = m_recreates.load();
+      if (m_skipRecreates != recreates) {
+        m_skipRecreates = recreates;
+        m_skipCount     = 0u;
+      }
+      SubmissionTracker& st = m_backend->submissions();
+      const uint64_t serial = st.lastSubmittedSerial();
+      const uint32_t depth  = std::clamp(latency, 2u, uint32_t(m_skipSerials.size()));
+      if (m_skipCount >= depth)
+        st.waitFor(m_skipSerials[(m_skipCount - depth) % m_skipSerials.size()]);
+      m_skipSerials[m_skipCount++ % m_skipSerials.size()] = serial;
+    }
+
+    void endSkippedFrames() override { m_skipCount = 0u; }
+
   private:
 
     Rc<MtlDevice>    m_device;
@@ -398,11 +424,16 @@ namespace dxvk::backend {
     obj_handle_t              m_acqDrawable = 0u;
     Clock::time_point         m_acqRequestedAt = { };
     std::atomic<int64_t>      m_acquireTimeoutUs = { 50000 };
+    std::atomic<uint32_t>     m_recreates = { 0u };
+    bool                      m_lateBackpressure = false;  // the app profile's, set once
 
     // CS thread only (except m_stalledFlag).
     bool                      m_stalled = false;
     Clock::time_point         m_stallStart = { };
     uint64_t                  m_stallSkipped = 0u;
+    std::array<uint64_t, 4>   m_skipSerials = { };  // the last serials of the run's latest frames
+    uint64_t                  m_skipCount = 0u;
+    uint32_t                  m_skipRecreates = 0u;
     std::atomic<bool>         m_stalledFlag = { false };
     LogLimiter                m_stallLog = { 20u, std::chrono::seconds(10) };
     LogLimiter                m_acqLog   = { 20u, std::chrono::seconds(10) };
@@ -430,6 +461,23 @@ namespace dxvk::backend {
         m_layerAttachWarned = true;
         Logger::warn("MtlPresenterImpl: the layer's residency set could not be attached to the queue: its drawables may not be resident when frames are copied into them");
       }
+    }
+
+    static bool onScreen(uint64_t vis) {
+      return (vis & WMT_VISIBILITY_VISIBLE)
+          && (vis & WMT_VISIBILITY_ON_ACTIVE_SPACE)
+          && !(vis & WMT_VISIBILITY_MINIATURIZED);
+    }
+
+    // The window is back on screen: what may slow the GPU's first frames.
+    void logReturn() {
+      const uint32_t power = D9MT_powerState();
+      SubmissionTracker& st = m_backend->submissions();
+      Logger::warn(str::format("PRESENT-RETURN at=", wallClockStamp(),
+        " thermal=", power & D9MTPowerThermalMask, " lowPower=", (power & D9MTPowerLowPowerMode) ? 1 : 0,
+        " allocMiB=", m_device->allocatedBytes() >> 20u,
+        " submitted=", st.lastSubmittedSerial(), " completed=", st.completedSerial(),
+        " allocWaits=", prof::g_allocatorWaits.load()));
     }
 
     void logLayer(const std::string& msg) {
@@ -514,6 +562,7 @@ namespace dxvk::backend {
 
         Clock::time_point requested = m_acqRequestedAt;
         lock.unlock();
+        const GpuState before = m_delivery != nullptr ? gpuState() : GpuState();
 
         auto t0 = Clock::now();
         fatal::breadcrumb("drawable acquire");
@@ -527,6 +576,7 @@ namespace dxvk::backend {
             Logger::warn(str::format("MtlPresenter: ", wallClockStamp(),
               " nextDrawable blocked ", ms, " ms (got=", drawable != 0u,
               ", requested ", msSince(requested, t1), " ms ago)",
+              m_delivery != nullptr ? gpuStateChange(before, gpuState()) : std::string(),
               dropped ? str::format(" [", dropped, " earlier lines suppressed]") : std::string()));
           }
         }
@@ -538,6 +588,44 @@ namespace dxvk::backend {
         if (unlikely(m_delivery != nullptr))
           m_delivery->answered(drawable != 0u);
         m_acqDoneCond.notify_all();
+      }
+    }
+
+    // For the slow-acquire line (D9MT_PROFILE, D9MT_PRESENT_TRACE).
+    struct GpuState { uint64_t submitted = 0u, completed = 0u, allocatorWaits = 0u; };
+
+    GpuState gpuState() {
+      SubmissionTracker& st = m_backend->submissions();
+      return { st.lastSubmittedSerial(), st.completedSerial(), prof::g_allocatorWaits.load() };
+    }
+
+    static std::string gpuStateChange(const GpuState& a, const GpuState& b) {
+      return str::format(" submitted=", a.submitted, "->", b.submitted, " completed=", a.completed, "->",
+        b.completed, " allocWaits=", b.allocatorWaits - a.allocatorWaits);
+    }
+
+    // CS thread, m_acqMutex held by `lock`. Waits on for the requested drawable while the GPU works
+    // through what was submitted: a slow GPU, not a WindowServer that stopped latching, holds it back.
+    void waitWhileGpuBusy(std::unique_lock<dxvk::mutex>& lock, Clock::time_point t0) {
+      SubmissionTracker& st = m_backend->submissions();
+      const uint32_t recreates = m_recreates.load();
+      const uint64_t submitted = st.lastSubmittedSerial();
+      uint64_t completed  = st.completedSerial();
+      auto     progressAt = Clock::now();
+
+      while (!m_acqReady && !m_acqStop && completed < submitted
+          && m_recreates.load() == recreates && isVisible()) {
+        const auto now = Clock::now();
+        if (now >= t0 + kBusyWaitCap || now >= progressAt + kBusyWaitStuck)
+          break;
+        m_acqDoneCond.wait_for(lock, std::min(kBusyWaitSlice,
+          std::chrono::duration_cast<std::chrono::milliseconds>(t0 + kBusyWaitCap - now)
+            + std::chrono::milliseconds(1)));
+        const uint64_t value = st.completedSerial();
+        if (value > completed) {
+          completed  = value;
+          progressAt = Clock::now();
+        }
       }
     }
 
@@ -567,6 +655,9 @@ namespace dxvk::backend {
                       + std::chrono::milliseconds(1);
             m_acqDoneCond.wait_for(lock, left);
           }
+
+          if (!m_acqReady && m_lateBackpressure)
+            waitWhileGpuBusy(lock, t0);
         }
 
         if (m_acqReady) {

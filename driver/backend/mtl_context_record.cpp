@@ -233,6 +233,7 @@ namespace dxvk::backend {
       if (slot == m_allocatorSlot)
         slot = (slot + 1u) % n;
       prof::bump(prof::CntAllocWait);
+      prof::g_allocatorWaits.fetch_add(1u, std::memory_order_relaxed);
       prof::Scope waitScope(prof::AllocWait);
       m_device->submissions().waitFor(m_allocatorSerial[slot]);
     }

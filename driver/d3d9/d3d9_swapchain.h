@@ -175,6 +175,7 @@ namespace dxvk {
     struct PresentThrottle {
       uint32_t    fps    = 0u;       // 0 = no throttle
       const char* reason = nullptr;  // static string, for the log
+      bool        hidden = false;    // hidden for a second or longer: no poll before the deadline
     };
 
     uint32_t                  m_bgFps = 0u;

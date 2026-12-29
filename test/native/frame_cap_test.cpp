@@ -253,6 +253,19 @@ int main() {
     CHECK(s.sleepUntil(t, t - 1u, clock, [&] (uint64_t ns) { sys(ns); }) == t);
     // the floor is capped at 4 ms
     CHECK(framecap::Sleeper(9u * ms).spinNs() == framecap::Sleeper::MaxSpinNs);
+
+    // hidden: one sleep, no spin, and a late end doesn't move the next deadline
+    over = 3u * ms; spun = 0u; sleeps = 0u;
+    uint64_t due = now;
+    const uint64_t first = now;
+    for (int i = 0; i < 30; i++) {
+      due += 33u * ms;
+      framecap::sleepOnce(spinClock() - 1000u, due, sys);
+    }
+    CHECK(sleeps == 30u && spun == 30u * 1000u);   // the caller's one clock read each
+    CHECK(now - first >= 30u * 33u * ms && now - first <= 30u * 33u * ms + 4u * ms);
+    framecap::sleepOnce(due + 1u, due, sys);
+    CHECK(sleeps == 30u);
   }
   // --- the oversleep estimator (driver/util/util_oversleep.h) on its own
   {

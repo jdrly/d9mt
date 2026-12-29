@@ -97,6 +97,13 @@ namespace dxvk {
     // display rate meanwhile, since nothing else does.
     virtual bool isDrawableStalled() const { return false; }
 
+    // CS thread, for a visible frame skipped without a drawable: after its last submit, before its
+    // latency signal. Returns once fewer than `latency` (2 to 4) earlier frames of the same run of
+    // skips are unfinished on the GPU, which nothing else limits: they present nothing. Only under
+    // the app profile's lateDrawableBackpressure. A presented or hidden frame ends the run.
+    virtual void boundSkippedFrames(uint32_t latency) { (void)latency; }
+    virtual void endSkippedFrames() { }
+
     // The window visibility (WMT_VISIBILITY_*) the last isVisible() saw, without checking again
     // (~0: not checked yet). For log lines (HITCH).
     virtual uint64_t lastVisibility() const { return ~0ull; }

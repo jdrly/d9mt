@@ -114,7 +114,10 @@ hash suite's `appswtor` variant (`scripts/run-hash-tests.sh`). The fields:
   instance data and strides below the declaration's vertex size stay in the key
   (`psoDynamicStride`, `driver/backend/mtl_pso_key.h`). The state cache's key signature differs
   from the other app profiles', and a file with their signature is converted
-  ([`state-cache.md`](../state-cache.md) §2).
+  ([`state-cache.md`](../state-cache.md) §2);
+- `lateDrawableBackpressure`: a frame whose drawable is late waits for a slow GPU instead of being
+  skipped at once, and visible frames skipped all the same can't pile up on it
+  (`waitWhileGpuBusy` and `boundSkippedFrames`, `driver/backend/mtl_presenter_impl.cpp`).
 
 ### Update as of 2026-12-23
 

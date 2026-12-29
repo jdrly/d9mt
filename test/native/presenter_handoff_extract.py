@@ -5,7 +5,7 @@ present task out of the swapchain, for test/native/presenter_handoff_test.cpp
 
     presenter_handoff_extract.py <mtl_presenter_impl.cpp> <d3d9_swapchain.cpp> <out dir>
 
-Writes <out dir>/presenter_handoff.inc and <out dir>/present_task.inc.
+Writes <out dir>/presenter_limits.inc, <out dir>/presenter_handoff.inc and <out dir>/present_task.inc.
 Exit 2 if an anchor is missing or not unique.
 """
 import pathlib
@@ -34,6 +34,8 @@ def main():
     swapchain = pathlib.Path(sys.argv[2]).read_text()
     out = pathlib.Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
+    (out / 'presenter_limits.inc').write_text(
+        cut(presenter, '    constexpr std::chrono::milliseconds kBusyWaitCap ', '    constexpr uint64_t kVisUnknown'))
     handoff = ''.join((
         cut(presenter, '    dxvk::thread              m_acqThread;', '    std::atomic<uint64_t>     m_lastVis'),
         cut(presenter, '    void recreate(', '    void setSyncInterval('),
