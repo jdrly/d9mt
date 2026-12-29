@@ -337,6 +337,8 @@ host canary_gate_test -I driver/backend test/native/canary_gate_test.cpp
 host conditions_duplicate_operand_test -O1 -I third_party/dxbc-spirv test/native/conditions_duplicate_operand_test.cpp "$DXBC_LIB"
 host conditions_signed_zero_test -O1 -I third_party/dxbc-spirv test/native/conditions_signed_zero_test.cpp "$DXBC_LIB"
 host draw_bounds_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/backend test/native/draw_bounds_test.cpp
+python3 -I test/native/env_parsing_extract.py driver "$OUT/env_parsing_test.src" || exit 1
+host env_parsing_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/env_parsing_test.src" -I driver/d3d9 -I driver/mtl test/native/env_parsing_test.cpp
 host fan_indices_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/fan_indices_test.cpp
 host ds_discard_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/ds_discard_test.cpp
 host fenced_pool_test -I driver/util test/native/fenced_pool_test.cpp

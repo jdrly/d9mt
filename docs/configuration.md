@@ -134,6 +134,9 @@ is never cleaned. `D9MT_USE_DEFAULT_METAL_CACHE=1` turns all of this off.
 
 ## Environment variables
 
+A negative number, or one with other characters in it (`12abc`), counts as unset in
+`D9MT_COMPILE_THREADS`, `D9MT_BG_FPS`, `D9MT_BG_FPS_MINIMIZED` and `D9MT_MEMSTATS`.
+
 | Variable | Default | Effect |
 |---|---|---|
 | `D9MT_AIR_CACHE` | on | persistent compiled-shader cache (`<user cache dir>/d9mt/air-cache.sqlite3`, for an arm64 Wine `air-cache-arm64.sqlite3`); `0` turns it off, a path relocates it |
@@ -146,7 +149,7 @@ is never cleaned. `D9MT_USE_DEFAULT_METAL_CACHE=1` turns all of this off.
 | `D9MT_STATE_CACHE_EAGER_PREWARM` | off | experiment, not measured yet: `1` lets every prewarm thread work from 2 ready pipelines on instead of more than 32, and on Macs with more than 8 cores keeps half of them (at least one) building while the render thread waits for a compile ([state-cache.md §5](state-cache.md#5-flow)) |
 | `D9MT_STATE_CACHE_SHADER_STORE` | off | experiment, not measured yet: `1` keeps the bytecode of the shaders your recorded pipelines use in `<state cache file>.shaders` and, at the next launch, creates those shaders and prewarms their pipelines before the game creates them. For games that create shaders during play. At most 16 MiB, written only next to the state cache. **The file is derived from your own copy of the game: it is for this Mac only and must never be shared or shipped** ([state-cache.md §3](state-cache.md#3-file-format)) |
 | `D9MT_STATE_CACHE_OFFLINE` | off | set by `d9mt-prewarm.exe` for itself, never for a game: `1` only reads the state cache files, builds nothing before the program says so and offers it the control interface ([prewarm-host.md](prewarm-host.md)) |
-| `D9MT_COMPILE_THREADS` | `min(4, cores/2)` | shader/pipeline compile worker threads; `0` compiles on first use |
+| `D9MT_COMPILE_THREADS` | `min(4, cores/2)` | shader/pipeline compile worker threads; at most `256`; `0` compiles on first use |
 | `D9MT_ASYNC_SKIP` | off | `1` skips draws whose pipeline isn't ready yet: less stutter, brief pop-in; overrides `D9MT_PSO_WAIT_MS` |
 | `D9MT_PSO_WAIT_MS` | off | wait at most this many ms per frame for pending pipelines, then skip (see `d9mt.pipelineWaitBudgetMs`); `off` or `-1` overrides a `dxvk.conf` value |
 | `D9MT_IMAGE_MAP` | on | `0` turns off the image map: `d9mt: image <when> <name> <start>-<end>` lines (their `__TEXT` range) for Metal, each device's driver (AGXMetal…), IOGPU, MetalTools and GPUCompiler (those loaded), and the dyld shared cache's range (`d9mt: image <when> dyld-shared-cache …`), so a `D9MT-FATAL` address that no PE module holds (`no module known at install`) maps to an image and offset offline (`atos` on the same macOS build). Logged by the bridge (`bridge/unix/winemetal_unix.c`) twice per process: at the first device enumeration (`devices`) and before the first render pipeline build (`first-pso`). Never from a dyld callback or an exception handler, and no walk of dyld's image list: each image is found from an address it holds, logged only if it lies in the shared cache (mapped for the life of the process), and held with `dlopen(RTLD_NOLOAD)` while its header is read. With it, once, a `d9mt: device "<name>" …` line per Metal device: its limits (threads and memory per threadgroup, buffer length, working set, argument-buffer samplers, sparse tile size, concurrent compilation tasks) and families (Apple7–Apple10, Metal3, Metal4) |

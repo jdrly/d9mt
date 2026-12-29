@@ -135,10 +135,11 @@ runner of each test it skips. `--macos-only` leaves out what Linux covers just a
 under Wine (the build line is in each source). A test in neither list fails the run,
 and so does any failing or unbuildable test (exit status 1).
 
-Five tests there compile the driver's own lines, cut out by `test/native/*_extract.py`, under ASan/UBSan:
+Six tests there compile the driver's own lines, cut out by `test/native/*_extract.py`, under ASan/UBSan:
 `upload_copy_test` (`UploadPerDrawData`'s clamp and copy), `wait_resource_test` (`WaitForResource` syncs the CS
 thread before it hands out a mapping), `sampler_lod_bias_test` (the LOD bias `createSampler` sends),
-`null_kind_test` (the null texture of an unbound slot) and `pass_barrier_test` (the producer barrier's stages).
+`null_kind_test` (the null texture of an unbound slot), `pass_barrier_test` (the producer barrier's stages) and
+`env_parsing_test` (the numbers in `D9MT_COMPILE_THREADS`, `D9MT_BG_FPS` and `D9MT_MEMSTATS`).
 An extractor takes the source file as its argument, so a test can run on another commit's file.
 
 `sm3_scan_test` (in `scripts/run-native-tests.sh`, under ASan/UBSan) runs the shader scanner of
