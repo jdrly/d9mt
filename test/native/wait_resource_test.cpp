@@ -1,5 +1,5 @@
 // Unit test for D3D9DeviceEx::WaitForResource's contract, under AddressSanitizer and
-// UndefinedBehaviorSanitizer. It compiles the driver's own function: scripts/test-wait-resource.sh
+// UndefinedBehaviorSanitizer. It compiles the driver's own function: scripts/run-native-tests.sh
 // cuts it out of d3d9_device.cpp (test/native/wait_resource_extract.py) into wait_resource.inc,
 // included below, and runs it against a fake device.
 //
@@ -14,7 +14,7 @@
 // submission holds the resource and either is carried or had a flush hint held (frameFlushPacing),
 // and hints one otherwise (neither, or an older submission holds the resource).
 //
-//   scripts/test-wait-resource.sh [d3d9_device.cpp]
+//   scripts/run-native-tests.sh
 #include <atomic>
 #include <chrono>
 #include <cstdint>

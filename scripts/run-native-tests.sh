@@ -5,7 +5,10 @@
 # other test there gets a named skip with the script or environment that runs it; a test in neither
 # list fails, so the inventory can't drift.
 #
-#   scripts/run-native-tests.sh
+#   scripts/run-native-tests.sh [--macos-only]
+#
+# --macos-only: only the tests that Linux can't stand in for (needs_macos below). CI runs the others
+# on Linux.
 #
 # Never starts Wine and never stops a wineserver: ENGINE and WINEPREFIX are not read. The mingw
 # tests run under Wine by hand (their source comments give the command); the dedicated scripts
@@ -14,7 +17,14 @@
 set -uo pipefail
 shopt -s nullglob
 HOST_OS="$(uname -s)"
-[ "$#" = 0 ] || { echo "usage: scripts/run-native-tests.sh" >&2; exit 64; }
+MACOS_ONLY=0
+case "$#:${1:-}" in
+  0:) ;;
+  1:--macos-only)
+    [ "$HOST_OS" = Darwin ] || { echo "FATAL: --macos-only on $HOST_OS leaves out the arm64 code it is for" >&2; exit 64; }
+    MACOS_ONLY=1 ;;
+  *) echo "usage: scripts/run-native-tests.sh [--macos-only]" >&2; exit 64 ;;
+esac
 V2="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$V2/build/native-tests"
 mkdir -p "$OUT"
@@ -111,7 +121,7 @@ build_dxbc_lib() {
   return 0
 }
 
-if build_dxbc_lib; then
+if [ "$MACOS_ONLY" = 0 ] && build_dxbc_lib; then
   DXBC_LIB_OK=1
 fi
 
@@ -196,11 +206,11 @@ run_host_job() {
     return
   fi
 
-  local args=()
-  if [ "$n" = commit_guard_test ]; then
-    args+=(--metalfx)
-  fi
-  if "$OUT/$n" "${args[@]}" > "$OUT/$n.log" 2>&1; then
+  # commit_guard_test leaks on purpose, as the driver does after a dropped submit. Linux's ASan
+  # looks for leaks by default, macOS's doesn't.
+  local asan="${ASAN_OPTIONS:-}"
+  [ "$n" != commit_guard_test ] || asan="${asan:+$asan:}detect_leaks=0"
+  if ASAN_OPTIONS="$asan" "$OUT/$n" > "$OUT/$n.log" 2>&1; then
     printf '%s: ok\n' "$n" > "$OUT/$n.result"
     printf '0\n' > "$OUT/$n.rc"
   else
@@ -219,6 +229,25 @@ on_macos() {
   esac
 }
 
+# What a Linux run can't stand in for: the tick clock, the tests that compile an arm64 branch of the
+# driver (util_bit.h, util_cheap_clock.h), and those of the bridge's own code, which only ever runs
+# on macOS. A new test of either kind belongs here.
+needs_macos() {
+  case "$1" in
+    bitvector_test|copy_split_test|cs_chunk|cs_profile_test|cs_profile_test_tsan|hitch_test) return 0 ;;
+    split_cause_test|staging_window_test|stats_test|up_texmap_oom_test|vertex_stride_test) return 0 ;;
+    air_checkpoint_test|heat_prof_test|metal_cache_test|present_ring_test|pso_health_test) return 0 ;;
+    pso_rotation_test|pso_rotation_test_tsan|screen_test) return 0 ;;
+    *) on_macos "$1" ;;
+  esac
+}
+
+left_to_linux() { # <name>: with --macos-only, records the skip of a test that Linux runs
+  [ "$MACOS_ONLY" = 1 ] && ! needs_macos "$1" || return 1
+  printf '%s: skipped, run on Linux (--macos-only)\n' "$1" > "$OUT/$1.result"
+  printf '0\n' > "$OUT/$1.rc"
+}
+
 host() { # <name> <compiler args...>
   local n="$1"; shift
   listed+="$n "
@@ -233,6 +262,7 @@ host() { # <name> <compiler args...>
     return
   fi
   TEST_ORDER+=("$n")
+  left_to_linux "$n" && return
   wait_slot
   run_host_job "$n" "$needs_dxbc" "$@" &
   RUNNING=$((RUNNING + 1))
@@ -241,6 +271,7 @@ host() { # <name> <compiler args...>
 script() { # <name> <path>: a test that builds itself
   listed+="$1 "
   TEST_ORDER+=("$1")
+  left_to_linux "$1" && return
   wait_slot
   rm -f "${OUT:?}/$1.result" "${OUT:?}/$1.rc"
   (
@@ -276,17 +307,27 @@ host copy_split_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=a
 python3 -I test/native/staging_window_extract.py driver "$OUT/staging_window_test.src" || exit 1
 host staging_window_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/staging_window_test.src" test/native/staging_window_test.cpp
 python3 -I test/native/buffer_create_extract.py driver "$OUT/buffer_create_test.src" || exit 1
-host buffer_create_test -I "$OUT/buffer_create_test.src" test/native/buffer_create_test.cpp
-host buffer_create_test_asan -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/buffer_create_test.src" test/native/buffer_create_test.cpp
+host buffer_create_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/buffer_create_test.src" test/native/buffer_create_test.cpp
 python3 -I test/native/up_texmap_oom_extract.py driver "$OUT/up_texmap_oom_test.src" || exit 1
-host up_texmap_oom_test -I "$OUT/up_texmap_oom_test.src" test/native/up_texmap_oom_test.cpp
-host up_texmap_oom_test_asan -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/up_texmap_oom_test.src" test/native/up_texmap_oom_test.cpp
+host up_texmap_oom_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/up_texmap_oom_test.src" test/native/up_texmap_oom_test.cpp
 python3 -I test/native/presenter_handoff_extract.py driver/backend/mtl_presenter_impl.cpp driver/d3d9/d3d9_swapchain.cpp "$OUT/presenter_handoff_test.src" || exit 1
 python3 -I test/native/format_caps_extract.py driver "$OUT/format_caps_test.src" || exit 1
 host format_caps_test -g -Wno-missing-braces -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/format_caps_test.src" test/native/format_caps_test.cpp driver/mtl/mtl_format.cpp
 host presenter_handoff_test -g -O1 -fsanitize=thread -I "$OUT/presenter_handoff_test.src" test/native/presenter_handoff_test.cpp
 python3 -I test/native/vertex_stride_extract.py driver "$OUT/vertex_stride_test.src" || exit 1
 host vertex_stride_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/vertex_stride_test.src" test/native/vertex_stride_test.cpp driver/mtl/mtl_state_cache_core.cpp driver/mtl/mtl_format.cpp
+# An extractor exits 2 when an anchor is missing or not unique. To test another commit, cut from its files.
+mkdir -p "$OUT/upload_copy_test.src" "$OUT/wait_resource_test.src" "$OUT/sampler_lod_bias_test.src" "$OUT/null_kind_test.src" || exit 1
+python3 -I test/native/upload_copy_extract.py driver/d3d9/d3d9_device.cpp "$OUT/upload_copy_test.src" || exit 1
+host upload_copy_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/upload_copy_test.src" test/native/upload_copy_test.cpp
+python3 -I test/native/wait_resource_extract.py driver/d3d9/d3d9_device.cpp "$OUT/wait_resource_test.src" || exit 1
+host wait_resource_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/wait_resource_test.src" test/native/wait_resource_test.cpp
+python3 -I test/native/sampler_fill_extract.py driver/backend/mtl_device_impl.cpp "$OUT/sampler_lod_bias_test.src" || exit 1
+host sampler_lod_bias_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/sampler_lod_bias_test.src" -I bridge -I driver/backend test/native/sampler_lod_bias_test.cpp
+python3 -I test/native/null_kind_extract.py driver/backend/mtl_context_impl.h driver/backend/mtl_context_transfer.cpp "$OUT/null_kind_test.src" || exit 1
+host null_kind_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/null_kind_test.src" test/native/null_kind_test.cpp
+python3 -I test/native/pass_barrier_extract.py driver/backend/mtl_context_transfer.cpp "$OUT/pass_barrier_test.src" || exit 1
+host pass_barrier_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/pass_barrier_test.src" test/native/pass_barrier_test.cpp
 host app_profile_test -I driver/mtl test/native/app_profile_test.cpp
 host attachment_opt_test -I driver/backend test/native/attachment_opt_test.cpp
 host bitvector_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/util test/native/bitvector_test.cpp
@@ -311,8 +352,7 @@ host fps_limiter_test_tsan -g -O1 -fsanitize=thread -I "$OUT/fps_limiter_test.sr
 host heat_prof_test -rdynamic -I bridge/unix test/native/heat_prof_test.cpp
 host hitch_test -I driver/d3d9 test/native/hitch_test.cpp
 host memory_profile_test -I driver/mtl test/native/memory_profile_test.cpp
-host metal_cache_test -I bridge/unix -I driver/backend test/native/metal_cache_test.cpp
-host metal_cache_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover=all -I bridge/unix -I driver/backend test/native/metal_cache_test.cpp
+host metal_cache_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I bridge/unix -I driver/backend test/native/metal_cache_test.cpp
 host pace_test -I driver/d3d9 test/native/pace_test.cpp
 host present_pacing_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/present_pacing_test.cpp
 host pfv_images_test -I driver/mtl test/native/pfv_images_test.cpp
@@ -350,8 +390,7 @@ else
   printf '0\n' > "$OUT/air_checkpoint_test.rc"
 fi
 host stats_test -I driver/d3d9 test/native/stats_test.cpp
-host split_cause_test -I driver/d3d9 test/native/split_cause_test.cpp
-host split_cause_test_asan -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/split_cause_test.cpp
+host split_cause_test -g -fsanitize=address,undefined -fno-sanitize-recover=all -I driver/d3d9 test/native/split_cause_test.cpp
 host upload_ring_test -I test/native/stubs -I driver/backend test/native/upload_ring_test.cpp driver/backend/mtl_ring.cpp
 host texture_kind_test -I driver/backend test/native/texture_kind_test.cpp
 host xfer_stats_test -g -O1 -fsanitize=thread -I driver/d3d9 test/native/xfer_stats_test.cpp
@@ -402,13 +441,8 @@ skip residency_pso_test "scripts/test-residency.sh (DXVK's native headers; plain
 skip pso_residency_test "scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan)"
 skip submission_abandon_test "scripts/test-residency.sh (DXVK's native headers; plain and ASan/UBSan)"
 skip device_teardown_test "scripts/test-residency.sh (extracts the device destructor from mtl_device_impl.cpp; plain and ASan/UBSan)"
-skip upload_copy_test "scripts/test-upload-copy.sh (extracts d3d9_device.cpp; ASan/UBSan)"
 skip query_getdata_test "scripts/test-query-getdata.sh (compiles d3d9_query.cpp against fakes, with planted-fault controls; ASan/UBSan)"
-skip sampler_lod_bias_test "scripts/test-sampler-lod-bias.sh (extracts createSampler's fill from mtl_device_impl.cpp; ASan/UBSan)"
-skip wait_resource_test "scripts/test-wait-resource.sh (extracts WaitForResource from d3d9_device.cpp; ASan/UBSan)"
 skip arm64ec_parity_test "scripts/test-arm64ec-parity.sh (DXVK's native headers; x86_64 and arm64)"
-skip null_kind_test "scripts/test-null-kind.sh (extracts mtl_context_impl.h and mtl_context_transfer.cpp; ASan/UBSan)"
-skip pass_barrier_test "scripts/test-pass-barrier.sh (extracts emitProducerBarrier from mtl_context_transfer.cpp; ASan/UBSan)"
 
 for f in test/native/*_test.cpp test/native/*.sh test/native/*/run.sh; do
   case "$f" in

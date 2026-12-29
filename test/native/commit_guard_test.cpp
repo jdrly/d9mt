@@ -15,7 +15,7 @@
 //  - the destructor (also extracted): its allocators, whose command memory a committed prefix may
 //    still run from, are released with the context normally, and leaked once the submissions were
 //    abandoned (by its own completing submit(true), or before it).
-//   scripts/test-residency.sh (builds it with the extraction; also against another tree's driver/)
+//   scripts/run-native-tests.sh (builds it with the extraction, under ASan/UBSan)
 #include <array>
 #include <cstdint>
 #include <cstdio>

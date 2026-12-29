@@ -254,7 +254,6 @@ The native unit tests need no Wine and no GPU:
 
 ```bash
 scripts/run-native-tests.sh   # the host tests in test/native/
-scripts/test-upload-copy.sh   # UploadPerDrawData's clamp and copy under ASan/UBSan
 ```
 
 `scripts/run-native-tests.sh` names the runner of each test it skips, and a test it doesn't know

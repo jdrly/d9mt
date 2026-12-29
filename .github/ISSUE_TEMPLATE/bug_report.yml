@@ -158,8 +158,7 @@ body:
       description: >-
         The Collect Logs zip, or the log from `DXVK_LOG_PATH=<dir>` (`<game>_d3d9.log`), ideally
         with `D9MT_PROFILE=1`; for a hang or a GPU fault, also `D9MT_LIFETIME_CHECK=log` and the
-        `IOGPUMetalError` lines of the unified log. When a test program shows it, an apitrace
-        (`scripts/run-apitrace.sh`).
+        `IOGPUMetalError` lines of the unified log. When a test program shows it, an apitrace.
     validations:
       required: true
 

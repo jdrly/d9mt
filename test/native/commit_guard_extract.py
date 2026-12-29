@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """commit_guard_extract.py: cut MtlContextImpl's commit path out of mtl_context_record.cpp by its
-source anchors, for test/native/commit_guard_test.cpp (scripts/test-residency.sh): everything
+source anchors, for test/native/commit_guard_test.cpp (scripts/run-native-tests.sh): everything
 from commitRecorded to the end of submit (commitRecorded, abandonRecording,
 commitPrefix, submit), and the destructor, as the driver has them.
 

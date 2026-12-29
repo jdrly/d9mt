@@ -328,7 +328,6 @@ with tempfile.TemporaryDirectory() as d:
   run_cmd "test-build-jobs" bash "$V2/scripts/test-build-jobs.sh"
   run_cmd "test-perf-compare" python3 -I "$V2/scripts/test-perf-compare.py"
   run_cmd "test-cmp-hash-runs" python3 -I "$V2/scripts/test-cmp-hash-runs.py"
-  run_cmd "test-bench-counters" python3 -I "$V2/scripts/test-bench-counters.py"
   run_cmd "sm3_corpus-check" python3 -I "$V2/scripts/sm3_corpus.py" check
   run_cmd "test-check-switches" python3 -I "$V2/scripts/test-check-switches.py"
   run_cmd "test-check-arm64ec" python3 -I "$V2/scripts/test-check-arm64ec.py"
@@ -339,11 +338,6 @@ with tempfile.TemporaryDirectory() as d:
     run_cmd "test-layout-cmp" python3 -I "$V2/scripts/test-layout-cmp.py"
   else
     skip_step "test-layout-cmp.py (clang not installed)"
-  fi
-  if command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1 && command -v i686-w64-mingw32-g++ >/dev/null 2>&1; then
-    run_cmd "test-cmp-hot-code" bash "$V2/scripts/test-cmp-hot-code.sh"
-  else
-    skip_step "test-cmp-hot-code.sh (needs both mingw compilers)"
   fi
   run_switches_once
 }

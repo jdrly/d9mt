@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """pass_barrier_extract.py: cut MtlContextImpl::emitProducerBarrier out of mtl_context_transfer.cpp
-by its source anchors, for test/native/pass_barrier_test.cpp (scripts/test-pass-barrier.sh).
+by its source anchors, for test/native/pass_barrier_test.cpp (scripts/run-native-tests.sh).
 
     pass_barrier_extract.py <mtl_context_transfer.cpp> <out dir>
 

@@ -11,7 +11,7 @@
 // This checks the commands d9mt encodes, not GPU ordering. The hazard itself hasn't been observed:
 // by Apple's description its GPUs run a pass's vertex work before its fragment work, and it was
 // tested on one M5 Max only (#64).
-//   scripts/test-pass-barrier.sh [mtl_context_transfer.cpp]
+//   scripts/run-native-tests.sh
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>

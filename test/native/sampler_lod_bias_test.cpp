@@ -1,5 +1,5 @@
 // Native test for the sampler LOD bias (driver/backend/mtl_sampler_bias.h) and for the bias that
-// MtlDeviceImpl::createSampler hands the bridge. scripts/test-sampler-lod-bias.sh cuts
+// MtlDeviceImpl::createSampler hands the bridge. scripts/run-native-tests.sh cuts
 // createSampler's fill of WMTSamplerInfo out of mtl_device_impl.cpp (sampler_fill_extract.py)
 // into sampler_fill.inc, included below, and runs it against a fake MTLDevice_newSamplerState
 // that keeps the struct it gets.
@@ -7,7 +7,7 @@
 // The helper's rules go through one table each. Stubs that get one rule wrong run through the
 // same tables and must fail them: a table they passed wouldn't test that rule.
 //
-//   scripts/test-sampler-lod-bias.sh [<rev>]
+//   scripts/run-native-tests.sh
 #include "winemetal.h"
 #include "mtl_sampler_bias.h"
 
