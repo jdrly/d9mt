@@ -9,7 +9,7 @@
 // Before abandon(), the same tracker runs a due retirement (the control). No D9MT-GPU-HUNG.
 // Last, a tracker whose GPU stops: waitFor reports it once and ends the process, which a wait for
 // skipped frames (MtlPresenter::boundSkippedFrames) relies on.
-//   scripts/test-residency.sh (DXVK's native headers; plain and ASan/UBSan)
+//   scripts/test-residency.sh (DXVK's native headers; ASan/UBSan)
 #include "mtl_submission.h"
 
 #include <unistd.h>

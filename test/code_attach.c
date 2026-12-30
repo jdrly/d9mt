@@ -14,10 +14,8 @@
 // Expected picture: left quad (128,255,255), middle green, right green on blue (MSAA edges);
 // bottom left: the depth texture's shadow-map sample (left), black (middle), green (right);
 // bottom right: the shadow-map sample.
-// Run with D9MT_NO_ATTACHMENT_OPT=1 for the reference: the dumps must match. At frame 100 the
-// test creates C:\d9mt-test\DUMP (a steady-state frame for a D9MT_DUMP_TRIGGER=1 run, after
-// the read hint has settled) and it quits after 200 frames (device released: the
-// RESTORE-SUMMARY line under D9MT_PROFILE).
+// Run with D9MT_NO_ATTACHMENT_OPT=1 for the reference: the frames must match. It quits after
+// 200 frames (device released: the RESTORE-SUMMARY line under D9MT_PROFILE).
 #include "harness/d9_test_scene.h"
 
 int main(void) {
@@ -163,11 +161,6 @@ int main(void) {
 
     IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
     frames++;
-    if (frames == 100) {
-      HANDLE h = CreateFileA("C:\\d9mt-test\\DUMP", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-      if (h != INVALID_HANDLE_VALUE)
-        CloseHandle(h);
-    }
     if (frames == 200)
       break;
   }

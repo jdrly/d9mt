@@ -71,4 +71,3 @@ with open(os.path.join(out, 'null_kind_extract.h'), 'w') as f:
     f.write('template <typename Bindings, typename FnPtr>\n'
             'inline uint32_t tableTextureMask(Bindings& b, const FnPtr& fn) {\n  '
             + mask_block + '\n  return texMask;\n}\n')
-print('null_kind_extract: ok')

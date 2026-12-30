@@ -12,7 +12,7 @@
 //  - a failed build adds nothing;
 //  - a key both a draw and the prewarm want is built once;
 //  - D9MT_PROFILE: a miss stamps its build's chronology, and a hit changes nothing of it.
-// Run by scripts/test-residency.sh (DXVK's native headers; plain, ASan/UBSan and TSan).
+// Run by scripts/test-residency.sh (DXVK's native headers; ASan/UBSan and TSan).
 #include "mtl_pso_cache.h"
 #include "mtl_residency.h"
 

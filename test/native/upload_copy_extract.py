@@ -72,7 +72,6 @@ def main():
         with open(os.path.join(out, name), "w", encoding="utf-8") as f:
             f.write(f'#line {a + 1} "{path}"\n')
             f.write("\n".join(lines[a:b + 1]) + "\n")
-        print(f"[upload-copy] {name}: {os.path.basename(src)} lines {a + 1}-{b + 1}")
 
 
 main()

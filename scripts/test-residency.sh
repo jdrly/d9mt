@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# test-residency.sh: pipeline states in the residency set (#63), four native tests, each plain and
-# with ASan/UBSan, the first two also with TSan:
+# test-residency.sh: pipeline states in the residency set (#63), four native tests, each with
+# ASan/UBSan, the first two also with TSan:
 #  - test/native/residency_pso_test.cpp: the tracker (driver/backend/mtl_residency.cpp as is):
 #    commit before use, the removal committed before release, no leak, concurrent adds, and who owns
 #    a buffer's host memory when its allocation fails (hostAlloc and create/renameBuffer, cut out);
@@ -10,14 +10,14 @@
 #    watches bridge calls only, not the tracker's state;
 #  - test/native/submission_abandon_test.cpp: SubmissionTracker::abandon (mtl_submission.cpp as
 #    is): waits unchanged (waitFor and the drain still wait for submitted serials); what is
-#    retired past the last submitted serial is leaked, the rest still runs. Plain and ASan/UBSan;
+#    retired past the last submitted serial is leaked, the rest still runs;
 #  - test/native/device_teardown_test.cpp: MtlDeviceImpl's destructor (cut out of mtl_device_impl.cpp
 #    by test/native/device_teardown_extract.py) releases the sampler and depth-stencil caches
-#    normally and leaks them after a dropped submit. Plain and ASan/UBSan.
+#    normally and leaks them after a dropped submit.
 # Needs DXVK's native headers as scripts/test-state-cache.sh (DXVK_NATIVE=<dir>).
 #   scripts/test-residency.sh [<checkout root>]   (default: this checkout; another one's driver/ is
 #                                                  tested with this checkout's tests, for witnesses)
-# RESIDENCY_PLAIN_ONLY=1: the plain builds only; RESIDENCY_OUT=<dir>: where binaries and logs go.
+# RESIDENCY_OUT=<dir>: where binaries and logs go.
 # D9MT_JOBS: how many variants build and run at once (default: the host's CPU count).
 # Every variant runs; exit status 1 if any of them fails or doesn't build.
 set -uo pipefail
@@ -46,9 +46,9 @@ TRACKER=(-I"$OUT" "$V2/test/native/residency_pso_test.cpp" "$SRC/driver/backend/
 CACHE=("$V2/test/native/pso_residency_test.cpp" "$SRC/driver/backend/mtl_pso_cache.cpp"
        "$SRC/driver/backend/mtl_residency.cpp" "$SRC/driver/mtl/mtl_state_cache.cpp"
        "$SRC/driver/mtl/mtl_state_cache_core.cpp" "$SRC/driver/util/sha1/sha1_util.cpp")
-ASAN=("-fsanitize=address,undefined" -fno-sanitize-recover=undefined) TSAN=(-fsanitize=thread)
+ASAN=("-fsanitize=address,undefined" -fno-sanitize-recover=all) TSAN=(-fsanitize=thread)
 sha1() { clang++ -x c -O1 -g "${@:2}" -c "$SRC/driver/util/sha1/sha1.c" -o "$OUT/$1.o"; }   # for CACHE
-sha1 sha1; sha1 sha1_asan "${ASAN[@]}"; sha1 sha1_tsan "${TSAN[@]}"
+sha1 sha1 "${ASAN[@]}"; sha1 sha1_tsan "${TSAN[@]}"
 fails=0
 names=() pids=()
 variant() { # <name> <compiler args...>: builds and runs one variant; its result goes to <name>.result
@@ -68,21 +68,12 @@ start() { # variant in the background, at most JOBS at once
   variant "$@" &
   pids+=($!) names+=("$1")
 }
-for t in TRACKER CACHE; do
-  case $t in TRACKER) n=residency_pso_test ;; CACHE) n=pso_residency_test ;; esac
-  if [ $t = TRACKER ]; then srcs=("${INC[@]}" "${TRACKER[@]}"); s=(); else srcs=("${INC[@]}" "${CACHE[@]}"); s=("$OUT/sha1"); fi
-  start "$n" "${srcs[@]}" "${s[@]/%/.o}"
-  [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] && continue
-  start "${n}_asan" "${ASAN[@]}" "${srcs[@]}" "${s[@]/%/_asan.o}"
-  start "${n}_tsan" "${TSAN[@]}" "${srcs[@]}" "${s[@]/%/_tsan.o}"
-done
-plain_asan() { # <name> <compiler args...>: the plain and the ASan/UBSan variant
-  local n=$1; shift
-  start "$n" "$@"
-  [ -n "${RESIDENCY_PLAIN_ONLY:-}" ] || start "${n}_asan" "-fsanitize=address,undefined" -fno-sanitize-recover=all "$@"
-}
+start residency_pso_test "${ASAN[@]}" "${INC[@]}" "${TRACKER[@]}"
+start residency_pso_test_tsan "${TSAN[@]}" "${INC[@]}" "${TRACKER[@]}"
+start pso_residency_test "${ASAN[@]}" "${INC[@]}" "${CACHE[@]}" "$OUT/sha1.o"
+start pso_residency_test_tsan "${TSAN[@]}" "${INC[@]}" "${CACHE[@]}" "$OUT/sha1_tsan.o"
 # submission_abandon_test: the tracker's abandonment
-plain_asan submission_abandon_test -I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx" \
+start submission_abandon_test "${ASAN[@]}" -I"$SRC/driver/backend" -I"$SRC/driver" -I"$NATIVE/windows" -I"$NATIVE/directx" \
   -include "$V2/test/native/stubs/win_submission.h" "$V2/test/native/submission_abandon_test.cpp" \
   "$SRC/driver/backend/mtl_submission.cpp"
 
@@ -91,7 +82,7 @@ n=device_teardown_test
 if ! python3 -I "$V2/test/native/device_teardown_extract.py" "$SRC/driver/backend/mtl_device_impl.cpp" "$OUT/$n.src" > "$OUT/$n.extract.log" 2>&1; then
   echo "$n: FAIL (extract, $OUT/$n.extract.log)"; fails=$((fails + 1))
 else
-  plain_asan "$n" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp"
+  start "$n" "${ASAN[@]}" -I "$OUT/$n.src" "$V2/test/native/device_teardown_test.cpp"
 fi
 wait
 for n in "${names[@]}"; do
