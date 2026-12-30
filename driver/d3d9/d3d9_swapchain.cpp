@@ -7,10 +7,8 @@
 #include "../util/util_time.h"
 #include "../util/util_log_limit.h"
 
-#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
-#include <thread>
 #include <tuple>
 #include <chrono>
 #include "../util/util_fatal_log.h"
@@ -89,85 +87,6 @@ namespace dxvk {
       return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
     }
 
-  }
-
-  static void DumpBackbufferIfRequested(
-          MtlContext*          ctx,
-    const Rc<MtlDevice>&       device,
-    const Rc<MtlTexture>&      image,
-          uint32_t             paramsW,
-          uint32_t             paramsH) {
-    if (ctx == nullptr || device == nullptr || image == nullptr)
-      return;
-
-    // The trigger file was probed with fopen (NtCreateFile through Wine's
-    // path lookup) on the CS thread every present. A manual trigger only
-    // needs ~1 s latency: probe once per second, and only when
-    // D9MT_DUMP_TRIGGER=1 is set.
-    static const bool enabled = [] {
-      const char* v = std::getenv("D9MT_DUMP_TRIGGER");
-      return v != nullptr && v[0] == '1';
-    }();
-    if (likely(!enabled))
-      return;
-    static auto s_lastProbe = std::chrono::steady_clock::time_point();
-    const auto now = std::chrono::steady_clock::now();
-    if (now - s_lastProbe < std::chrono::seconds(1))
-      return;
-    s_lastProbe = now;
-
-    FILE* trig = std::fopen("C:/d9mt-test/DUMP", "rb");
-    if (trig == nullptr)
-      return;
-    std::fclose(trig);
-    std::remove("C:/d9mt-test/DUMP");
-
-    uint32_t w = uint32_t(image->extent.width);
-    uint32_t h = uint32_t(image->extent.height);
-    if (!w || !h) { w = image->info().extent.width;  h = image->info().extent.height; }
-    if (!w || !h) { w = paramsW;                      h = paramsH; }
-    if (!w || !h) {
-      Logger::warn("D3D9 dump: zero extent, aborting");
-      return;
-    }
-
-    const uint64_t rowBytes   = uint64_t(w) * 4u;
-    const uint64_t imageBytes = rowBytes * h;
-
-    MtlBufferCreateInfo bi = { };
-    bi.size      = imageBytes;
-    bi.cpuAccess = MtlCpuAccess::Read;
-    Rc<MtlBuffer> readback = device->createBuffer(bi);
-    if (readback == nullptr) {
-      Logger::warn("D3D9 dump: createBuffer failed");
-      return;
-    }
-
-    ctx->copyTextureToBuffer(
-      readback, 0u, rowBytes, imageBytes, image->format,
-      image, MtlSubresourceLayers{ }, MtlOrigin{ },
-      MtlSize{ w, h, 1u });
-
-    ctx->flushCommandList("backbuffer-dump");
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
-
-    const void* src = readback->mapPtr(0u);
-    if (src == nullptr) {
-      Logger::warn("D3D9 dump: readback buffer not host-mapped");
-      return;
-    }
-
-    FILE* out = std::fopen("C:/d9mt-test/rt_dump.bin", "wb");
-    if (out == nullptr) {
-      Logger::warn("D3D9 dump: could not open rt_dump.bin for write");
-      return;
-    }
-    std::fwrite(&w, sizeof(uint32_t), 1u, out);
-    std::fwrite(&h, sizeof(uint32_t), 1u, out);
-    std::fwrite(src, 1u, size_t(imageBytes), out);
-    std::fclose(out);
-    Logger::info(str::format("D3D9 dump: wrote rt_dump.bin ", w, "x", h,
-      " (", imageBytes, " bytes) fmt=", uint32_t(image->format)));
   }
 
   static uint16_t MapGammaControlPoint(float x) {
@@ -1052,10 +971,7 @@ namespace dxvk {
       cTarget       = m_wctx->presenter->traceTarget(),
       cSrcRect      = m_srcRect,
       cFullFrame    = !m_partialCopy && swapImage && coversExtent(m_srcRect, swapImage->info().extent),
-      cDevice       = m_device,
       cFrameId      = m_wctx->frameId,
-      cParamsW      = uint32_t(m_presentParams.BackBufferWidth),
-      cParamsH      = uint32_t(m_presentParams.BackBufferHeight),
       cSignal       = m_wctx->frameLatencySignal,
       cMinDuration  = MinDuration,
       cLatency      = GetActualFrameLatency(),
@@ -1082,8 +998,6 @@ namespace dxvk {
       }
       const Rc<MtlTexture>&     cPresentImage = cResolveImage != nullptr ? cResolveImage : cSrcImage;
       const Rc<MtlTextureView>& cPresentView  = cResolveView  != nullptr ? cResolveView  : cSrcView;
-
-      DumpBackbufferIfRequested(ctx, cDevice, cPresentImage, cParamsW, cParamsH);
 
       const auto skipFrame = [&] (bool hidden, const char* label) {
         if (unlikely(trace != nullptr))

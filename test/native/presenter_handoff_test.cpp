@@ -341,7 +341,6 @@ namespace dxvk {
     }
   };
 
-  template<typename... Args> static void DumpBackbufferIfRequested(Args&&...) { }
   template<typename... Args> static void traceFx(Args&&...) { }
   static uint64_t clockNs() { return 0u; }
 
@@ -364,8 +363,7 @@ namespace dxvk {
       const std::shared_ptr<const MtlPresentTarget> cTarget;
       const Rc<MtlTexture> cSrcImage, cResolveImage;
       const Rc<MtlTextureView> cSrcView = srcView, cResolveView;
-      const int cDevice = 0;
-      const uint32_t cParamsW = 100u, cParamsH = 100u, cLatency = 2u;
+      const uint32_t cLatency = 2u;
       const bool cManaged = false, cBreak = false, cScreenBreak = false;
       const bool cFullFrame = !srcView || (!cSrcRect.left && !cSrcRect.top
         && uint32_t(cSrcRect.right) == srcView->image->extent.width

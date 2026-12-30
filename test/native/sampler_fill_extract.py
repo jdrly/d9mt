@@ -39,7 +39,6 @@ def main():
     with open(os.path.join(out, "sampler_fill.inc"), "w", encoding="utf-8") as f:
         f.write(f'#line {a + 1} "{os.path.abspath(src)}"\n')
         f.write("\n".join(lines[a:b + 1]) + "\n")
-    print(f"[sampler-fill] sampler_fill.inc: {os.path.basename(src)} lines {a + 1}-{b + 1}")
 
 
 main()
