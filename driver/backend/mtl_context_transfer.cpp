@@ -2209,6 +2209,10 @@ namespace dxvk::backend {
     // contents pointer is unreachable from i386 code. 512 KiB is a whole number of pages.
     const uint64_t length = uint64_t(kVisSlots) * 8u;
     void* host = VirtualAlloc(nullptr, SIZE_T(length), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (unlikely(!host)) {
+      m_device->residency().drainAsyncReleases();
+      host = VirtualAlloc(nullptr, SIZE_T(length), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    }
     WMTBufferInfo info = {};
     info.length  = length;
     info.options = WMTResourceOptions(WMTResourceStorageModeShared | WMTResourceHazardTrackingModeUntracked);
