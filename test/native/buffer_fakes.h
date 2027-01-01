@@ -48,6 +48,7 @@ namespace dxvk::backend {
     void serialRetired(uint64_t) { }
     bool beforeSubmit(uint64_t) { return true; }
     void releaseCommitted(uint64_t) { }
+    void drainAsyncReleases() { }
   };
 
   struct Submissions {

@@ -127,7 +127,7 @@ fi
 
 is_timing_test() {
   case "$1" in
-    prof_clock_test|prof_clock_test_x64|frame_cap_test|hitch_test) return 0 ;;
+    prof_clock_test|prof_clock_test_x64|frame_cap_test|hitch_test|residency_async_release_test|residency_async_release_test_tsan) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -374,6 +374,12 @@ else
 fi
 host screen_test -I driver/d3d9 test/native/screen_test.cpp
 host pso_buffer_layouts_test -I driver/backend test/native/pso_buffer_layouts_test.cpp
+mkdir -p "$OUT/residency_async_release_test.src" || exit 1
+: > "$OUT/residency_async_release_test.src/unknwn.h"
+RESIDENCY_ASYNC=(-g -O1 -I "$OUT/residency_async_release_test.src" -I test/native/stubs -I driver/backend
+  test/native/residency_async_release_test.cpp driver/backend/mtl_residency.cpp)
+host residency_async_release_test -fsanitize=address,undefined -fno-sanitize-recover=all "${RESIDENCY_ASYNC[@]}"
+host residency_async_release_test_tsan -fsanitize=thread "${RESIDENCY_ASYNC[@]}"
 host rt_sample_test -I driver/util test/native/rt_sample_test.cpp
 python3 -I test/native/cs_profile_extract.py driver "$OUT/cs_profile_test.src" || exit 1
 : > "$OUT/cs_profile_test.src/unknwn.h"
