@@ -1,10 +1,16 @@
 #include "mtl_residency.h"
 
 #include <algorithm>
+#include <deque>
+#include <memory>
 #include <windows.h>
 
 #include "../util/log/log.h"
+#include "../util/thread.h"
 #include "../util/util_exit_trace.h"
+#ifdef _WIN32
+#include "../util/util_env.h"
+#endif
 
 namespace dxvk::backend {
 
@@ -18,9 +24,10 @@ namespace dxvk::backend {
     // So when the lock is taken during detach, the owner is dead: the caller skips its work and
     // leaks what it would have released (the OS reclaims it at exit). Uncontended, this is one
     // try_lock, as cheap as a lock; the detach check runs only on contention.
+    template<typename Mutex>
     class DetachSafeLock {
     public:
-      DetachSafeLock(std::mutex& mutex, bool (*detaching)())
+      DetachSafeLock(Mutex& mutex, bool (*detaching)())
       : m_mutex(mutex) {
         if (likely(m_mutex.try_lock()))
           m_owns = true;
@@ -37,11 +44,21 @@ namespace dxvk::backend {
       DetachSafeLock& operator = (const DetachSafeLock&) = delete;
       explicit operator bool () const { return m_owns; }
     private:
-      std::mutex& m_mutex;
-      bool        m_owns = false;
+      Mutex& m_mutex;
+      bool   m_owns = false;
     };
 
   }
+
+  struct MtlResidencyTracker::AsyncReleaser {
+    dxvk::mutex                             mutex;
+    dxvk::condition_variable                workCond;
+    dxvk::condition_variable                drainedCond;
+    std::deque<std::vector<PendingRemoval>> queue;
+    bool                                    busy = false;
+    bool                                    stop = false;
+    dxvk::thread                            thread;
+  };
 
   MtlResidencyTracker::MtlResidencyTracker(obj_handle_t device, obj_handle_t queue, bool batchCommits)
   : m_queue(queue), m_batchCommits(batchCommits) {
@@ -61,7 +78,7 @@ namespace dxvk::backend {
 
   MtlResidencyTracker::~MtlResidencyTracker() {
     ExitScope trace("residency enter", "residency leave");
-    serialRetired(~0ull);
+    serialRetiredImpl(~0ull, false);
 
     // Pipelines: out of the set and committed (with the retired allocations) before they are released.
     std::vector<obj_handle_t> psos;
@@ -76,7 +93,9 @@ namespace dxvk::backend {
       m_psoCount = 0u;
     }
     beforeSubmit(0u);
-    releaseCommitted(~0ull);
+    releaseCommittedImpl(~0ull, false);
+    drainAsyncReleases();
+    stopAsyncReleaser();
     for (obj_handle_t pso : psos)
       NSObject_release(pso);
 
@@ -151,8 +170,92 @@ namespace dxvk::backend {
     return true;
   }
 
+  void MtlResidencyTracker::releaseBatch(const std::vector<PendingRemoval>& batch) {
+    // Order matters: set removal + commit (beforeSubmit) -> object release ->
+    // host free, so the Metal buffer dies before its bytesNoCopy memory.
+    for (const PendingRemoval& p : batch) {
+      lifetime::checkRelease(p.alloc, "texture");
+      NSObject_release(p.alloc);
+      if (p.hostMem)
+        VirtualFree(p.hostMem, 0, MEM_RELEASE);
+      m_pendingBytes -= p.bytes;
+    }
+  }
+
+  void MtlResidencyTracker::asyncReleaseLoop(AsyncReleaser* async) {
+#ifdef _WIN32
+    env::setThreadName("d9mt-release");
+#endif
+    std::unique_lock<dxvk::mutex> lock(async->mutex);
+    for (;;) {
+      async->workCond.wait(lock, [async] {
+        return async->stop || !async->queue.empty();
+      });
+      if (async->queue.empty()) {
+        if (async->stop)
+          return;
+        continue;
+      }
+      { std::vector<PendingRemoval> batch = std::move(async->queue.front());
+        async->queue.pop_front();
+        async->busy = true;
+        lock.unlock();
+
+        releaseBatch(batch);
+      }
+
+      lock.lock();
+      async->busy = false;
+      if (async->queue.empty())
+        async->drainedCond.notify_all();
+    }
+  }
+
+  void MtlResidencyTracker::drainAsyncReleases() {
+    AsyncReleaser* async = m_async.load(std::memory_order_acquire);
+    if (!async || s_detaching())
+      return;
+
+    std::unique_lock<dxvk::mutex> lock(async->mutex, std::defer_lock);
+    if (!lock.try_lock()) {
+      if (s_detaching())
+        return;
+      lock.lock();
+    }
+    async->drainedCond.wait(lock, [async] {
+      return (async->queue.empty() && !async->busy) || s_detaching();
+    });
+  }
+
+  void MtlResidencyTracker::stopAsyncReleaser() {
+    AsyncReleaser* async = m_async.exchange(nullptr, std::memory_order_acq_rel);
+    if (!async)
+      return;
+
+    // Process exit (#63): ExitProcess may have killed the worker while holding
+    // async->mutex or mid-batch; detach and leak so teardown never deadlocks.
+    if (s_detaching()) {
+      if (async->thread.joinable())
+        async->thread.detach();
+      return;
+    }
+
+    { std::lock_guard<dxvk::mutex> lock(async->mutex);
+      async->stop = true;
+    }
+    async->workCond.notify_all();
+    if (async->thread.joinable())
+      async->thread.join();
+    delete async;
+  }
+
   void MtlResidencyTracker::releaseCommitted(uint64_t completedSerial) {
+    releaseCommittedImpl(completedSerial, true);
+  }
+
+  void MtlResidencyTracker::releaseCommittedImpl(uint64_t completedSerial, bool allowAsync) {
     std::vector<PendingRemoval> released;
+    AsyncReleaser* wakeAsync = nullptr;
 
     { DetachSafeLock lock(m_mutex, s_detaching);
       if (!lock || m_committedHead >= m_committed.size() || m_committed[m_committedHead].commitSerial > completedSerial)
@@ -176,24 +279,46 @@ namespace dxvk::backend {
           m_committedHead = 0u;
         }
       }
+
+      if (allowAsync && released.size() > kAsyncReleaseThreshold && !s_detaching()) {
+        AsyncReleaser* async = m_async.load(std::memory_order_relaxed);
+        if (!async) {
+          try {
+            auto created = std::make_unique<AsyncReleaser>();
+            created->thread = dxvk::thread([this, ptr = created.get()] { asyncReleaseLoop(ptr); });
+            async = created.release();
+            m_async.store(async, std::memory_order_release);
+          } catch (...) {
+            // Fall back to inline release if worker creation fails.
+          }
+        }
+        if (async) {
+          DetachSafeLock asyncLock(async->mutex, s_detaching);
+          if (asyncLock && !async->stop) {
+            async->queue.push_back(std::move(released));
+            wakeAsync = async;
+          }
+        }
+      }
     }
 
-    // Order matters: set removal + commit (beforeSubmit) -> object release ->
-    // host free, so the Metal buffer dies before its bytesNoCopy memory.
-    for (const PendingRemoval& p : released) {
-      lifetime::checkRelease(p.alloc, "texture");
-      NSObject_release(p.alloc);
-      m_pendingBytes -= p.bytes;
-      if (p.hostMem)
-        VirtualFree(p.hostMem, 0, MEM_RELEASE);
+    if (wakeAsync) {
+      wakeAsync->workCond.notify_one();
+      return;
     }
+
+    releaseBatch(released);
   }
 
   void MtlResidencyTracker::serialRetired(uint64_t completedSerial) {
+    serialRetiredImpl(completedSerial, true);
+  }
+
+  void MtlResidencyTracker::serialRetiredImpl(uint64_t completedSerial, bool allowAsync) {
     if (!m_set)
       return;
 
-    releaseCommitted(completedSerial);
+    releaseCommittedImpl(completedSerial, allowAsync);
 
     { DetachSafeLock lock(m_mutex, s_detaching);
       if (!lock || !retireLocked(completedSerial) || m_batchCommits)
@@ -201,7 +326,7 @@ namespace dxvk::backend {
       // Legacy: commit the removals right away, as before batching.
       commitLocked(m_lastSubmitSerial);
     }
-    releaseCommitted(completedSerial);
+    releaseCommittedImpl(completedSerial, allowAsync);
   }
 
   bool MtlResidencyTracker::retireLocked(uint64_t completedSerial) {

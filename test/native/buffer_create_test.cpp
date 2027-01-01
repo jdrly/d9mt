@@ -34,7 +34,7 @@
 
 // What goes wrong in one creation; `at` is the Metal buffer it hits (0: the first one asked for).
 enum class Fail { None, Host, HostOnce, Metal, NoMapping };
-static struct { Fail kind = Fail::None; unsigned at = 0u, hostTries = 0u, newBuffers = 0u; } g_inject;
+static struct { Fail kind = Fail::None; unsigned at = 0u, hostTries = 0u, newBuffers = 0u, asyncDrainsAtRetry = 0u; } g_inject;
 
 struct GpuBuffer { std::vector<uint8_t> owned; void* memory; };   // owned: what Metal allocated
 static std::map<obj_handle_t, GpuBuffer> g_gpu;
@@ -42,6 +42,8 @@ static std::map<obj_handle_t, GpuBuffer> g_gpu;
 
 static void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
   const unsigned attempt = g_inject.hostTries++;
+  if (attempt == 1u)
+    g_inject.asyncDrainsAtRetry = g_asyncDrains;
   if (g_inject.kind == Fail::Host || (g_inject.kind == Fail::HostOnce && attempt == 0u))
     return nullptr;
   auto memory = std::make_unique<uint8_t[]>(size);
@@ -309,7 +311,7 @@ struct Snapshot {
   }
 };
 
-static void inject(Fail kind, unsigned at = 0u) { g_inject = { kind, at, 0u, 0u }; }
+static void inject(Fail kind, unsigned at = 0u) { g_inject = { kind, at, 0u, 0u, 0u }; }
 
 static void fails(D3D9DeviceEx& device, bool index, const Config& c, HRESULT expected, UINT size = kSize) {
   const Snapshot before(device);
@@ -350,8 +352,10 @@ static void testFailures(bool index, const Config& c) {
   for (int cycle = 0; cycle < 3; cycle++) {
     inject(Fail::Host);
     const unsigned drains = device.Backend().drains;
+    const unsigned asyncDrains = g_asyncDrains;
     fails(device, index, c, D3DERR_OUTOFVIDEOMEMORY);
     CHECK(g_inject.hostTries == 2u && device.Backend().drains == drains + 1u);
+    CHECK(g_inject.asyncDrainsAtRetry == asyncDrains + 1u && g_asyncDrains == asyncDrains + 1u);
     CHECK(g_inject.newBuffers == buffers - 1u);             // the real buffer of a staged one
 
     for (unsigned at = 0u; at < buffers; at++) {
@@ -364,8 +368,9 @@ static void testFailures(bool index, const Config& c) {
     CHECK(g_inject.newBuffers == buffers);
 
     inject(Fail::HostOnce);                                 // the drain makes room
+    const unsigned asyncDrainsBeforeOnce = g_asyncDrains;
     auto* buffer = createAndDraw(device, index, c, uint8_t(2 + cycle));
-    CHECK(g_inject.hostTries == 2u);
+    CHECK(g_inject.hostTries == 2u && g_inject.asyncDrainsAtRetry == asyncDrainsBeforeOnce + 1u);
     inject(Fail::None);
 
     CHECK(device.m_losableResourceCounter == 1u + (c.pool == D3DPOOL_DEFAULT));

@@ -407,6 +407,7 @@ namespace dxvk::backend {
       m_residency->serialRetired(completed);
       if (m_residency->beforeSubmit(0u))
         m_residency->releaseCommitted(completed);
+      m_residency->drainAsyncReleases();
       p = VirtualAlloc(nullptr, SIZE_T(size),
           MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
       if (!p)

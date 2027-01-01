@@ -33,14 +33,14 @@ static std::unordered_set<obj_handle_t> g_alive;
 static uint64_t g_completed = 0u;
 static bool     g_teardown = false;
 
-enum class Failure { None, Host, Metal, Mapping, ZeroAddress, AddressOverflow };
+enum class Failure { None, Host, HostUntilDrain, Metal, Mapping, ZeroAddress, AddressOverflow };
 static Failure g_failure = Failure::None;
-static unsigned g_hostCalls, g_metalCalls, g_created;
+static unsigned g_hostCalls, g_metalCalls, g_created, g_drains;
 static std::unordered_set<void*> g_hosts;
 
 void* VirtualAlloc(void*, SIZE_T size, unsigned, unsigned) {
   g_hostCalls++;
-  if (g_failure == Failure::Host || size == UINT32_MAX)
+  if (g_failure == Failure::Host || g_failure == Failure::HostUntilDrain || size == UINT32_MAX)
     return nullptr;
   void* host = std::malloc(size);
   CHECK(host && g_hosts.insert(host).second);
@@ -91,6 +91,11 @@ namespace dxvk::backend {
   MtlResidencyTracker::MtlResidencyTracker(obj_handle_t, obj_handle_t, bool) { }
   MtlResidencyTracker::~MtlResidencyTracker() { }
   void MtlResidencyTracker::allocCreated(obj_handle_t, uint64_t) { g_created++; }
+  void MtlResidencyTracker::drainAsyncReleases() {
+    g_drains++;
+    if (g_failure == Failure::HostUntilDrain)
+      g_failure = Failure::None;
+  }
 
   void MtlResidencyTracker::allocDestroyed(obj_handle_t alloc, void* hostMem, uint64_t, uint64_t) {
     CHECK(g_alive.erase(alloc) == 1u);
@@ -357,6 +362,21 @@ static void allocationFailures() {
     }
     CHECK(g_alive.empty() && g_hosts.empty());
   }
+
+  // OOM while retired memory is queued on the async release worker: acquireChunk() drains and
+  // succeeds on retry instead of ending the process.
+  {
+    Harness h(Chunk);
+    h.alloc(Chunk - 256);
+    g_hostCalls = g_drains = 0;
+    g_failure = Failure::HostUntilDrain;
+    RingSlice s = h.ring.allocate(Chunk, 256);
+    CHECK(s.buffer && s.cpuPtr && g_drains == 1u && g_hostCalls == 2u);
+    CHECK(h.ring.liveChunks() == 2u && h.ring.allocatedBytes() == 2u * Chunk);
+    h.submit();
+    h.gpuComplete(1);
+  }
+  CHECK(g_alive.empty() && g_hosts.empty());
 }
 
 static void allocationLimits() {
@@ -382,8 +402,9 @@ static void allocationLimits() {
   reject(UINT64_MAX, 16);
   reject(1ull << 32, 16);
   CHECK(g_hostCalls == 0);
+  g_drains = 0;
   reject(UINT32_MAX, 16);
-  CHECK(g_hostCalls == 1);
+  CHECK(g_hostCalls == 2 && g_drains == 1);
   CHECK(h.ring.allocatedBytes() == Chunk && h.alloc(16, 16).offset == 16);
 }
 

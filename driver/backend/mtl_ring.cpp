@@ -146,6 +146,11 @@ bool UploadRing::acquireChunk(uint64_t size) try {
   auto release = [](void* p) { VirtualFree(p, 0, MEM_RELEASE); };
   std::unique_ptr<void, decltype(release)> host(VirtualAlloc(nullptr, SIZE_T(minSize),
     MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), release);
+  if (!host && m_residency) {
+    m_residency->drainAsyncReleases();
+    host.reset(VirtualAlloc(nullptr, SIZE_T(minSize),
+      MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  }
   if (!host)
     return false;
 

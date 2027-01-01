@@ -14,6 +14,7 @@ static int g_fail = 0;
 using SIZE_T = size_t;
 
 static std::map<void*, std::unique_ptr<uint8_t[]>> g_host;
+static unsigned g_asyncDrains = 0u;
 
 static int VirtualFree(void* p, size_t, unsigned) {
   CHECK(g_host.erase(p) == 1u);
@@ -39,6 +40,7 @@ namespace dxvk {
 namespace dxvk::backend {
   // Nothing is in flight: what is destroyed is freed at once.
   struct Residency {
+    unsigned asyncDrains = 0u;
     void allocCreated(obj_handle_t, uint64_t) { }
     void allocDestroyed(obj_handle_t h, void* hostMem, uint64_t, uint64_t) {
       NSObject_release(h);
@@ -48,6 +50,7 @@ namespace dxvk::backend {
     void serialRetired(uint64_t) { }
     bool beforeSubmit(uint64_t) { return true; }
     void releaseCommitted(uint64_t) { }
+    void drainAsyncReleases() { asyncDrains++; g_asyncDrains++; }
   };
 
   struct Submissions {

@@ -494,6 +494,10 @@ namespace dxvk::backend {
       // Apple silicon (16 KiB; the slots use 4 KiB of it): Metal maps no-copy memory by page
       const uint64_t length = std::max<uint64_t>(uint64_t(kCanarySlots) * 8u, 16384u);
       void* host = VirtualAlloc(nullptr, SIZE_T(length), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+      if (unlikely(!host)) {
+        m_device->residency().drainAsyncReleases();
+        host = VirtualAlloc(nullptr, SIZE_T(length), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+      }
       WMTBufferInfo info = {};
       info.length  = length;
       info.options = WMTResourceOptions(WMTResourceStorageModeShared | WMTResourceHazardTrackingModeUntracked);

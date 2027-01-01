@@ -50,6 +50,14 @@ namespace dxvk::backend {
 
     void releaseCommitted(uint64_t completedSerial);
 
+    // Batches larger than this offload destruction to a background release worker so bulk
+    // unloads don't stall the CS thread; smaller batches release inline without waking it.
+    static constexpr size_t kAsyncReleaseThreshold = 128u;
+
+    // Blocks until all queued and in-flight async releases finish (returns immediately while
+    // detaching so a dead worker never deadlocks shutdown, #63).
+    void drainAsyncReleases();
+
     // A CAMetalLayer's residency set on the queue (its drawables' textures), retained while it
     // is attached. detachLayer only takes it out of the list and returns it (0 if it wasn't
     // attached): frames that wrote the layer's drawables can still be on the GPU, so the
@@ -69,8 +77,9 @@ namespace dxvk::backend {
     uint64_t residentBytes()   const { return m_residentBytes.load(); }
     uint64_t pendingBytes()    const { return m_pendingBytes.load(); }
 
-    // Whether the process is detaching (this_thread::isInModuleDetachment): asked only when the
-    // tracker's mutex is contended, see DetachSafeLock in mtl_residency.cpp. Native tests replace it.
+    // Whether the process is detaching (this_thread::isInModuleDetachment): checked on mutex
+    // contention (DetachSafeLock), bulk async enqueue, drainAsyncReleases() and worker stop.
+    // Native tests replace it.
     static bool (*s_detaching)();
 
   private:
@@ -83,8 +92,15 @@ namespace dxvk::backend {
       uint64_t     commitSerial = 0u;
     };
 
+    struct AsyncReleaser;
+
     bool retireLocked(uint64_t completedSerial);
     void commitLocked(uint64_t commitSerial);
+    void serialRetiredImpl(uint64_t completedSerial, bool allowAsync);
+    void releaseCommittedImpl(uint64_t completedSerial, bool allowAsync);
+    void releaseBatch(const std::vector<PendingRemoval>& batch);
+    void asyncReleaseLoop(AsyncReleaser* async);
+    void stopAsyncReleaser();
 
     obj_handle_t    m_queue = 0u;
     bool            m_batchCommits = true;
@@ -107,6 +123,7 @@ namespace dxvk::backend {
     std::atomic<uint64_t> m_pendingBytes{0u};
     std::atomic<uint64_t> m_commits{0u};
     std::atomic<uint64_t> m_psoCount{0u};
+    std::atomic<AsyncReleaser*> m_async{nullptr};
 
   };
 
