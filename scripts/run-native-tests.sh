@@ -234,6 +234,7 @@ on_macos() {
 # on macOS. A new test of either kind belongs here.
 needs_macos() {
   case "$1" in
+    arg_table_recycle_test|arg_table_recycle_test_tsan) return 0 ;;
     bitvector_test|copy_split_test|cs_chunk|cs_profile_test|cs_profile_test_tsan|hitch_test) return 0 ;;
     split_cause_test|staging_window_test|stats_test|up_texmap_oom_test|vertex_stride_test) return 0 ;;
     air_checkpoint_test|heat_prof_test|metal_cache_test|present_ring_test|pso_health_test) return 0 ;;
@@ -316,6 +317,9 @@ host format_caps_test -g -Wno-missing-braces -fsanitize=address,undefined -fno-s
 host presenter_handoff_test -g -O1 -fsanitize=thread -I "$OUT/presenter_handoff_test.src" test/native/presenter_handoff_test.cpp
 python3 -I test/native/vertex_stride_extract.py driver "$OUT/vertex_stride_test.src" || exit 1
 host vertex_stride_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/vertex_stride_test.src" test/native/vertex_stride_test.cpp driver/mtl/mtl_state_cache_core.cpp driver/mtl/mtl_format.cpp
+python3 -I test/native/arg_table_recycle_extract.py driver/backend "$OUT/arg_table_recycle_test.src" || exit 1
+host arg_table_recycle_test -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I "$OUT/arg_table_recycle_test.src" test/native/arg_table_recycle_test.cpp
+host arg_table_recycle_test_tsan -g -O1 -fsanitize=thread -I "$OUT/arg_table_recycle_test.src" test/native/arg_table_recycle_test.cpp
 # An extractor exits 2 when an anchor is missing or not unique. To test another commit, cut from its files.
 mkdir -p "$OUT/upload_copy_test.src" "$OUT/wait_resource_test.src" "$OUT/sampler_lod_bias_test.src" "$OUT/null_kind_test.src" || exit 1
 python3 -I test/native/upload_copy_extract.py driver/d3d9/d3d9_device.cpp "$OUT/upload_copy_test.src" || exit 1

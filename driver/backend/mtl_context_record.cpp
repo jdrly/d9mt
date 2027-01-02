@@ -1714,6 +1714,7 @@ namespace dxvk::backend {
           m_currentArgTable       = idx;
           m_argTableCursor        = idx + 1u;
           m_argTables[idx].serial = m_currentSerial;
+          forgetTextures(m_argTables[idx]);
           return;
         }
       }
@@ -1723,6 +1724,18 @@ namespace dxvk::backend {
     m_currentArgTable       = m_argTables.size() - 1u;
     m_argTableCursor        = m_currentArgTable + 1u;
     m_argTables[m_currentArgTable].serial = m_currentSerial;
+  }
+
+  /* A table looks a texture's ID up when it is set and stays on that texture (measured on an M5
+   * Max), while Metal gives a released texture's ID to a new one. What the pair held in its last
+   * submission may be released by now, so an equal ID no longer means an equal texture: the first
+   * draw of the pass has to set its textures again. The null textures live as long as the context
+   * and the samplers as long as the device (m_samplerCache), so those IDs stay valid. */
+  void MtlContextImpl::forgetTextures(ArgTablePair& pair) const {
+    for (ArgTableShadow& shadow : pair.shadow)
+      for (uint64_t& id : shadow.textureId)
+        if (id != m_null2DId && id != m_nullCubeId && id != m_null3DId)
+          id = ~0ull;
   }
 
   void MtlContextImpl::bindArgumentTables() {
