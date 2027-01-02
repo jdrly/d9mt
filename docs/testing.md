@@ -163,6 +163,11 @@ that a new stride at the same address is bound, and that every slot is bound the
 It also converts the entries recorded without `dynamicVertexStride` and requires exactly those that the same draws
 record with it.
 
+`arg_table_recycle_test` (there too, under ASan/UBSan and TSan) runs the driver's own argument table pairs and a
+draw's binds against a model of Metal that gives a released texture's resource ID to a new texture: a pass on a
+recycled pair sets its textures again, also one whose ID the pair held before, but not the null textures and
+samplers that are still there. Later in the pass, a texture that is still in its slot isn't set again.
+
 Three tests there check the counters of `CSPACK`, `HINT` and `CARRY`: `cs_profile_test` (ASan/UBSan and TSan)
 fills the driver's own chunks through the front end's emitters with `D9MT_PROFILE` off and on, and compares where
 they are cut and the totals with `PROF`'s; `stats_test` checks `GpuFlushTracker`'s verdicts and that asking for

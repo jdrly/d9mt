@@ -689,6 +689,7 @@ namespace dxvk::backend {
       return stage == 1u && slot >= kNullCubeFirstSlot ? 1u : 0u;
     }
     void selectArgumentTablesForPass();
+    void forgetTextures(ArgTablePair& pair) const;
     void bindArgumentTables();
     void flushVertexBuffers();
     void flushResources();
